@@ -21,6 +21,8 @@ const PLACEMENTS = placementsOf(FIXTURE)
 const LAST = Math.max(...FIXTURE.expect.map(e => e.tick))
 /** tick ごとの入力 (使う) */
 const INPUT_AT = new Map(FIXTURE.inputs.map(i => [i.tick, i]))
+/** 盤面の 2 隅 (素子の段) */
+const CORNERS: P3[] = [[0, 1, 0], [15, 1, 15]]
 /** 素子の段 (y=1) の 16 × 16 のマス (置いた所のほかは何も無いこと) */
 const EDIT_LAYER: P3[] = Array.from({ length: 256 }, (_, i) => [i % 16, 1, Math.floor(i / 16)])
 
@@ -93,11 +95,19 @@ test('置く → 開始 → レバー → ランプが点く → 戻す → 4 ti
   // 編集の間は時計を読まない
   expect(await callsOf(page, 'rse_game_time')).toBe(0)
 
+  // 盤面の 2 隅が描かれている点 (カメラの確かめ。開始で 3D のカメラに替わり、編集に戻ると真上のカメラに戻る)
+  const corners = async () => Promise.all(CORNERS.map(c => pointOf(page, c)))
+  const near = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y)
+  const topDown = await corners()
+
   // ── 開始 (3D) ──
   await page.getByTestId('btn-start').click()
   await expect(root).toHaveAttribute('data-mode', 'run')
   await expect(root).toHaveAttribute('data-player', 'paused')
   await expectTick(page, 0)
+  // 3D のカメラに替わった: 2 隅とも、編集の時と違う点に描かれる (置き直さなければ、真上の絵のまま同じ点になる)
+  const run = await corners()
+  run.forEach((p, i) => expect(near(p, topDown[i]), `開始の後の ${keyOf(CORNERS[i])} の点`).toBeGreaterThan(20))
 
   /** tick t の盤面: 動かす盤面の写しと描く側が fixture の expect と合い、状態コードは 0 */
   const expectBoardAt = async (t: number) => {
@@ -147,6 +157,9 @@ test('置く → 開始 → レバー → ランプが点く → 戻す → 4 ti
   await expect(root).toHaveAttribute('data-mode', 'edit')
   await expect(root).toHaveAttribute('data-player', 'idle')
   await expect(page.getByTestId('tick-counter')).toHaveCount(0)
+  // 真上のカメラに戻った: 2 隅とも、編集の時と同じ点に描かれる (向きとパンは置き直し、寄りは引き継ぐ)
+  const back = await corners()
+  back.forEach((p, i) => expect(near(p, topDown[i]), `編集に戻った後の ${keyOf(CORNERS[i])} の点`).toBeLessThan(0.5))
   // 描く盤面は設計図 (レバーは切れ・ランプは消え) に戻り、動かす盤面の写しは無い
   await expect.poll(() => readCells(page, 'drawnAt', REGION)).toEqual(initial)
   expect(await readCells(page, 'designAt', REGION)).toEqual(initial)
