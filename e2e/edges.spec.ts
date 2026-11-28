@@ -64,10 +64,13 @@ test('(1) 2D の右ボタン: 右ドラッグ 60 px はパンして消さない�
   expect(await takeOrder()).toEqual(['pointerdown', 'contextmenu', 'pointerup'])
   await expect.poll(() => readCell(page, 'designAt', [9, 1, 7])).toBeNull()
 
-  // 手ぶれのある右クリック: (8,1,7) の左の端から 3 px 内側を押し、右へ 4 px 動かして離す → (8,1,7) が消え、(7,1,7) は残る
+  // 手ぶれのある右クリック: (7,1,7) と (8,1,7) の中心の中点から右へ 1 px を押し、右へ 4 px 動かして離す → (8,1,7) が消え、(7,1,7) は残る。
+  // 中心は段の上の高さ (y+0.5) で写るので、中点は引く面のマスの境とずれる (見直しの測りでは、中点 +3 px が引く面の約 4.4 px 内側)。
+  // +1 px にしたので、押した座標をパンの後のカメラで引き直す形 (PR #18 の 9b5f6de より前) は (7,1,7) を引いて落ちる (変異で確かめた)。
+  // 離した時の座標で引き直す形は、この盤面 (y 0〜1・層 1) では押したマスと同じになり見分けられない。そこは SecondaryPress の単体の試験だけが見る
   const c8 = await pointOf(page, [8, 1, 7])
   const c7 = await pointOf(page, [7, 1, 7])
-  const x0 = c8.x - (c8.x - c7.x) / 2 + 3
+  const x0 = c8.x - (c8.x - c7.x) / 2 + 1
   await page.mouse.move(x0, c8.y)
   await page.mouse.down({ button: 'right' })
   await page.mouse.move(x0 + 4, c8.y, { steps: 4 })
@@ -127,7 +130,7 @@ test('(3) 失敗の間に開始を押す →「始められない」→ 読み�
   expect(log.errors).toEqual([])
 })
 
-test('(4) wasm の取得を止めて開始 → starting (押せない「準備を待っている」・盤面は理由を出して置かない) → 編集に戻る → 取得を通しても始まらない → もう一度開始すると tick 0', async ({ page }) => {
+test('(4) wasm の取得を止める → 準備の前に盤面を押すと理由を出して置かない → 開始 → starting (押せない「準備を待っている」・盤面は理由を出して置かない) → 編集に戻る → 取得を通しても始まらない → もう一度開始すると tick 0', async ({ page }) => {
   const log = watchPage(page)
   const wasm = await holdWasm(page)
   await page.goto('/')
@@ -136,11 +139,17 @@ test('(4) wasm の取得を止めて開始 → starting (押せない「準備�
   await expect(root).toHaveAttribute('data-engine-state', 'loading')
   expect(wasm.held()).toBe(1)
 
+  // 開始の前 (idle) に、準備の前の盤面を押す: 編集の流れが断り、理由を出す (再生器の notifyBusy の道とは別)
+  await page.getByTestId('tool-lamp').click()
+  await clickCell(page, [3, 1, 3])
+  await expect(statusLine(page)).toContainText('エンジンの準備の前なので、ランプを受けない')
+  expect(await readCell(page, 'designAt', [3, 1, 3])).toBeNull()
+  await expect(root).toHaveAttribute('data-player', 'idle')
+
   await page.getByTestId('btn-start').click()
   await expect(root).toHaveAttribute('data-player', 'starting')
   await expect(page.getByTestId('btn-start')).toBeDisabled()
   await expect(page.getByTestId('btn-start')).toHaveText('準備を待っている')
-  await page.getByTestId('tool-lamp').click()
   await clickCell(page, [3, 1, 3])
   await expect(statusLine(page)).toContainText('盤面は受けない')
   expect(await readCell(page, 'designAt', [3, 1, 3])).toBeNull()
@@ -230,6 +239,8 @@ test('(6) 編集の世界の読み込みが trap でない例外を投げる (�
 
 test('(7) 連続を押す → tick が進む → 止める → それ以上進まない (時計は 1 tick に 1 回だけ読む)', async ({ page }) => {
   const log = watchPage(page)
+  // ページの時刻を Playwright の偽の時計にする (install の後も、止めるまでは時が普通に流れる)
+  await page.clock.install()
   await probeWasm(page)
   await openReady(page)
   const root = appRoot(page)
@@ -246,11 +257,13 @@ test('(7) 連続を押す → tick が進む → 止める → それ以上進�
   await expect(page.getByTestId('btn-pause')).toBeEnabled()
   await expect.poll(tick).toBeGreaterThanOrEqual(3)
 
+  // 時計を止めてから「止める」を押し、偽の時計で 5 秒 (連続の間隔の 50 回分) 進める。連続の timer が残っていれば進む。
+  // 待つ長さにも機械の速さにも依らない (pauseAt は過去の時刻を断るので、ページの今の時刻の 1 秒先で止める)
+  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000)
   await page.getByTestId('btn-pause').click()
   await expect(root).toHaveAttribute('data-player', 'paused')
   const stopped = await tick()
-  // 連続の間隔 (100 ms) の何倍かを待っても進まない (止まっていなければ進む。遅い機械で黙って通ることはあっても、落ちることはない)
-  await page.waitForTimeout(600)
+  await page.clock.runFor(5000)
   expect(await tick()).toBe(stopped)
   await expect(page.getByTestId('btn-step')).toBeEnabled()
   await expect(root).toHaveAttribute('data-engine-status', '0')

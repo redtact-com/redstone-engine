@@ -31,7 +31,10 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   forbidOnly: !!process.env.CI,
+  // CI では 1 回だけ再試行するが、再試行で通った (flaky) 時も job を落とす。tick と状態を決まった形で見るので、
+  // flaky はタイミングの不具合の印になる。落ちれば報告 (playwright-report) も残り、再試行で通ったかを報告で見られる
   retries: process.env.CI ? 1 : 0,
+  failOnFlakyTests: !!process.env.CI,
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
   timeout: 60_000,
   use: {

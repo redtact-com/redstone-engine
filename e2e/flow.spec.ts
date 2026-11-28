@@ -54,14 +54,18 @@ test('置く → 開始 → レバー → ランプが点く → 戻す → 4 ti
   const farBefore = await grab(page, far, 8)
 
   // ── 2D でマウスで置く (fixture の素子の段のとおり) ──
-  for (const { pos, tool } of PLACEMENTS) {
+  // 置くたびに、置けたこと (設計図に入った) と状態コードが 0 であることを見る
+  for (const { pos, tool, block } of PLACEMENTS) {
     await page.getByTestId(`tool-${tool}`).click()
     await clickCell(page, pos)
+    await expect.poll(async () => blockName((await readCell(page, 'designAt', pos)) ?? 'air')).toBe(blockName(block))
+    await expect(root).toHaveAttribute('data-engine-status', '0')
   }
   // 右クリックで消して、置き直す (道具はランプのまま)
   expect(PLACEMENTS.at(-1)?.tool).toBe('lamp')
   await clickCell(page, lamp.pos, 'right')
   await expect.poll(() => readCell(page, 'designAt', lamp.pos)).toBeNull()
+  await expect(root).toHaveAttribute('data-engine-status', '0')
   await clickCell(page, lamp.pos)
 
   // 設計図が、fixture の初めの盤面と文字列まで同じ (region の全マス)。素子の段のほかのマスは空
@@ -108,6 +112,8 @@ test('置く → 開始 → レバー → ランプが点く → 戻す → 4 ti
   for (let t = 1; t <= LAST; t++) {
     await page.getByTestId('btn-step').click()
     await expectTick(page, t)
+    // +1 tick の状態コード (入力のある tick では、入力の前に見る)
+    await expect(root).toHaveAttribute('data-engine-status', '0')
     const input = INPUT_AT.get(t)
     if (input !== undefined) {
       // 3D でレバーを押す (tick は進まない)

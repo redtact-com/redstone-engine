@@ -270,7 +270,7 @@ export function solidColor(name: string): RGB {
 
 /**
  * 色が、ある色を明るさだけ変えた物か (面の陰で明るさは変わるので、比で比べる)。
- * 一番明るいチャネルで割った比が、どのチャネルも `tolerance` の内にあり、灰色でないこと
+ * 一番明るいチャネルで割った比が、どのチャネルも `tolerance` の内にあれば true。`got` の一番明るいチャネルが 0 (黒) なら false
  */
 export function sameHue(got: RGB, want: RGB, tolerance = 0.08): boolean {
   const g = Math.max(...got)
