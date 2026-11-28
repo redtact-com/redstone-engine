@@ -8,7 +8,7 @@
 // window.__rseTest) → 画面全体のスクリーンショットの列 → gifenc と pngjs で GIF にする。
 //
 // 写す元は redstone-sim の tools/demo (lib.mjs の encodeGif・waitForServer・startAppPreview・launchBrowser と、
-// docs-gif.mjs の台本の撮り方。redstone-sim#70・#326・#434)。この repo の置き場とアプリに合わせて 1 つのファイルにした。
+// docs-gif.mjs の台本の撮り方。redstone-sim#70・redstone-sim#326・redstone-sim#434)。この repo の置き場とアプリに合わせて 1 つのファイルにした。
 //
 // - **テクスチャの取れる手元で撮る**。描く側の取り出しが終わってから撮り始め、data-viewer-assets が full でなければ止める
 //   (簡易表示では、ランプの点灯もダストの強さも絵に出ない)。e2e と違い、手元の外を塞がない
@@ -18,8 +18,8 @@
 // - CI では回さない (テクスチャを外から取るため)。GIF は PR の本文に raw の URL で貼る物で、README には載せない
 //
 // options:
-//   --out <path>     出力先 (既定 .github/pr-assets/<ブランチ名>/app-flow.gif)
-//   --port <n>       vite preview のポート (既定 4331。e2e の 4330 と別)
+//   --out <path>     出力先 (既定 .github/pr-assets/<ブランチ名>/app-flow.gif。HEAD が detached の時は渡さないと止める)
+//   --port <n>       vite preview のポート (既定 4331。e2e の 4330 と別)。もう何かが答えるポートなら止める (別の束を撮らない)
 //   --no-build       今ある apps/web/dist を使う (撮り直しを速くする)
 //   --frames <dir>   各コマの PNG もこのフォルダに残す (目で確かめる用)
 // ============================================================
@@ -61,9 +61,11 @@ function parseArgs(argv) {
   return opts
 }
 
-/** 今のブランチ名 (出力先のフォルダ名。道筋に使えない字は _ にする) */
+/** 今のブランチ名 (出力先のフォルダ名。道筋に使えない字は _ にする)。HEAD が detached なら止める (.github/pr-assets/HEAD/ に書かない) */
 function branchName() {
-  return execSync('git rev-parse --abbrev-ref HEAD', { cwd: REPO_ROOT }).toString().trim().replace(/[^\w.\-/]+/g, '_')
+  const name = execSync('git rev-parse --abbrev-ref HEAD', { cwd: REPO_ROOT }).toString().trim()
+  if (name === 'HEAD') throw new Error('HEAD が detached なので、出力先のフォルダ名 (ブランチ名) が無い。--out <path> を渡す')
+  return name.replace(/[^\w.\-/]+/g, '_')
 }
 
 /** ランプが消えるまでの tick の数 (fixture lamp-off-delay の、最後の入力の tick から、ランプが消える expect の tick まで) */
@@ -119,18 +121,34 @@ function encodeGif(pngs, delays) {
 
 // ── preview とブラウザ (redstone-sim の tools/demo/lib.mjs の waitForServer・startAppPreview・launchBrowser) ──
 
-function waitForServer(url, timeoutMs = 30_000) {
+/** その URL が答えるか (1 回だけ叩く。2 秒で答えなければ答えないとみなす) */
+function answers(url) {
+  return new Promise(res => {
+    const req = get(url, r => {
+      r.destroy()
+      res(true)
+    })
+    req.on('error', () => res(false))
+    req.setTimeout(2000, () => {
+      req.destroy()
+      res(false)
+    })
+  })
+}
+
+/** preview が答えるまで待つ。preview が答える前に終わったら (ポートの取り合い・ビルドの無い dist ほか)、その stderr を付けて失敗にする */
+function waitForServer(url, preview, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs
   return new Promise((res, rej) => {
-    const tick = () => {
-      const req = get(url, r => {
-        r.destroy()
-        res()
-      })
-      req.on('error', () => {
-        if (Date.now() > deadline) rej(new Error(`preview が立たない: ${url}`))
-        else setTimeout(tick, 200)
-      })
+    const tick = async () => {
+      const gone = preview.exited()
+      if (gone !== null) {
+        rej(new Error(`preview が答える前に終わった (${gone.code ?? gone.signal}): ${gone.stderr.trim() || '(stderr は空)'}`))
+        return
+      }
+      if (await answers(url)) res()
+      else if (Date.now() > deadline) rej(new Error(`preview が立たない: ${url}`))
+      else setTimeout(tick, 200)
     }
     tick()
   })
@@ -138,14 +156,23 @@ function waitForServer(url, timeoutMs = 30_000) {
 
 /**
  * apps/web の vite preview を立てる。npm の孫 (vite) が残ってポートを塞がないよう、別のプロセスの組にして組ごと止める。
- * 返す shutdown は何度呼んでもよい
+ * 返す shutdown は何度呼んでもよい。SIGINT・SIGTERM・SIGHUP と、node の終わりで、同じ後片付けをする
+ * (ブラウザを立てる前に止められても preview を残さない)
  */
 function startPreview(port) {
   const preview = spawn(
     'npm',
     ['run', 'preview', '-w', '@redstone-engine/web', '--', '--port', String(port), '--strictPort', '--host', '127.0.0.1'],
-    { cwd: REPO_ROOT, stdio: 'ignore', detached: true },
+    { cwd: REPO_ROOT, stdio: ['ignore', 'ignore', 'pipe'], detached: true },
   )
+  let stderr = ''
+  preview.stderr.on('data', d => {
+    stderr = (stderr + d).slice(-4000)
+  })
+  let exited = null
+  preview.on('exit', (code, signal) => {
+    exited = { code, signal }
+  })
   let done = false
   const shutdown = () => {
     if (done) return
@@ -155,13 +182,20 @@ function startPreview(port) {
     } catch {
       // もう止まっている
     }
+    preview.stderr.destroy()
   }
   process.on('exit', shutdown)
-  process.on('SIGINT', () => {
-    shutdown()
-    process.exit(1)
-  })
-  return { baseUrl: `http://127.0.0.1:${port}/`, shutdown }
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+    process.on(signal, () => {
+      shutdown()
+      process.exit(code)
+    })
+  }
+  return {
+    baseUrl: `http://127.0.0.1:${port}/`,
+    shutdown,
+    exited: () => (exited === null ? null : { ...exited, stderr }),
+  }
 }
 
 /** chromium (headless・SwiftShader の WebGL。e2e と同じ 5 つの引数。手元の外は塞がない) */
@@ -219,19 +253,19 @@ async function scenario({ page, shot, delay }) {
 
   await page.getByTestId('tool-lever').click()
   await clickCell(page, lever)
-  await check(page, 'レバーを置く', 'designAt', lever, s => s?.startsWith('lever[') && s.includes('powered=false'))
+  await check(page, 'レバーを置く', 'designAt', lever, s => s?.startsWith('lever[') === true && s?.includes('powered=false') === true)
   await shot('レバー', 500)
   await page.getByTestId('tool-dust').click()
   for (const pos of dusts) {
     await clickCell(page, pos)
-    await check(page, 'ダストを置く', 'designAt', pos, s => s?.startsWith('redstone_wire[') && s.includes('power=0'))
+    await check(page, 'ダストを置く', 'designAt', pos, s => s?.startsWith('redstone_wire[') === true && s?.includes('power=0') === true)
     await shot(`ダスト ${pos[0]}`, 180)
   }
   await page.getByTestId('tool-lamp').click()
   await clickCell(page, lamp)
   await check(page, 'ランプを置く', 'designAt', lamp, s => s === 'redstone_lamp[lit=false]')
   // 線の向き: 間のダストは東西に繋がる
-  for (const pos of dusts) await check(page, 'ダストの形', 'designAt', pos, s => s.includes('east=side') && s.includes('west=side'))
+  for (const pos of dusts) await check(page, 'ダストの形', 'designAt', pos, s => s?.includes('east=side') === true && s?.includes('west=side') === true)
   await shot('ランプ', 1000)
 
   await page.getByTestId('btn-start').click()
@@ -241,14 +275,14 @@ async function scenario({ page, shot, delay }) {
   await shot('開始 (3D)', 1200)
 
   await clickCell(page, lever)
-  await check(page, 'レバーを入れる', 'runAt', lever, s => s?.includes('powered=true'))
+  await check(page, 'レバーを入れる', 'runAt', lever, s => s?.includes('powered=true') === true)
   await check(page, 'ランプが点く', 'runAt', lamp, s => s === 'redstone_lamp[lit=true]')
   await check(page, 'ランプが点く (描く側)', 'drawnAt', lamp, s => s === 'redstone_lamp[lit=true]')
-  await check(page, 'レバーの隣のダスト', 'runAt', dusts[0], s => s.includes('power=15'))
+  await check(page, 'レバーの隣のダスト', 'runAt', dusts[0], s => s?.includes('power=15') === true)
   await shot('レバーを入れる → ランプが点く', 1600)
 
   await clickCell(page, lever)
-  await check(page, 'レバーを戻す', 'runAt', lever, s => s?.includes('powered=false'))
+  await check(page, 'レバーを戻す', 'runAt', lever, s => s?.includes('powered=false') === true)
   await check(page, 'レバーを戻した直後', 'runAt', lamp, s => s === 'redstone_lamp[lit=true]')
   await shot('レバーを戻す', 900)
 
@@ -271,11 +305,15 @@ async function main() {
     console.log('[demo-gif] npm run build:web ...')
     execSync('npm run build:web', { cwd: REPO_ROOT, stdio: 'inherit' })
   }
+  // 前からそのポートで答えるサーバがあれば止める (自分の preview は strictPort で黙って終わり、別の束を撮ってしまう)
+  const url = `http://127.0.0.1:${opts.port}/`
+  if (await answers(url)) throw new Error(`ポート ${opts.port} は使われている (別のサーバの束を撮らない)。止めるか、--port で別のポートを渡す`)
   console.log(`[demo-gif] vite preview (:${opts.port}) ...`)
-  const { baseUrl, shutdown } = startPreview(opts.port)
+  const preview = startPreview(opts.port)
+  const { baseUrl, shutdown } = preview
   let browser
   try {
-    await waitForServer(baseUrl)
+    await waitForServer(baseUrl, preview)
     browser = await launchBrowser()
     const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: 1, reducedMotion: 'reduce' })
     const errors = []
