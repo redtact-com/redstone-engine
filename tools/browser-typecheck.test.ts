@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
@@ -48,12 +49,18 @@ const VITE_ONLY_FILE = 'apps/web/src/engine.ts'
  * 置き場は、engine.ts から vite/client を型検査器で解いた所 (apps/web が入れた vite。ルートの vitest の vite ではない)。
  * client.d.ts と、その横の types/ の直下の .d.ts だけを通す
  */
-function viteClientFiles(options: ts.CompilerOptions): (f: string) => boolean {
+function viteClientFiles(options: ts.CompilerOptions): { dir: string; has: (f: string) => boolean } {
   const got = ts.resolveTypeReferenceDirective('vite/client', join(REPO_DIR, VITE_ONLY_FILE), options, ts.sys)
   const file = got.resolvedTypeReferenceDirective?.resolvedFileName
   if (file === undefined) throw new Error('engine.ts から vite/client を解けない')
   const dir = repoPath(dirname(file))
-  return f => f === `${dir}/client.d.ts` || (f.startsWith(`${dir}/types/`) && /^[^/]+\.d\.ts$/.test(f.slice(dir.length + 7)))
+  return { dir, has: f => f === `${dir}/client.d.ts` || (f.startsWith(`${dir}/types/`) && /^[^/]+\.d\.ts$/.test(f.slice(dir.length + 7))) }
+}
+
+/** vitest が使う vite の置き場 (vitest の置き場から vite/package.json を解いた所) */
+function vitestViteDir(): string {
+  const vitest = createRequire(join(REPO_DIR, 'package.json')).resolve('vitest/package.json')
+  return repoPath(dirname(createRequire(vitest).resolve('vite/package.json')))
 }
 
 /** import してよいコードのファイル (型検査器が解いた先) */
@@ -155,11 +162,16 @@ describe('ブラウザの入口の型検査 (tsconfig.browser.json)', () => {
     const program = ts.createProgram(cfg.fileNames, cfg.options)
     const files = program.getSourceFiles().map(sf => repoPath(sf.fileName))
     expect(files.length).toBeGreaterThan(cfg.fileNames.length)   // lib と依存の型も読んでいる
-    const isViteClient = viteClientFiles(cfg.options)
-    expect(files.filter(f => NODE_TYPES.test(f) && !isViteClient(f))).toEqual([])
-    // 通すのは engine.ts が読む vite/client の物で、実際に読んでいる (見張りが空回りしていない)。vitest の vite 5 の物は通さない
-    expect(files.filter(isViteClient).some(f => f.endsWith('/client.d.ts'))).toBe(true)
-    expect(isViteClient('node_modules/vite/client.d.ts')).toBe(false)
+    const client = viteClientFiles(cfg.options)
+    expect(files.filter(f => NODE_TYPES.test(f) && !client.has(f))).toEqual([])
+    // 通すのは engine.ts が読む vite/client の物で、実際に読んでいる (見張りが空回りしていない)
+    expect(files.filter(client.has).some(f => f.endsWith('/client.d.ts'))).toBe(true)
+    // vitest が使う vite の client の型は、置き場が違う時は通さない (vitest を上げて同じ vite になったら、同じ置き場なので通る)
+    const vitestVite = vitestViteDir()
+    if (vitestVite !== client.dir) {
+      expect(client.has(`${vitestVite}/client.d.ts`)).toBe(false)
+      expect(client.has(`${vitestVite}/types/importMeta.d.ts`)).toBe(false)
+    }
     // lib は、何も書かない仮のファイル 1 つの program と同じ (どこかの `/// <reference lib=… />` で広がっていない)
     const libs = libsOf(probeProgram(cfg, 'export {}').program)
     expect(libs).toContain('lib.es2023.d.ts')

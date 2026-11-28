@@ -448,6 +448,27 @@ describe('再生器 (player.ts)', () => {
     player.stop()
   })
 
+  it('中身が同じなら snapshot を替えず知らせない: 理由が空の idle の dismiss と、starting の間の 2 回目の notifyBusy', async () => {
+    const player = new Player({ engine: () => new Promise<Engine>(() => {}) })   // 準備が終わらない
+    const listener = vi.fn()
+    player.subscribe(listener)
+    const idle = player.getSnapshot()
+    player.dismiss()
+    expect(player.getSnapshot()).toBe(idle)
+    expect(listener).not.toHaveBeenCalled()
+
+    void player.start(createBoard())
+    expect(player.getSnapshot().phase).toBe('starting')
+    const afterStart = listener.mock.calls.length
+    player.notifyBusy()
+    expect(listener).toHaveBeenCalledTimes(afterStart + 1)
+    const busy = player.getSnapshot()
+    player.notifyBusy()
+    expect(player.getSnapshot()).toBe(busy)
+    expect(listener).toHaveBeenCalledTimes(afterStart + 1)
+    player.stop()
+  })
+
   it('捨てた後の操作: 再生器は何もせず、捨てた世界は HANDLE で断る', async () => {
     const player = await started(new Player({ engine: async () => engine }), createBoard())
     const world = player.world as RustWorld
@@ -483,6 +504,26 @@ describe('再生器 (player.ts)', () => {
   it('preloadNames は状態表の blocks (air を除く) と同じ', () => {
     const names = engine.states.blocks.map(b => b.name).filter(n => n !== 'air')
     expect([...PRELOAD_NAMES].sort()).toEqual(names.sort())
+  })
+
+  it('画面 (App.tsx・main.tsx) は時計を読まない (描画の中で gameTime を呼ばない。時計は再生器の snapshot の tick だけ)', () => {
+    /** `….gameTime(…)` の呼び出しの数 (構文木で数える。注と文字列は数えない) */
+    const calls = (name: string, text: string) => {
+      const sf = ts.createSourceFile(name, text, ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX)
+      let n = 0
+      const walk = (node: ts.Node): void => {
+        if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'gameTime') n++
+        ts.forEachChild(node, walk)
+      }
+      walk(sf)
+      return n
+    }
+    for (const file of ['App.tsx', 'main.tsx']) {
+      expect(calls(file, readFileSync(new URL(file, import.meta.url), 'utf-8')), file).toBe(0)
+    }
+    // 見張りが効くこと: 呼び出しは拾い、注と文字列は拾わない
+    expect(calls('x.tsx', 'const t = player.world?.gameTime()\nconst u = <b>{w.gameTime()}</b>')).toBe(2)
+    expect(calls('x.tsx', "// w.gameTime()\nconst s = 'w.gameTime()'")).toBe(0)
   })
 
   it('編集の流れ・再生器・橋渡しは engine-js と board だけに依る (React・view-3d・deepslate を読まない)', () => {
