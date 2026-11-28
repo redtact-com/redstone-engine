@@ -1,0 +1,25 @@
+{
+  "name": "@redstone-engine/web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "最小のアプリ: 16 × 16 の盤面にレバー・ダスト・ランプを置き、エンジンで動かす",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@redstone-engine/board": "0.0.0",
+    "@redstone-engine/engine-js": "0.0.0",
+    "@redstone-engine/view-3d": "0.0.0",
+    "react": "~19.3.1",
+    "react-dom": "~19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "~19.3.0",
+    "@vitejs/plugin-react": "~6.3.0",
+    "vite": "~8.3.8"
+  }
+}

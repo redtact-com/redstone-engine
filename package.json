@@ -7,10 +7,12 @@
     "apps/*"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12"
   },
   "scripts": {
     "build:engine": "node packages/engine-js/scripts/build.mjs",
+    "build:web": "npm run build:engine && npm run build -w @redstone-engine/web",
+    "dev": "npm run build:engine && npm run dev -w @redstone-engine/web",
     "pretest": "npm run build:engine",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.browser.json",
