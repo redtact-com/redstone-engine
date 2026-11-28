@@ -25,10 +25,18 @@ function oversized(files: readonly { path: string; size: number }[], limit = LIM
 
 /**
  * 追跡しているファイルの道筋。`-z` で読み、`\0` で分ける (既定の出力は、ASCII の外の字がある道筋を引用符と
- * エスケープで書くので、そのまま開くと ENOENT になる)
+ * エスケープで書くので、そのまま開くと ENOENT になる)。`env` を省くと、このプロセスの環境のまま
  */
-function trackedUnder(root: string, place: string): string[] {
-  return execFileSync('git', ['ls-files', '-z', '--', place], { cwd: root, encoding: 'utf-8' }).split('\0').filter(Boolean)
+function trackedUnder(root: string, place: string, env?: NodeJS.ProcessEnv): string[] {
+  return execFileSync('git', ['ls-files', '-z', '--', place], { cwd: root, encoding: 'utf-8', env }).split('\0').filter(Boolean)
+}
+
+/**
+ * GIT_ で始まる環境変数を除いた環境。一時の repo に向ける git に渡す (`git rebase -x 'npm test'` の中や、GIT_DIR だけが
+ * 立っている時に、外の repo の index に効かないように)
+ */
+function withoutGitEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')))
 }
 
 describe('PR の画像の大きさ (.github/pr-assets)', () => {
@@ -49,13 +57,15 @@ describe('PR の画像の大きさ (.github/pr-assets)', () => {
   })
 
   it('道筋は -z で読むので、ASCII の外の字がある名前もそのまま開ける (既定の出力は引用符とエスケープで書く)', () => {
-    // 一時のフォルダに小さな repo を作り、名前に ASCII の外の字がある画像を追跡する (この repo には何も置かない)
+    // 一時のフォルダに小さな repo を作り、名前に ASCII の外の字がある画像を追跡する。git には GIT_ で始まる環境変数を渡さないので、
+    // この repo にも、環境の GIT_DIR が指す repo にも何も置かない
     const root = mkdtempSync(join(tmpdir(), 'repo-size-'))
     try {
       const path = `${PLACE}/19-x/動作.gif`
       mkdirSync(join(root, dirname(path)), { recursive: true })
       writeFileSync(join(root, path), 'GIF89a')
-      const git = (...args: string[]) => execFileSync('git', ['-c', 'core.quotePath=true', ...args], { cwd: root, encoding: 'utf-8' })
+      const env = withoutGitEnv()
+      const git = (...args: string[]) => execFileSync('git', ['-c', 'core.quotePath=true', ...args], { cwd: root, encoding: 'utf-8', env })
       git('init', '-q')
       git('add', '--', path)
       // 既定の出力は引用符とエスケープ付きで、そのままでは開けない
@@ -63,7 +73,7 @@ describe('PR の画像の大きさ (.github/pr-assets)', () => {
       expect(plain.startsWith('"')).toBe(true)
       expect(() => statSync(join(root, plain))).toThrow()
       // -z なら字のまま返り、開ける
-      expect(trackedUnder(root, PLACE)).toEqual([path])
+      expect(trackedUnder(root, PLACE, env)).toEqual([path])
       expect(statSync(join(root, path)).size).toBe(6)
     } finally {
       rmSync(root, { recursive: true, force: true })

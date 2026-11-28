@@ -20,7 +20,7 @@
 // options:
 //   --out <path>     出力先 (既定 .github/pr-assets/<ブランチ名>/app-flow.gif。HEAD が detached の時は渡さないと止める)
 //   --port <n>       vite preview のポート (既定 4331。e2e の 4330 と別)。もう何かが答えるポートなら止める (別の束を撮らない)
-//   --no-build       今ある apps/web/dist を使う (撮り直しを速くする)
+//   --no-build       今ある apps/web/dist を使う (撮り直しを速くする)。dist が無ければ止める
 //   --frames <dir>   各コマの PNG もこのフォルダに残す (目で確かめる用)
 // ============================================================
 
@@ -28,7 +28,7 @@ import { chromium } from '@playwright/test'
 import gifenc from 'gifenc'
 import { PNG } from 'pngjs'
 import { execSync, spawn } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { get } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -136,7 +136,10 @@ function answers(url) {
   })
 }
 
-/** preview が答えるまで待つ。preview が答える前に終わったら (ポートの取り合い・ビルドの無い dist ほか)、その stderr を付けて失敗にする */
+/**
+ * preview が答えるまで待つ。preview が答える前に終わったら (ポートの取り合い・特権のポートほか)、その stderr を付けて失敗にする。
+ * dist が無い時の vite preview は終わらずに立ち、404 で答えるので、ここには掛からない (main が先に dist を確かめる)
+ */
 function waitForServer(url, preview, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs
   return new Promise((res, rej) => {
@@ -304,6 +307,9 @@ async function main() {
   if (opts.build) {
     console.log('[demo-gif] npm run build:web ...')
     execSync('npm run build:web', { cwd: REPO_ROOT, stdio: 'inherit' })
+  } else if (!existsSync(join(REPO_ROOT, 'apps', 'web', 'dist', 'index.html'))) {
+    // vite preview は dist が無くても立ち、404 で答える (撮る所まで進んでから、準備を待って止まる)
+    throw new Error('--no-build だが apps/web/dist/index.html が無い。先に npm run build:web を回す')
   }
   // 前からそのポートで答えるサーバがあれば止める (自分の preview は strictPort で黙って終わり、別の束を撮ってしまう)
   const url = `http://127.0.0.1:${opts.port}/`
