@@ -2,11 +2,36 @@
 
 レッドストーン回路のシミュレーター。実機 (Java 版 26.3) と同じ挙動を目指す Rust/WASM のエンジンと、Web のエディタ・ビューアを作り直している。
 
-非公式のツールで、Mojang / Microsoft とは無関係である。LICENSE はまだ決めていない。
+無料の非公式ツールで、Mojang / Microsoft とは無関係である。LICENSE は redstone-sim と一緒に決める。それまでは、使ってよい範囲を示さない。
 
 ## 状態
 
-作り始め。まず最小限の構成で全体を通す (#1)。レバー・ダスト・ランプが Rust で動き、wasm を通して Web のアプリで置いて動かせるところまでが最初の到達点である。そのあと機能ごとに足す。
+最小限の構成 (#1) を通した。レバー・ダスト・ランプが Rust で動き、wasm を通して Web のアプリで置いて動かせる。
+e2e (Playwright) が、本番の束で「置く → 開始 → レバー → ランプが点く → 戻す → 4 tick 後に消える」を通す。これから機能ごとに足す。
+
+## 動かし方
+
+前提:
+
+- Rust 1.94.1 と wasm32 のターゲット (rust-toolchain.toml のとおり。rustup が入れる)
+- Node 22.12 以上
+
+```
+npm ci
+npm run dev
+```
+
+`npm run dev` は wasm と状態表の JSON を作ってから (`npm run build:engine`)、アプリ (apps/web) を手元で開く。
+
+## 使い方
+
+1. 道具 (レバー・ダスト・ランプ・消しゴム) を選び、盤面 (真上からの 2D) を左クリックで置く。右クリックで消す。右ドラッグでパンする
+2. 「開始」で 3D になる。レバーを押すと入る・切れる
+3. 「+1 tick」で 1 tick 進める。「連続」で進め続け、「止める」で止める
+4. 「編集に戻る」で 2D の設計図に戻る (動かした盤面は残さない)
+
+テクスチャは、実行時に GitHub のリポから取る (取得先は docs/ip-policy.md §2。この repo は同梱しない)。
+取れなければ、ブロックごとの単色の立方体で描く。その時は、ランプの点灯とダストの強さが絵に出ず、2D ではダストの形も出ない。
 
 ## 置き場
 
@@ -16,7 +41,10 @@
 | packages/ | TS のパッケージ (engine-js・board・view-3d) |
 | apps/web | Web のアプリ |
 | conformance/ | 正解の fixture |
-| docs/ | 作りの決まり (architecture.md)・著作権の運用 (ip-policy.md) |
+| e2e/ | e2e (Playwright。本番の束に対して回す) |
+| tools/ | 見張りの試験 (IP・型・PR の画像の大きさ) と、動作 GIF の道具 |
+| docs/ | 作りの決まり (architecture.md)・wasm の窓口 (wasm-abi.md)・著作権の運用 (ip-policy.md) |
+| .github/pr-assets | PR の本文に貼る画像 (消すと過去の PR の画像が壊れる) |
 
 ## 設計の元
 
@@ -33,7 +61,13 @@ cargo build -p rse-wasm --target wasm32-unknown-unknown --release
 npm ci
 npm test
 npm run typecheck
+npm run build:web
+npx playwright install --only-shell chromium   # 初めての時だけ
+npm run e2e
 ```
+
+- e2e は本番の束 (vite preview) を立て、chromium で回す。手元の外への取得は全部塞ぐので、いつも単色の簡易表示で描く。
+- 動作 GIF の撮り直しは `npm run demo-gif` (手元だけ。テクスチャの取れる所で撮る)。GIF は PR の本文に貼る物で、ここには載せない。
 
 ## 決まり
 

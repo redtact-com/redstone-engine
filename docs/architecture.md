@@ -16,7 +16,7 @@
 | packages/engine-js | wasm の読み込み・世界のハンドル・変化の窓・状態表 (TS)。窓口の決まりは docs/wasm-abi.md | rse-wasm の出力 (wasm)・rse-cli の出力 (状態表の JSON) |
 | packages/board | 盤面の型と、盤面の値の操作 (範囲・床・道具ごとの置きたい状態・変化の当て方・鍵・名前の一覧)。エンジンに依らない。置く・消すの結果 (ダストの形ほか) はエンジンの入力が決める。エンジンを呼ぶ編集の流れはアプリが持つ。「選ぶ」は今は無い (使う画面が入る時に足す) | なし |
 | packages/view-3d | 3D の描画と、押した座標の判定 (redstone-sim の packages/viewer を移した。#11)。窓口は blockstate の文字列の盤面 (`board`) と変化の列 (`applyChanges`) で、押せるかはアプリが `pickRole` で渡す。窓口の型 (盤面・変化・押した時の扱い) は board にあり (#14)、view-3d が書き出す型は描く側の物 (`ApplyResult` ほか) だけ | board の型・deepslate。engine-js には依らない |
-| apps/web | アプリ (React + Vite。#15)。機能のパッケージを組み立てる。編集の流れ (src/editor.ts) と再生器 (src/player.ts) も、使い手が apps/web の 1 つの間はここに置く (React を知らない形にし、`subscribe` と `getSnapshot` で画面へ見せる。依存は engine-js と board だけ)。Vite に依る書き方 (`?url`・コードでないファイルの import・`import.meta.env` ほか) は src/engine.ts だけ (packages は Vite に依らない。19 §2.6。tools/browser-typecheck.test.ts が repo の全部の TS で見張る)。下の「19 から外した所」 | packages/* |
+| apps/web | アプリ (React + Vite。#15)。機能のパッケージを組み立てる。編集の流れ (src/editor.ts) と再生器 (src/player.ts) も、使い手が apps/web の 1 つの間はここに置く (React を知らない形にし、`subscribe` と `getSnapshot` で画面へ見せる。依存は engine-js と board だけ)。Vite に依る書き方 (`?url`・コードでないファイルの import・`import.meta.env` ほか) は src/engine.ts だけ (packages は Vite に依らない。19 §2.6。tools/browser-typecheck.test.ts が repo の全部の TS で見張る)。e2e が読むテスト用の窓口 (src/testHook.ts の `window.__rseTest`。#19) は読む関数 4 つだけ (描く側の画面の点・設計図・動かす盤面の写し・描く側の盤面) で、置く・壊す・数える口を持たず、時計を読まない。本番の束にも入る。下の「19 から外した所」 | packages/* |
 | conformance/fixtures | 正解の fixture。出どころを SOURCES.md に書く | — |
 
 - 名前に minecraft・redsim・mc-tick を入れない (docs/ip-policy.md §3)。
@@ -98,6 +98,8 @@ rse-java → rse-core → rse-blocks-*  ┐
 | JS のテスト・型 | `npm test`・`npm run typecheck` (ルートの tsconfig.json と、ブラウザの入口の tsconfig.browser.json) |
 | アプリ (apps/web) | `npm run build:web` (束を作る。CI でも回す。配らない)・`npm run dev` (手元で開く)。どちらも先に `npm run build:engine` を回す |
 | 大きさの報告 | `npm run size` (`npm run build:web` の後なら、アプリの束も載る) |
+| e2e (e2e/。#19) | `npm run e2e` (playwright.config.ts。本番の束を vite preview で立て、chromium の headless shell で回す。CI の e2e の job でも回す)。初めての時は `npx playwright install --only-shell chromium` |
+| 動作 GIF (tools/demo-gif.mjs。#19) | `npm run demo-gif` (手元だけ。テクスチャが取れてから撮り、`.github/pr-assets/<ブランチ名>/app-flow.gif` に書く。PR の本文に貼る) |
 
 - release の設定は opt-level 3・lto・codegen-units 1・panic abort (19 §2.8)。opt-level z は使わない。
 - clippy で標準の HashMap・HashSet を禁じる (clippy.toml)。反復順を Java と合わせる所は rse-java の写しを使う。
@@ -106,6 +108,10 @@ rse-java → rse-core → rse-blocks-*  ┐
 - アプリは wasm と状態表の JSON を `@redstone-engine/engine-js/generated/…?url` で取る (engine-js の exports の `./generated/*`)。
   どちらも URL の資産として束の外のファイルに出し、最初の JS に入れない (19 §2.8)。Node の 22.12 以上が要る (Vite 8)。
 - fixture は毎 tick、領域の全ブロックの blockstate の文字列を期待と比べる。fixture の expect をエンジンに合わせて書き換えない。
+- e2e は手元の外への取得を起動の引数 (`--host-resolver-rules`) で全部塞ぎ、いつも簡易表示で描く。盤面の状態はテスト用の窓口から読み、
+  画面の確かめは描けたかどうか (pngjs で画素を数える。基準画像は使わない) だけにする。期待は fixture の blocks と expect から作る。
+  時計の回数・trap・読み込みの失敗は、init script で wasm の書き出しを包んで起こす (アプリに数える口や壊す口を足さない)。
+- `.github/pr-assets` の 1 ファイルは 2 MB まで (tools/repo-size.test.ts)。消すと過去の PR の画像が壊れるので、後から減らせない。
 
 ## 7. PR の決まり
 

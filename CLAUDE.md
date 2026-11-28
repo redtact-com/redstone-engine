@@ -29,9 +29,15 @@ cargo build -p rse-wasm --target wasm32-unknown-unknown --release
 npm test
 npm run typecheck
 npm run build:web
+npm run e2e
 ```
 
 - `npm run build:web` はアプリ (apps/web) の束を作る (先に build:engine)。手元で開くのは `npm run dev`。
+- `npm run e2e` は本番の束 (vite preview) を立てて Playwright で回す。初めての時は `npx playwright install --only-shell chromium` でブラウザを入れる。
+  手元の外への取得は playwright.config.ts の起動の引数で全部塞ぐ (いつも簡易表示)。盤面はテスト用の窓口 (apps/web/src/testHook.ts。読む関数 4 つだけ) から読む。
+  時計の回数・trap・読み込みの失敗は、init script で wasm の書き出しを包んで起こす (アプリに数える口や壊す口を足さない)。
+- 動作 GIF は `npm run demo-gif` で撮る (手元だけ。CI では回さない)。テクスチャが取れて (`data-viewer-assets` が full) から撮り、
+  `.github/pr-assets/<ブランチ名>/app-flow.gif` に書く。PR の本文に raw の URL で貼り、README には載せない。
 - アプリは wasm と状態表の JSON を `@redstone-engine/engine-js/generated/…?url` で取る (engine-js の exports の `./generated/*`)。
   Vite に依る書き方 (`?url`・画像や CSS などコードでないファイルの import・`import.meta.env`) は apps/web/src/engine.ts だけに置く。
 
