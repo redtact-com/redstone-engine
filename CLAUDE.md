@@ -33,7 +33,7 @@ npm run build:web
 
 - `npm run build:web` はアプリ (apps/web) の束を作る (先に build:engine)。手元で開くのは `npm run dev`。
 - アプリは wasm と状態表の JSON を `@redstone-engine/engine-js/generated/…?url` で取る (engine-js の exports の `./generated/*`)。
-  Vite に依る書き方 (`?url`) は apps/web/src/engine.ts だけに置く。
+  Vite に依る書き方 (`?url`・画像や CSS などコードでないファイルの import・`import.meta.env`) は apps/web/src/engine.ts だけに置く。
 
 ## 書き方
 

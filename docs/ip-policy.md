@@ -112,7 +112,7 @@ redstone-sim の docs/research/19 §9 の決まり。
 - ゲーム由来のファイル (jar・class・Java のソース・mappings・データの書き出し)
 - テクスチャ・モデル・リソースパックの置き場 (assets/minecraft/・resourcepack/・bundle.json・.mcmeta・blocks_states.json ほか)
   と、ゲームのデータの抜き書き (variant の表)。自前の絵と PR の画像があるので、.png の全部は禁じない
-- 字体と音のファイル (.ttf・.otf・.woff2・.ogg・.mp3・.wav ほか)・パックの絵 (pack.png)・lang/ と font/ の JSON (#15)
-- アプリの public の、許可リストに無い物 (今は空なので、置いた物は全部)
-- アプリ (apps/web) のソースに、注の外で「非公式。Mojang / Microsoft とは無関係」の一文が無いこと
+- 字体と音のファイル (.ttf・.otf・.woff2・.ogg・.mp3・.wav ほか)・パックの絵 (pack.png)・lang/ と font/ の JSON (入れ子の font/include/ ほかも。#15)
+- アプリの public の、許可リストに無い物 (今は空なので、置いた物は全部)。Vite の設定で publicDir を替えること (見張る置き場が外れる)
+- アプリ (apps/web) のソースに、注の外で「非公式。Mojang / Microsoft とは無関係」の一文が無いこと (行の注・塊の注・HTML の注の中だけにある物は数えない)
 - 許可リストに無い crate (Cargo.lock)・エンジンの crate の外部の依存・決めたフォルダの外からの include_bytes / include_str
