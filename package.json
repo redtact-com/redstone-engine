@@ -17,6 +17,7 @@
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.browser.json",
     "e2e": "playwright test",
+    "demo-gif": "node tools/demo-gif.mjs",
     "size": "node packages/engine-js/scripts/size.mjs"
   },
   "devDependencies": {
