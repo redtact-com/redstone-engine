@@ -16,10 +16,15 @@
     "pretest": "npm run build:engine",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.browser.json",
+    "e2e": "playwright test",
     "size": "node packages/engine-js/scripts/size.mjs"
   },
   "devDependencies": {
+    "@playwright/test": "1.61.1",
     "@types/node": "^24.13.2",
+    "@types/pngjs": "^6.0.5",
+    "gifenc": "^1.0.3",
+    "pngjs": "^7.0.0",
     "typescript": "~6.0.3",
     "vitest": "^2.1.9"
   }

@@ -5,6 +5,7 @@
  * - 再生器の変化は、描く側の `applyChanges` へ同期で渡す (変化の窓を読み切った直後。docs/architecture.md §2)
  * - trap を受けたら、編集の流れが Engine を読み直し、設計図から編集の世界を作り直す
  * - 編集の準備が済んだら (と、その後の置く・消すのたびに)、再生器が残した理由を消す
+ * - e2e が読むテスト用の窓口 (`window.__rseTest`。読むだけ) を常に付ける (testHook.ts。#19)
  */
 
 import { StrictMode } from 'react'
@@ -14,6 +15,7 @@ import { App } from './App'
 import { Editor } from './editor'
 import { engineSource } from './engine'
 import { Player } from './player'
+import { attachTestHook } from './testHook'
 
 const viewRef: { current: IsometricViewHandle | null } = { current: null }
 const editor = new Editor(engineSource)
@@ -27,6 +29,8 @@ const player = new Player({
 editor.subscribe(() => {
   if (editor.getSnapshot().engine === 'ready') player.dismiss()
 })
+
+attachTestHook(window, { editor, player, viewRef })
 
 const root = document.getElementById('root')
 if (root === null) throw new Error('#root が無い')

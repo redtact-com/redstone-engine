@@ -4,11 +4,12 @@ import ts from 'typescript'
 import { ABI_STATUS, ENGINE_STATUS, Engine, EngineError, RustWorld, type RseExports } from '@redstone-engine/engine-js'
 import { GENERATED_DIR, loadEngineFromFiles } from '@redstone-engine/engine-js/node'
 import { applyChanges, cellKey, createBoard, type Board, type CellChange, type Tool } from '@redstone-engine/board'
-import { PICK_PASS_THROUGH } from '@redstone-engine/view-3d'
+import { PICK_PASS_THROUGH, type IsometricViewHandle } from '@redstone-engine/view-3d'
 import { pickRoleOf } from './App'
 import { PRELOAD_NAMES, type EngineSource } from './bridge'
 import { Editor } from './editor'
 import { PLAY_INTERVAL_MS, Player, type Timers } from './player'
+import { attachTestHook, type RseTest } from './testHook'
 
 /**
  * 再生器 (player.ts) の試験。エンジンは本物の wasm (`loadEngineFromFiles`)。設計図は編集の流れで道具を使って置く。
@@ -506,7 +507,7 @@ describe('再生器 (player.ts)', () => {
     expect([...PRELOAD_NAMES].sort()).toEqual(names.sort())
   })
 
-  it('画面 (App.tsx・main.tsx) は時計を読まない (描画の中で gameTime を呼ばない。時計は再生器の snapshot の tick だけ)', () => {
+  it('画面 (App.tsx・main.tsx) と e2e の窓口 (testHook.ts) は時計を読まない (描画の中で gameTime を呼ばない。時計は再生器の snapshot の tick だけ)', () => {
     /** `….gameTime(…)` の呼び出しの数 (構文木で数える。注と文字列は数えない) */
     const calls = (name: string, text: string) => {
       const sf = ts.createSourceFile(name, text, ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX)
@@ -518,12 +519,56 @@ describe('再生器 (player.ts)', () => {
       walk(sf)
       return n
     }
-    for (const file of ['App.tsx', 'main.tsx']) {
+    for (const file of ['App.tsx', 'main.tsx', 'testHook.ts']) {
       expect(calls(file, readFileSync(new URL(file, import.meta.url), 'utf-8')), file).toBe(0)
     }
     // 見張りが効くこと: 呼び出しは拾い、注と文字列は拾わない
     expect(calls('x.tsx', 'const t = player.world?.gameTime()\nconst u = <b>{w.gameTime()}</b>')).toBe(2)
     expect(calls('x.tsx', "// w.gameTime()\nconst s = 'w.gameTime()'")).toBe(0)
+  })
+
+  it('e2e の窓口 (testHook.ts) は読む関数 4 つだけで、読むたびに今の設計図・動かす盤面の写し・描く側から引き、時計を読まない', async () => {
+    const editor = new Editor(fileSource())
+    await editor.ready()
+    const player = new Player({ engine: () => editor.ready() })
+    const viewRef: { current: IsometricViewHandle | null } = { current: null }
+    const target: { __rseTest?: RseTest } = {}
+    attachTestHook(target, { editor, player, viewRef })
+    const hook = target.__rseTest
+    if (hook === undefined) throw new Error('窓口が付いていない')
+    expect(Object.keys(hook).sort()).toEqual(['blockToClient', 'designAt', 'drawnAt', 'runAt'])
+    expect(Object.isFrozen(hook)).toBe(true)
+    const gameTime = vi.spyOn(RustWorld.prototype, 'gameTime')
+
+    // 描く側が無い間は null。設計図は床だけ
+    expect(hook.blockToClient(0, 1, 0)).toBeNull()
+    expect(hook.drawnAt(0, 1, 0)).toBeNull()
+    expect(hook.designAt(0, 0, 0)).toBe('stone')
+    expect(hook.designAt(0, 1, 0)).toBeNull()
+    expect(editor.edit('lamp', 0, 1, 0)).toBe('changed')
+    expect(hook.designAt(0, 1, 0)).toBe('redstone_lamp[lit=false]')
+    expect(hook.runAt(0, 1, 0)).toBeNull()
+
+    // 動かす間は写しを読む。描く側は、付いた後の物を引く (覚えない)
+    expect(await player.start(editor.board)).toBe(true)
+    const calls = gameTime.mock.calls.length
+    expect(hook.runAt(0, 1, 0)).toBe('redstone_lamp[lit=false]')
+    expect(hook.runAt(1, 1, 0)).toBeNull()
+    viewRef.current = {
+      blockToClient: ([x, , z]) => ({ x: x * 10, y: z * 10 }),
+      stateAt: ([x, y, z]) => `drawn ${x},${y},${z}`,
+      invalidate: () => {},
+      applyChanges: () => ({ changed: 0, outside: 0 }),
+    }
+    expect(hook.blockToClient(3, 1, 4)).toEqual({ x: 30, y: 40 })
+    expect(hook.drawnAt(3, 1, 4)).toBe('drawn 3,1,4')
+    expect(gameTime).toHaveBeenCalledTimes(calls)
+
+    // 編集に戻ると写しは無い
+    player.stop()
+    expect(hook.runAt(0, 1, 0)).toBeNull()
+    expect(hook.designAt(0, 1, 0)).toBe('redstone_lamp[lit=false]')
+    editor.dispose()
   })
 
   it('編集の流れ・再生器・橋渡しは engine-js と board だけに依る (React・view-3d・deepslate を読まない)', () => {

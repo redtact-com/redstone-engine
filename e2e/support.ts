@@ -1,0 +1,403 @@
+/**
+ * e2e の共通の手助け (#19)。外の取得の記録・画素の数え方・wasm の書き出しを包む init script・blockToClient で押す・fixture の期待。
+ *
+ * - 盤面はテスト用の窓口 (`window.__rseTest`。apps/web/src/testHook.ts) から読む。型もそこから `import type` で読み、
+ *   ここでは窓口の型を宣言し直さない (redstone-sim#205)
+ * - 時計の回数・trap・読み込みの例外は、init script で wasm の書き出しを包んで起こす。アプリに数える口や壊す口は足さない。
+ *   包んだ書き出しが投げる例外は**疑似の失敗**で、wasm の中の本物の trap や読み込みの失敗ではない
+ * - 画素は pngjs で screenshot を数える (基準画像は使わない)
+ * - 期待は conformance/fixtures の blocks と expect から作り、手で書かない。fixture は readFileSync で読む
+ *   (JSON の import は tools/browser-typecheck.test.ts の見張りが拾う)
+ */
+
+import { expect, type Page } from '@playwright/test'
+import { readFileSync } from 'node:fs'
+import { PNG } from 'pngjs'
+import type { RseTest } from '../apps/web/src/testHook'
+
+export type P3 = [number, number, number]
+
+// ── fixture ────────────────────────────────────────────────────────────────
+
+export interface Fixture {
+  readonly name: string
+  readonly ticks: number
+  readonly region: { readonly from: P3; readonly to: P3 }
+  readonly blocks: readonly { readonly pos: P3; readonly block: string }[]
+  readonly inputs: readonly { readonly tick: number; readonly pos: P3; readonly action: string }[]
+  readonly expect: readonly { readonly tick: number; readonly changes: readonly { readonly pos: P3; readonly block: string }[] }[]
+}
+
+const FIXTURES = new URL('../conformance/fixtures/', import.meta.url)
+
+export function readFixture(name: string): Fixture {
+  return JSON.parse(readFileSync(new URL(`${name}.json`, FIXTURES), 'utf-8')) as Fixture
+}
+
+/** 盤面の鍵 (board の cellKey と同じ形) */
+export const keyOf = ([x, y, z]: readonly number[]) => `${x},${y},${z}`
+
+/** ブロックの名前 (`[…]` を外した物) */
+export const blockName = (state: string) => (state.includes('[') ? state.slice(0, state.indexOf('[')) : state)
+
+/** 置く道具 (画面の道具の棚の data-testid は `tool-<道具>`)。fixture の素子の名前から引く */
+const TOOL_OF: Readonly<Record<string, string>> = { lever: 'lever', redstone_wire: 'dust', redstone_lamp: 'lamp' }
+
+/** fixture の素子の段 (y=1) のブロックを、置く道具と一緒に並べる (並びは fixture のまま) */
+export function placementsOf(f: Fixture): { pos: P3; block: string; tool: string }[] {
+  return f.blocks.filter(b => b.pos[1] === 1).map(b => {
+    const tool = TOOL_OF[blockName(b.block)]
+    if (tool === undefined) throw new Error(`道具の無いブロック: ${b.block}`)
+    return { pos: b.pos, block: b.block, tool }
+  })
+}
+
+/** region の全マス (y・z・x の小さい順) */
+export function regionCells(f: Fixture): P3[] {
+  const out: P3[] = []
+  const [a, b] = [f.region.from, f.region.to]
+  for (let y = a[1]; y <= b[1]; y++) for (let z = a[2]; z <= b[2]; z++) for (let x = a[0]; x <= b[0]; x++) out.push([x, y, z])
+  return out
+}
+
+/**
+ * tick までの expect を初めの盤面 (blocks) に当てた、region の全マスの文字列 (何も無いマスは null)。
+ * tick を -1 にすると初めの盤面だけ
+ */
+export function expectedAt(f: Fixture, tick: number): Record<string, string | null> {
+  const out: Record<string, string | null> = {}
+  for (const p of regionCells(f)) out[keyOf(p)] = null
+  const put = (pos: P3, block: string) => {
+    const k = keyOf(pos)
+    if (!(k in out)) throw new Error(`region の外: ${k}`)
+    out[k] = blockName(block) === 'air' ? null : block
+  }
+  for (const b of f.blocks) put(b.pos, b.block)
+  for (const e of f.expect) if (e.tick <= tick) for (const c of e.changes) put(c.pos, c.block)
+  return out
+}
+
+// ── 窓口 ───────────────────────────────────────────────────────────────────
+
+/** 盤面を読む窓口の口 */
+export type BoardReader = 'designAt' | 'runAt' | 'drawnAt'
+
+/** 窓口でマスを読む (1 回の evaluate で全部)。鍵 → 文字列 */
+export async function readCells(page: Page, reader: BoardReader, cells: readonly P3[]): Promise<Record<string, string | null>> {
+  const got = await page.evaluate(([reader, cells]) => {
+    const hook = window.__rseTest
+    if (hook === undefined) throw new Error('window.__rseTest が無い')
+    return cells.map(([x, y, z]) => hook[reader](x, y, z))
+  }, [reader, cells] as const)
+  return Object.fromEntries(cells.map((p, i) => [keyOf(p), got[i]]))
+}
+
+export async function readCell(page: Page, reader: BoardReader, pos: P3): Promise<string | null> {
+  return (await readCells(page, reader, [pos]))[keyOf(pos)]
+}
+
+/** 窓口の口の顔ぶれ (読む関数 4 つだけか) */
+export function hookKeys(page: Page): Promise<string[]> {
+  return page.evaluate(() => Object.keys(window.__rseTest ?? {}).sort())
+}
+
+/** 描く側の画面の点。null なら null */
+function rawPoint(page: Page, pos: P3): Promise<{ x: number; y: number } | null> {
+  return page.evaluate(([x, y, z]) => {
+    const hook: RseTest | undefined = window.__rseTest
+    return hook === undefined ? null : hook.blockToClient(x, y, z)
+  }, pos)
+}
+
+/** 2 フレーム待つ (描く側の effect とカメラが落ち着くまで。rAF が止まっても 300 ms で戻る) */
+export function twoFrames(page: Page): Promise<void> {
+  return page.evaluate(() => new Promise<void>(r => {
+    const t = setTimeout(r, 300)
+    requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); r() }))
+  }))
+}
+
+/**
+ * 押す点 (描く側の `blockToClient`)。null でなくなり、2 フレーム置いて読み直しても同じになるまで待つ
+ * (開始で 3D に替わった直後に、2D のカメラの点を押さない)
+ */
+export async function pointOf(page: Page, pos: P3): Promise<{ x: number; y: number }> {
+  let point: { x: number; y: number } | null = null
+  await expect.poll(async () => {
+    const a = await rawPoint(page, pos)
+    await twoFrames(page)
+    const b = await rawPoint(page, pos)
+    point = a !== null && b !== null && Math.abs(a.x - b.x) < 0.01 && Math.abs(a.y - b.y) < 0.01 ? b : null
+    return point !== null
+  }, { message: `blockToClient(${keyOf(pos)}) が null でなく落ち着く` }).toBe(true)
+  return point as unknown as { x: number; y: number }
+}
+
+/** マスを本物のマウスで押す (押す点は `blockToClient`) */
+export async function clickCell(page: Page, pos: P3, button: 'left' | 'right' = 'left'): Promise<{ x: number; y: number }> {
+  const p = await pointOf(page, pos)
+  await page.mouse.click(p.x, p.y, { button })
+  return p
+}
+
+// ── 開く ───────────────────────────────────────────────────────────────────
+
+/** アプリの根 (data-mode・data-player・data-engine-state・data-engine-status を持つ) */
+export const appRoot = (page: Page) => page.locator('[data-engine-state]')
+/** 描く側の根 (data-viewer-status・data-viewer-assets を持つ) */
+export const viewer = (page: Page) => page.locator('[data-viewer-status]')
+export const canvasOf = (page: Page) => viewer(page).locator('canvas')
+
+/** 開いて、エンジンと描く側の準備を待つ */
+export async function openReady(page: Page): Promise<void> {
+  await page.goto('/')
+  await expect(appRoot(page)).toHaveAttribute('data-engine-state', 'ready')
+  await expect(viewer(page)).toHaveAttribute('data-viewer-status', 'ready', { timeout: 30_000 })
+}
+
+/** tick の表示が n になるまで待つ */
+export async function expectTick(page: Page, n: number): Promise<void> {
+  await expect(page.getByTestId('tick-counter')).toHaveText(`tick ${n}`)
+}
+
+// ── ページの記録 (外の取得・誤り) ──────────────────────────────────────────
+
+/** 出てよい先 (手元だけ) */
+export const LOOPBACK = /^(127\.\d{1,3}\.\d{1,3}\.\d{1,3}|localhost|\[::1\])$/i
+
+const isLoopback = (url: string) => {
+  try {
+    const u = new URL(url)
+    return !/^(https?|wss?):$/.test(u.protocol) || LOOPBACK.test(u.hostname)
+  } catch {
+    return true
+  }
+}
+
+export interface PageLog {
+  /** 手元の外へ出ようとした要求の URL (request の順) */
+  readonly outside: string[]
+  /** そのうち、失敗した要求の host と理由 (requestfailed) */
+  readonly outsideFailed: { host: string; error: string }[]
+  /** 手元の外から応答が来た URL (塞げていれば空) */
+  readonly outsideResponded: string[]
+  /** 手元の要求の道筋 (wasm と状態表の JSON を数える) */
+  readonly local: string[]
+  /** pageerror と console.error (塞いだ外の取得の物のほか) */
+  readonly errors: string[]
+}
+
+/**
+ * 外の取得と誤りを記録する。goto の前に呼ぶ。
+ * console.error のうち、手元の外の取得の失敗 (Failed to load resource・その URL が外) だけは数えない
+ */
+export function watchPage(page: Page, opts: { allowLocalLoadErrors?: boolean } = {}): PageLog {
+  const log: PageLog = { outside: [], outsideFailed: [], outsideResponded: [], local: [], errors: [] }
+  page.on('request', r => {
+    if (isLoopback(r.url())) log.local.push(new URL(r.url()).pathname)
+    else log.outside.push(r.url())
+  })
+  page.on('requestfailed', r => {
+    if (!isLoopback(r.url())) log.outsideFailed.push({ host: new URL(r.url()).hostname, error: r.failure()?.errorText ?? '' })
+  })
+  page.on('response', r => {
+    if (!isLoopback(r.url())) log.outsideResponded.push(r.url())
+  })
+  page.on('pageerror', e => log.errors.push(`pageerror: ${e.message}`))
+  page.on('console', m => {
+    if (m.type() !== 'error') return
+    const at = m.location().url
+    if (/^Failed to load resource/.test(m.text()) && at !== '' && (!isLoopback(at) || opts.allowLocalLoadErrors === true)) return
+    log.errors.push(`console.error: ${m.text()} @ ${at}`)
+  })
+  return log
+}
+
+/** 外へ出ようとした先の host の一覧 (重ねず、名前順) */
+export const hostsOf = (urls: readonly string[]) => [...new Set(urls.map(u => new URL(u).hostname))].sort()
+
+// ── 画素 ───────────────────────────────────────────────────────────────────
+
+export type RGB = readonly [number, number, number]
+
+/** 描く側の背景 (IsometricView の clearColor 0.1・0.1・0.12) */
+export const BACKGROUND: RGB = [26, 26, 31]
+
+export const readPng = (buf: Buffer) => PNG.sync.read(buf)
+
+/** 背景でない画素の数 (各チャネルの差の和が `tolerance` を超える物) */
+export function countNotBackground(png: PNG, tolerance = 6): number {
+  let n = 0
+  for (let i = 0; i < png.data.length; i += 4) {
+    const d = Math.abs(png.data[i] - BACKGROUND[0]) + Math.abs(png.data[i + 1] - BACKGROUND[1]) + Math.abs(png.data[i + 2] - BACKGROUND[2])
+    if (d > tolerance) n++
+  }
+  return n
+}
+
+/** 違う画素の数 (同じ大きさの 2 枚) */
+export function diffPixels(a: PNG, b: PNG): number {
+  if (a.width !== b.width || a.height !== b.height) throw new Error('大きさが違う')
+  let n = 0
+  for (let i = 0; i < a.data.length; i += 4) {
+    if (a.data[i] !== b.data[i] || a.data[i + 1] !== b.data[i + 1] || a.data[i + 2] !== b.data[i + 2]) n++
+  }
+  return n
+}
+
+/** 画面の点の周り (1 辺 2r の正方形) を撮る */
+export async function grab(page: Page, p: { x: number; y: number }, r: number): Promise<PNG> {
+  return readPng(await page.screenshot({ clip: { x: Math.round(p.x) - r, y: Math.round(p.y) - r, width: 2 * r, height: 2 * r } }))
+}
+
+/** 画面の点の色 (その点を中心に 2 × 2 を撮った左上の画素の右下 = 点そのもの) */
+export async function colorAt(page: Page, p: { x: number; y: number }): Promise<RGB> {
+  const png = await grab(page, p, 1)
+  const i = (1 * png.width + 1) * 4
+  return [png.data[i], png.data[i + 1], png.data[i + 2]]
+}
+
+/**
+ * 簡易表示の自前の色 (packages/view-3d/src/renderer/solidResources.ts の色の表)。手で書き写さず、その表から読む
+ */
+export function solidColor(name: string): RGB {
+  const text = readFileSync(new URL('../packages/view-3d/src/renderer/solidResources.ts', import.meta.url), 'utf-8')
+  const m = new RegExp(`^\\s*${name}: '#([0-9a-f]{6})',`, 'm').exec(text)
+  if (m === null) throw new Error(`簡易表示の色の表に無い: ${name}`)
+  const v = parseInt(m[1], 16)
+  return [(v >> 16) & 255, (v >> 8) & 255, v & 255]
+}
+
+/**
+ * 色が、ある色を明るさだけ変えた物か (面の陰で明るさは変わるので、比で比べる)。
+ * 一番明るいチャネルで割った比が、どのチャネルも `tolerance` の内にあり、灰色でないこと
+ */
+export function sameHue(got: RGB, want: RGB, tolerance = 0.08): boolean {
+  const g = Math.max(...got)
+  const w = Math.max(...want)
+  if (g === 0) return false
+  return got.every((c, i) => Math.abs(c / g - want[i] / w) <= tolerance)
+}
+
+// ── wasm の書き出しを包む (init script) ────────────────────────────────────
+
+/** 包んだ書き出しに起こさせる疑似の失敗 (呼ばれた時、本物を呼ばずに投げる。1 回で消える) */
+export interface WasmFault {
+  /** 書き出しの関数の名前 (`rse_step` ほか) */
+  readonly name: string
+  /** trap は `WebAssembly.RuntimeError`、error は trap でない例外 */
+  readonly kind: 'trap' | 'error'
+}
+
+/** 包んだ書き出しの記録 (ページの中の `window.__rseWasmProbe`) */
+export interface WasmProbe {
+  /** 読んだインスタンスの数 */
+  instances: number
+  /** 関数ごとの呼ばれた回数 (全部のインスタンスの合計) */
+  calls: Record<string, number>
+  /** 待っている疑似の失敗 */
+  faults: WasmFault[]
+}
+
+declare global {
+  interface Window {
+    /** e2e の init script が付ける、wasm の書き出しの記録 (e2e/support.ts。アプリには無い) */
+    __rseWasmProbe?: WasmProbe
+  }
+}
+
+/** ページの中で走る。WebAssembly の読み込みを包み、書き出しの関数を数えて、待っている疑似の失敗を投げる */
+function wasmProbeScript(faults: readonly WasmFault[]): void {
+  const probe: WasmProbe = { instances: 0, calls: {}, faults: [...faults] }
+  window.__rseWasmProbe = probe
+  const wrap = (instance: WebAssembly.Instance): WebAssembly.Instance => {
+    probe.instances++
+    const out: Record<string, unknown> = {}
+    for (const [name, value] of Object.entries(instance.exports)) {
+      if (typeof value !== 'function') {
+        out[name] = value
+        continue
+      }
+      const real = value as (...args: unknown[]) => unknown
+      out[name] = (...args: unknown[]) => {
+        probe.calls[name] = (probe.calls[name] ?? 0) + 1
+        const i = probe.faults.findIndex(f => f.name === name)
+        if (i >= 0) {
+          const [fault] = probe.faults.splice(i, 1)
+          const message = `e2e が起こした疑似の${fault.kind === 'trap' ? ' trap' : '失敗'} (${name})`
+          throw fault.kind === 'trap' ? new WebAssembly.RuntimeError(message) : new Error(message)
+        }
+        return real(...args)
+      }
+    }
+    return { exports: Object.freeze(out) } as unknown as WebAssembly.Instance
+  }
+  const streaming = WebAssembly.instantiateStreaming.bind(WebAssembly)
+  WebAssembly.instantiateStreaming = async (source, imports) => {
+    const r = await streaming(source, imports)
+    return { module: r.module, instance: wrap(r.instance) }
+  }
+  const instantiate = WebAssembly.instantiate.bind(WebAssembly) as (s: unknown, i?: WebAssembly.Imports) => Promise<unknown>
+  WebAssembly.instantiate = (async (source: unknown, imports?: WebAssembly.Imports) => {
+    const r = await instantiate(source, imports)
+    if (r instanceof WebAssembly.Instance) return wrap(r)
+    const s = r as WebAssembly.WebAssemblyInstantiatedSource
+    return { module: s.module, instance: wrap(s.instance) }
+  }) as typeof WebAssembly.instantiate
+}
+
+/** goto の前に、wasm の書き出しを包む。`faults` は起動の時から待たせる疑似の失敗 */
+export async function probeWasm(page: Page, faults: readonly WasmFault[] = []): Promise<void> {
+  await page.addInitScript(wasmProbeScript, faults)
+}
+
+/** 包んだ書き出しの記録を読む */
+export async function wasmProbe(page: Page): Promise<WasmProbe> {
+  const probe = await page.evaluate(() => window.__rseWasmProbe)
+  if (probe === undefined) throw new Error('wasm の書き出しを包んでいない (probeWasm を goto の前に呼ぶ)')
+  return probe
+}
+
+/** 関数の呼ばれた回数 */
+export async function callsOf(page: Page, name: string): Promise<number> {
+  return (await wasmProbe(page)).calls[name] ?? 0
+}
+
+/** 動いているページで、次に呼ばれた時に投げる疑似の失敗を待たせる */
+export async function armFault(page: Page, fault: WasmFault): Promise<void> {
+  await page.evaluate(f => {
+    const probe = window.__rseWasmProbe
+    if (probe === undefined) throw new Error('wasm の書き出しを包んでいない')
+    probe.faults.push(f)
+  }, fault)
+}
+
+// ── wasm の取得を止める・塞ぐ ──────────────────────────────────────────────
+
+/** wasm の取得 (手元の `*.wasm`) を、`open` を呼ぶまで止める。止めた要求の数を返す口も持つ */
+export async function holdWasm(page: Page): Promise<{ open: () => void; held: () => number }> {
+  let release!: () => void
+  const gate = new Promise<void>(r => { release = r })
+  let held = 0
+  let opened = false
+  await page.route('**/*.wasm', async route => {
+    if (!opened) {
+      held++
+      await gate
+    }
+    await route.fallback()
+  })
+  return { open: () => { opened = true; release() }, held: () => held }
+}
+
+/** wasm の取得を、`open` を呼ぶまで失敗させる */
+export async function failWasm(page: Page): Promise<{ open: () => void; failed: () => number }> {
+  let failed = 0
+  let opened = false
+  await page.route('**/*.wasm', async route => {
+    if (opened) return route.fallback()
+    failed++
+    return route.abort('connectionfailed')
+  })
+  return { open: () => { opened = true }, failed: () => failed }
+}
