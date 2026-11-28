@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { dirname, join, posix, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 
@@ -18,8 +18,9 @@ import ts from 'typescript'
  *
  * apps/web の src も対象にした (#15)。apps/web/src/engine.ts は `?url` の型のために vite/client を三重スラッシュで読むので、
  * vite の型のうち client の物 (client.d.ts と types/ の下。Node の型を読まない) だけは (a) で通す。
- * Vite に依る書き方 (`?url` ほかの問い付きの import・vite/client の参照・import.meta.env / glob / hot) が
- * engine.ts の外に無いことも見る。
+ * vite/client の型は program 全体に効く (`*.png`・`*.css`・`*?raw` ほかの宣言)。そのため packages の src に画像や CSS の
+ * import を書いても、2 つの型検査は通ってしまう。そこで、Vite に依る書き方 (問い付きの import・コードでないファイルの import・
+ * vite の型の参照・import.meta.env / glob / hot) が engine.ts の外 (repo の全部の TS) に無いことを、この見張りで見る。
  */
 
 const REPO_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -39,24 +40,46 @@ const repoPath = (f: string) => relative(REPO_DIR, f).split(sep).join('/')
 /** 読むと Node の型の束を持ち込む物 (@types/node と、それを読む vite・vitest の型) */
 const NODE_TYPES = /(^|\/)node_modules\/(@types\/node|vite|vitest)\//
 
-/**
- * vite の型のうち、通してよい client の物 (apps/web/src/engine.ts の `/// <reference types="vite/client" />` が読む)。
- * apps/web が入れた vite (8) の物だけ。ルートの vite (vitest の 5) の物は通さない
- */
-const VITE_CLIENT = /^apps\/web\/node_modules\/vite\/(client\.d\.ts|types\/[^/]+\.d\.ts)$/
-
 /** Vite に依る書き方を置いてよいファイル (#15 の決め事) */
 const VITE_ONLY_FILE = 'apps/web/src/engine.ts'
 
 /**
- * Vite に依る書き方の場所 (行の番号は 1 から)。問い付きの import (`?url`・`?raw` ほか。動的な import も)・
- * vite の型の参照 (`/// <reference types="vite/…" />`)・`import.meta.env` / `glob` / `hot`。注と文字列の中は拾わない
+ * vite の型のうち、通してよい client の物 (engine.ts の `/// <reference types="vite/client" />` が読む物)。
+ * 置き場は、engine.ts から vite/client を型検査器で解いた所 (apps/web が入れた vite。ルートの vitest の vite ではない)。
+ * client.d.ts と、その横の types/ の直下の .d.ts だけを通す
  */
-function viteHits(fileName: string, text: string): string[] {
+function viteClientFiles(options: ts.CompilerOptions): (f: string) => boolean {
+  const got = ts.resolveTypeReferenceDirective('vite/client', join(REPO_DIR, VITE_ONLY_FILE), options, ts.sys)
+  const file = got.resolvedTypeReferenceDirective?.resolvedFileName
+  if (file === undefined) throw new Error('engine.ts から vite/client を解けない')
+  const dir = repoPath(dirname(file))
+  return f => f === `${dir}/client.d.ts` || (f.startsWith(`${dir}/types/`) && /^[^/]+\.d\.ts$/.test(f.slice(dir.length + 7)))
+}
+
+/** import してよいコードのファイル (型検査器が解いた先) */
+const CODE_FILE = /\.(d\.[cm]?ts|[cm]?tsx?|[cm]?jsx?)$/
+
+/** import の先を、型検査器で解いたファイルの道筋 (解けなければ undefined)。`from` は repo からの道筋 */
+type Resolve = (spec: string, from: string) => string | undefined
+
+/**
+ * Vite に依る書き方の場所 (行の番号は 1 から)。注と文字列の中は拾わない。
+ * - 問い付きの import (`?url`・`?raw` ほか。動的な import も)
+ * - コードでないファイルの import (`./a.png`・`./a.css`・`./a.json` ほか): 名前に拡張子があり、型検査器がコードのファイルに解かない物
+ *   (`./no-network.setup` のように、解くと .ts になる物は拾わない)
+ * - vite の型の参照 (`/// <reference types="vite/…" />`)・`import.meta.env` / `glob` / `hot`
+ */
+function viteHits(fileName: string, text: string, resolveTo: Resolve = () => undefined): string[] {
   const hits: string[] = []
   const info = ts.preProcessFile(text, true, true)
   const lineOf = (pos: number) => text.slice(0, pos).split('\n').length
-  for (const f of info.importedFiles) if (f.fileName.includes('?')) hits.push(`${fileName}:${lineOf(f.pos)} import '${f.fileName}'`)
+  for (const f of info.importedFiles) {
+    const spec = f.fileName
+    if (spec.includes('?')) hits.push(`${fileName}:${lineOf(f.pos)} import '${spec}'`)
+    else if (posix.extname(spec) !== '' && !CODE_FILE.test(resolveTo(spec, fileName) ?? '')) {
+      hits.push(`${fileName}:${lineOf(f.pos)} コードでない import '${spec}'`)
+    }
+  }
   for (const t of info.typeReferenceDirectives) if (/^vite(\/|$)/.test(t.fileName)) hits.push(`${fileName}:${lineOf(t.pos)} types=${t.fileName}`)
   const sf = ts.createSourceFile(fileName, text, ts.ScriptTarget.ES2023, true)
   const walk = (node: ts.Node): void => {
@@ -132,9 +155,11 @@ describe('ブラウザの入口の型検査 (tsconfig.browser.json)', () => {
     const program = ts.createProgram(cfg.fileNames, cfg.options)
     const files = program.getSourceFiles().map(sf => repoPath(sf.fileName))
     expect(files.length).toBeGreaterThan(cfg.fileNames.length)   // lib と依存の型も読んでいる
-    expect(files.filter(f => NODE_TYPES.test(f) && !VITE_CLIENT.test(f))).toEqual([])
-    // 通すのは apps/web/src/engine.ts が読む vite/client の物で、実際に読んでいる (見張りが空回りしていない)
-    expect(files).toContain('apps/web/node_modules/vite/client.d.ts')
+    const isViteClient = viteClientFiles(cfg.options)
+    expect(files.filter(f => NODE_TYPES.test(f) && !isViteClient(f))).toEqual([])
+    // 通すのは engine.ts が読む vite/client の物で、実際に読んでいる (見張りが空回りしていない)。vitest の vite 5 の物は通さない
+    expect(files.filter(isViteClient).some(f => f.endsWith('/client.d.ts'))).toBe(true)
+    expect(isViteClient('node_modules/vite/client.d.ts')).toBe(false)
     // lib は、何も書かない仮のファイル 1 つの program と同じ (どこかの `/// <reference lib=… />` で広がっていない)
     const libs = libsOf(probeProgram(cfg, 'export {}').program)
     expect(libs).toContain('lib.es2023.d.ts')
@@ -172,18 +197,23 @@ describe('ブラウザの入口の型検査 (tsconfig.browser.json)', () => {
     // その時は、読む lib の一覧が広がる ((a) が拾う)
     expect(libsOf(probeProgram(browser, `/// <reference lib="esnext" />\n${union}`).program)).toContain('lib.esnext.d.ts')
   }, 60_000)
-  it('Vite に依る書き方 (問い付きの import・vite の型の参照・import.meta.env / glob / hot) は apps/web/src/engine.ts だけ', () => {
-    const cfg = configOf('tsconfig.browser.json')
-    const hits = cfg.fileNames.map(repoPath).filter(f => f !== VITE_ONLY_FILE)
-      .flatMap(f => viteHits(f, readFileSync(join(REPO_DIR, f), 'utf-8')))
+  it('Vite に依る書き方 (問い付きの import・コードでないファイルの import・vite の型の参照・import.meta.env / glob / hot) は apps/web/src/engine.ts だけ (repo の全部の TS)', () => {
+    // ルートの設定の対象 (packages と apps の src・試験・tools・設定のファイル) は、ブラウザの設定の対象を含む
+    const cfg = configOf('tsconfig.json')
+    const resolveTo: Resolve = (spec, from) =>
+      ts.resolveModuleName(spec, join(REPO_DIR, from), cfg.options, ts.sys).resolvedModule?.resolvedFileName
+    const files = cfg.fileNames.map(repoPath)
+    expect(files).toEqual(expect.arrayContaining(configOf('tsconfig.browser.json').fileNames.map(repoPath)))
+    const hits = files.filter(f => f !== VITE_ONLY_FILE)
+      .flatMap(f => viteHits(f, readFileSync(join(REPO_DIR, f), 'utf-8'), resolveTo))
     expect(hits).toEqual([])
     // engine.ts には、wasm と状態表の JSON の `?url` と vite/client の参照がある
-    const own = viteHits(VITE_ONLY_FILE, readFileSync(join(REPO_DIR, VITE_ONLY_FILE), 'utf-8'))
+    const own = viteHits(VITE_ONLY_FILE, readFileSync(join(REPO_DIR, VITE_ONLY_FILE), 'utf-8'), resolveTo)
     expect(own.filter(h => h.includes('?url'))).toHaveLength(2)
     expect(own.some(h => h.includes('types=vite/client'))).toBe(true)
   })
 
-  it('Vite の書き方の見張りは、問い付きの import (動的も)・vite の型の参照・import.meta.env を拾い、注と文字列は拾わない', () => {
+  it('Vite の書き方の見張りは、問い付きの import (動的も)・コードでないファイルの import・vite の型の参照・import.meta.env を拾い、注と文字列は拾わない', () => {
     // 三重スラッシュの指示は、ファイルの頭 (文の前) にある時だけ効く
     const text = [
       '/// <reference types="vite/client" />',
@@ -202,6 +232,26 @@ describe('ブラウザの入口の型検査 (tsconfig.browser.json)', () => {
       'x.ts:1 types=vite/client',
       'x.ts:4 import.meta.env',
       'x.ts:5 import.meta.hot',
+    ])
+    // 画像・CSS・JSON の import は、名前に拡張子があり、解いた先がコードでないので拾う。解くと .ts になる名前と、拡張子の無い名前は拾わない
+    const assets = [
+      "import a from './a.png'",
+      "import './a.css'",
+      "import d from './d.json'",
+      "import s from './no-network.setup'",
+      "import p from 'some.pkg'",
+      "import r from '@redstone-engine/board'",
+      "import t from './t'",
+    ].join('\n')
+    const resolveTo: Resolve = spec => ({
+      './d.json': '/x/d.json',
+      './no-network.setup': '/x/no-network.setup.ts',
+      'some.pkg': '/x/node_modules/some.pkg/index.d.ts',
+    } as Record<string, string>)[spec]
+    expect(viteHits('y.ts', assets, resolveTo)).toEqual([
+      "y.ts:1 コードでない import './a.png'",
+      "y.ts:2 コードでない import './a.css'",
+      "y.ts:3 コードでない import './d.json'",
     ])
   })
 })
