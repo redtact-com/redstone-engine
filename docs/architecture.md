@@ -98,7 +98,7 @@ rse-java → rse-core → rse-blocks-*  ┐
 | JS のテスト・型 | `npm test`・`npm run typecheck` (ルートの tsconfig.json と、ブラウザの入口の tsconfig.browser.json) |
 | アプリ (apps/web) | `npm run build:web` (束を作る。CI でも回す。配らない)・`npm run dev` (手元で開く)。どちらも先に `npm run build:engine` を回す |
 | 大きさの報告 | `npm run size` (`npm run build:web` の後なら、アプリの束も載る) |
-| e2e (e2e/。#19) | `npm run e2e` (playwright.config.ts。本番の束を vite preview で立て、chromium の headless shell で回す。CI の e2e の job でも回す)。初めての時は `npx playwright install --only-shell chromium` |
+| e2e (e2e/。#19) | `npm run e2e` (playwright.config.ts。本番の束を vite preview で立て、chromium の headless shell で回す。CI の e2e の job でも回す)。初めての時と @playwright/test の版を上げた時は `npx playwright install --only-shell chromium`。ポートが使われていたら `E2E_PORT=<番号>` |
 | 動作 GIF (tools/demo-gif.mjs。#19) | `npm run demo-gif` (手元だけ。テクスチャが取れてから撮り、`.github/pr-assets/<ブランチ名>/app-flow.gif` に書く。PR の本文に貼る) |
 
 - release の設定は opt-level 3・lto・codegen-units 1・panic abort (19 §2.8)。opt-level z は使わない。
@@ -110,7 +110,8 @@ rse-java → rse-core → rse-blocks-*  ┐
 - fixture は毎 tick、領域の全ブロックの blockstate の文字列を期待と比べる。fixture の expect をエンジンに合わせて書き換えない。
 - e2e は手元の外への取得を起動の引数 (`--host-resolver-rules`) で全部塞ぎ、いつも簡易表示で描く。盤面の状態はテスト用の窓口から読み、
   画面の確かめは描けたかどうか (pngjs で画素を数える。基準画像は使わない) だけにする。期待は fixture の blocks と expect から作る。
-  時計の回数・trap・読み込みの失敗は、init script で wasm の書き出しを包んで起こす (アプリに数える口や壊す口を足さない)。
+  時計の回数・trap・編集の世界の読み込み (`rse_load`) の例外は、init script で wasm の書き出しを包んで数える・起こす。
+  wasm の取得の失敗と、取得を止めるのは page.route。どちらもアプリに数える口や壊す口を足さない。
 - `.github/pr-assets` の 1 ファイルは 2 MB まで (tools/repo-size.test.ts)。消すと過去の PR の画像が壊れるので、後から減らせない。
 
 ## 7. PR の決まり

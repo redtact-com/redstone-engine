@@ -77,7 +77,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      # ブラウザは Playwright の版を鍵にキャッシュする (版を上げたら取り直す)
+      # ブラウザは、Playwright の版と入れる物 (chromium の headless shell) を鍵にキャッシュする (版を上げたら取り直す)。
+      # 下の install の行 (入れる物・引数) を変えたら、鍵の末尾も変える (前の鍵のキャッシュに当たって、入れる段を飛ばさないため)
       - name: Playwright の版
         id: pw
         run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
@@ -86,7 +87,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: pw-${{ runner.os }}-${{ steps.pw.outputs.version }}
+          key: pw-${{ runner.os }}-${{ steps.pw.outputs.version }}-chromium-headless-shell
       # --with-deps は使わない (apt を叩く段で固まった。redstone-sim#203)。ubuntu-latest には要る共有ライブラリが入っている
       - name: chromium の headless shell を入れる (キャッシュが外れた時だけ)
         if: steps.pw-cache.outputs.cache-hit != 'true'

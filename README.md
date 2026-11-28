@@ -62,11 +62,12 @@ npm ci
 npm test
 npm run typecheck
 npm run build:web
-npx playwright install --only-shell chromium   # 初めての時だけ
+npx playwright install --only-shell chromium   # 初めての時と、@playwright/test の版を上げた時
 npm run e2e
 ```
 
 - e2e は本番の束 (vite preview) を立て、chromium で回す。手元の外への取得は全部塞ぐので、いつも単色の簡易表示で描く。
+- e2e のポート (既定 4330) が使われていたら、`E2E_PORT=<番号> npm run e2e` で回す。前に立てたサーバは使わない。
 - 動作 GIF の撮り直しは `npm run demo-gif` (手元だけ。テクスチャの取れる所で撮る)。GIF は PR の本文に貼る物で、ここには載せない。
 
 ## 決まり
