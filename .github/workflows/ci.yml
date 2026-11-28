@@ -57,3 +57,50 @@ jobs:
         run: npm run build:web
       - name: 大きさの報告 (wasm・状態表の JSON・JS・アプリの束。合否にしない)
         run: npm run size
+
+  # e2e (#19)。本番の束 (vite preview) に対して chromium の headless shell で回す (playwright.config.ts)。
+  # 手元の外は起動の引数で塞ぐので、テクスチャの取得先に左右されない (いつも簡易表示)
+  e2e:
+    runs-on: ubuntu-latest
+    # redstone-sim#203: playwright install が長くハングしたことがある。既定の 6 時間まで居座らないよう短く切る
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # build:web が wasm と状態表の JSON (build:engine) から束を作る
+      - name: Rust の toolchain (rust-toolchain.toml のとおり)
+        run: |
+          rustup toolchain install || true
+          rustup show
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # ブラウザは Playwright の版を鍵にキャッシュする (版を上げたら取り直す)
+      - name: Playwright の版
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Playwright のブラウザのキャッシュ
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ runner.os }}-${{ steps.pw.outputs.version }}
+      # --with-deps は使わない (apt を叩く段で固まった。redstone-sim#203)。ubuntu-latest には要る共有ライブラリが入っている
+      - name: chromium の headless shell を入れる (キャッシュが外れた時だけ)
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 5
+        run: npx playwright install --only-shell chromium
+      - name: アプリの束 (apps/web)
+        run: npm run build:web
+      - name: e2e (本番の束に対して Playwright)
+        timeout-minutes: 10
+        run: npm run e2e
+      - name: 報告を残す (失敗した時だけ)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7
