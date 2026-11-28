@@ -223,18 +223,25 @@ export function releaseWhenDetached(canvas: ReleasableCanvas, watch: WatchDom): 
  * 2D のマウスの右ボタン。押して動かさずに離したら右クリック、`CLICK_SLOP_MOUSE` を越えて動かしたらパン (右クリックを出さない)。
  *
  * - 右クリックは離した時に出す。contextmenu は、押した時に来る環境 (Linux・macOS) と離した後に来る環境 (Windows) があり、
- *   押した時には動いた量がまだ分からないため。座標は押した所 (パンしなかったのでカメラは同じ)
+ *   押した時には動いた量がまだ分からないため
+ * - 出すマスは、押した時に (パンを始める前のカメラで) 引いて覚えた物。右ボタンのパンは押した時から始まるので、
+ *   閾値の内側の手ぶれ (数 px) でもカメラは動いている。離した時に引き直すと、隣のマスになりうる
  * - contextmenu は既定の動き (メニュー) を止めるだけにする。マウスの右押しに伴わない contextmenu (タッチの長押し・キーボード) だけ、
  *   今までどおり、その場で右クリックにする
  * - 中ボタン (パンだけ) と、マウスでない押し (タッチ・ペン) は覚えない
  * @internal 試験から呼ぶために書き出す (index.ts からは出さない)
  */
-export class SecondaryPress {
-  #press: { id: number; x: number; y: number; moved: boolean; released: boolean; menu: boolean } | null = null
+export class SecondaryPress<T> {
+  #press: { id: number; x: number; y: number; at: T | null; moved: boolean; released: boolean; menu: boolean } | null = null
 
-  /** 押した。マウスの右ボタンだけを覚え、ほかの押しが来たら忘れる */
-  down(id: number, button: number, pointerType: string, x: number, y: number): void {
-    this.#press = button === 2 && pointerType === 'mouse' ? { id, x, y, moved: false, released: false, menu: false } : null
+  /**
+   * 押した。マウスの右ボタンだけを覚え、ほかの押しが来たら忘れる。
+   * `cellAt` は、押した所のマス (盤面の外なら null)。マウスの右ボタンの時だけ、この場で (パンを始める前に) 呼ぶ
+   */
+  down(id: number, button: number, pointerType: string, x: number, y: number, cellAt: () => T | null): void {
+    this.#press = button === 2 && pointerType === 'mouse'
+      ? { id, x, y, at: cellAt(), moved: false, released: false, menu: false }
+      : null
   }
 
   /** 動いた。押した所から `CLICK_SLOP_MOUSE` を越えたらパン */
@@ -244,16 +251,16 @@ export class SecondaryPress {
   }
 
   /**
-   * 離した (`released`) か、外れた (pointercancel・pointerleave)。右クリックを出す時は、押した所の座標を返す。
-   * 同じ押しで 2 回目 (pointerup の後の pointerleave) は何も返さない
+   * 離した (`released`) か、外れた (pointercancel・pointerleave)。右クリックを出す時は、押した時に覚えたマスを返す
+   * (離した時の位置やカメラでは引き直さない)。同じ押しで 2 回目 (pointerup の後の pointerleave) は何も返さない
    */
-  up(id: number, released: boolean): { x: number; y: number } | null {
+  up(id: number, released: boolean): T | null {
     const p = this.#press
     if (!p || p.released || p.id !== id) return null
     p.released = true
     // contextmenu がもう来ていれば (押した時に来る環境)、この押しは終わり
     if (p.menu) this.#press = null
-    return released && !p.moved ? { x: p.x, y: p.y } : null
+    return released && !p.moved ? p.at : null
   }
 
   /** contextmenu が来た。その場で右クリックにする時だけ true (マウスの右押しに伴う物は、離した時に決めるので false) */
@@ -362,7 +369,7 @@ export function IsometricView({
 
   const isPainting = useRef(false)
   /** 2D のマウスの右ボタンの見分け (右クリックで消す・右ドラッグでパン。#15) */
-  const [secondary] = useState(() => new SecondaryPress())
+  const [secondary] = useState(() => new SecondaryPress<Pos3>())
   const [isPanning, setIsPanning] = useState(false)
 
   const {
@@ -647,7 +654,8 @@ export function IsometricView({
         return
       }
       // 2D: マウスの右ボタンは、離した時に右クリックかパンかを決める (#15)
-      secondary.down(e.pointerId, e.button, e.pointerType, e.clientX, e.clientY)
+      // マスは、パンを始める前の今のカメラで引いて覚える (離した時に引き直すと、手ぶれのパンで隣のマスになりうる)
+      secondary.down(e.pointerId, e.button, e.pointerType, e.clientX, e.clientY, () => hitBlock(e.clientX, e.clientY))
       if (isPanButton(e.button) || (panMode && e.button === 0)) {
         onRightMouseDown(e as unknown as React.MouseEvent, canvasRef.current)
         setIsPanning(true)
@@ -767,10 +775,9 @@ export function IsometricView({
           if (pos) onBlockClick(pos, 'left')
         }
       }
-      // 2D: マウスの右ボタンを動かさずに離したら右クリック。押した所で出す (#15)
+      // 2D: マウスの右ボタンを動かさずに離したら右クリック。押した時に覚えたマスで出す (#15)
       if (topDown) {
-        const at = secondary.up(e.pointerId, e.type === 'pointerup')
-        const pos = at && onBlockClick ? hitBlock(at.x, at.y) : null
+        const pos = secondary.up(e.pointerId, e.type === 'pointerup')
         if (pos) onBlockClick?.(pos, 'right')
       }
       activePointers.current.delete(e.pointerId)
@@ -785,7 +792,7 @@ export function IsometricView({
       // pointercancel の後や、タッチの pointerup 後の pointerleave では捕捉が外れている
       else if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
     },
-    [interactive, topDown, onBlockClick, pickForTap, onMouseUp, onRightMouseUp, secondary, hitBlock],
+    [interactive, topDown, onBlockClick, pickForTap, onMouseUp, onRightMouseUp, secondary],
   )
 
   // 操作の途中で interactive が false になったら、押しかけ・回しかけを全部捨てる (redstone-sim#434)

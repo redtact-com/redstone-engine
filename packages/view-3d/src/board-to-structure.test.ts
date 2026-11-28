@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
@@ -702,49 +702,73 @@ describe('盤面の変化を絵へ当てる配線 (BoardView。IsometricView が
 
 describe('2D の右クリックと右ドラッグの見分け (IsometricView の SecondaryPress。#15)', () => {
   const MOUSE = 'mouse'
+  type Cell = [number, number, number]
+  /** 押した時に引くマス。呼ばれた回数を数える */
+  const cellOf = (cell: Cell | null) => {
+    const f = vi.fn(() => cell)
+    return f
+  }
 
-  it('動かさずに離したら、押した所で右クリック。contextmenu が離した後に来ても (Windows) 二重にしない', () => {
-    const s = new SecondaryPress()
-    s.down(1, 2, MOUSE, 100, 100)
+  it('動かさずに離したら、押した時に覚えたマスで右クリック。contextmenu が離した後に来ても (Windows) 二重にしない', () => {
+    const s = new SecondaryPress<Cell>()
+    s.down(1, 2, MOUSE, 100, 100, cellOf([3, 1, 4]))
     s.move(1, 103, 104)                       // 5 px 以内
-    expect(s.up(1, true)).toEqual({ x: 100, y: 100 })
+    expect(s.up(1, true)).toEqual([3, 1, 4])
     expect(s.menu()).toBe(false)              // 離した後の contextmenu は何もしない
     expect(s.menu()).toBe(true)               // その後の (キーボードの) contextmenu は、その場で右クリック
   })
 
+  it('閾値の内側の手ぶれ (パンでカメラが動く) でも、押した時に引いたマスを出し、離した時に引き直さない', () => {
+    const s = new SecondaryPress<Cell>()
+    // 押した時のカメラでは (5, 1, 5)。手ぶれのパンの後に引き直すと隣の (6, 1, 5) になる、という形
+    let camera: Cell = [5, 1, 5]
+    const cellAt = vi.fn(() => camera)
+    s.down(1, 2, MOUSE, 200, 200, cellAt)
+    expect(cellAt).toHaveBeenCalledTimes(1)
+    camera = [6, 1, 5]
+    for (const d of [1, 2, 3, 4]) s.move(1, 200 + d, 200 - d / 2)
+    expect(s.up(1, true)).toEqual([5, 1, 5])
+    expect(cellAt).toHaveBeenCalledTimes(1)
+    // 盤面の外で押した時は、何も出さない
+    s.down(2, 2, MOUSE, 0, 0, cellOf(null))
+    expect(s.up(2, true)).toBeNull()
+  })
+
   it('contextmenu が押した時に来ても (Linux・macOS)、離すまで決めない。動かしたら右クリックを出さない (パン)', () => {
-    const s = new SecondaryPress()
-    s.down(1, 2, MOUSE, 100, 100)
+    const s = new SecondaryPress<Cell>()
+    s.down(1, 2, MOUSE, 100, 100, cellOf([1, 1, 1]))
     expect(s.menu()).toBe(false)
     s.move(1, 106, 100)                       // 5 px を越えた
     expect(s.up(1, true)).toBeNull()
     expect(s.menu()).toBe(true)               // 押しは終わっている (次の contextmenu はマウスの右押しに伴わない)
-    s.down(2, 2, MOUSE, 10, 10)
+    s.down(2, 2, MOUSE, 10, 10, cellOf([2, 1, 2]))
     expect(s.menu()).toBe(false)
-    expect(s.up(2, true)).toEqual({ x: 10, y: 10 })
+    expect(s.up(2, true)).toEqual([2, 1, 2])
   })
 
   it('外れた (pointercancel・pointerleave) 時と、同じ押しの 2 回目は出さない', () => {
-    const s = new SecondaryPress()
-    s.down(1, 2, MOUSE, 0, 0)
+    const s = new SecondaryPress<Cell>()
+    s.down(1, 2, MOUSE, 0, 0, cellOf([0, 1, 0]))
     expect(s.up(1, false)).toBeNull()
     expect(s.up(1, true)).toBeNull()
-    s.down(1, 2, MOUSE, 0, 0)
-    expect(s.up(1, true)).toEqual({ x: 0, y: 0 })
+    s.down(1, 2, MOUSE, 0, 0, cellOf([0, 1, 0]))
+    expect(s.up(1, true)).toEqual([0, 1, 0])
     expect(s.up(1, false)).toBeNull()         // pointerup の後の pointerleave
-    s.down(3, 2, MOUSE, 0, 0)
+    s.down(3, 2, MOUSE, 0, 0, cellOf([0, 1, 0]))
     expect(s.up(4, true)).toBeNull()          // 別のポインタ
   })
 
-  it('左・中ボタンとマウスでない押しは覚えず、contextmenu はその場で右クリック (タッチの長押し)', () => {
-    const s = new SecondaryPress()
+  it('左・中ボタンとマウスでない押しは覚えず (マスも引かない)、contextmenu はその場で右クリック (タッチの長押し)', () => {
+    const s = new SecondaryPress<Cell>()
     for (const [button, type] of [[0, MOUSE], [1, MOUSE], [2, 'touch'], [2, 'pen']] as const) {
-      s.down(1, button, type, 0, 0)
+      const cellAt = cellOf([0, 1, 0])
+      s.down(1, button, type, 0, 0, cellAt)
+      expect(cellAt, `${button} ${type}`).not.toHaveBeenCalled()
       expect(s.up(1, true), `${button} ${type}`).toBeNull()
-      s.down(1, button, type, 0, 0)
+      s.down(1, button, type, 0, 0, cellAt)
       expect(s.menu(), `${button} ${type}`).toBe(true)
     }
-    s.down(1, 2, MOUSE, 0, 0)
+    s.down(1, 2, MOUSE, 0, 0, cellOf([0, 1, 0]))
     s.reset()
     expect(s.up(1, true)).toBeNull()
     expect(s.menu()).toBe(true)
