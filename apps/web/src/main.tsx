@@ -4,6 +4,7 @@
  * - 編集の流れを作った時に、エンジンの読み込みを始める (起動の時)。React の外で作るので、StrictMode でも 1 回
  * - 再生器の変化は、描く側の `applyChanges` へ同期で渡す (変化の窓を読み切った直後。docs/architecture.md §2)
  * - trap を受けたら、編集の流れが Engine を読み直し、設計図から編集の世界を作り直す
+ * - 編集の準備が済んだら (と、その後の置く・消すのたびに)、再生器が残した理由を消す
  */
 
 import { StrictMode } from 'react'
@@ -20,6 +21,11 @@ const player = new Player({
   engine: () => editor.ready(),
   onChanges: changes => viewRef.current?.applyChanges(changes),
   onTrap: () => void editor.recover().catch(() => {}),
+})
+
+// 編集の準備が済んだ時と、置く・消すをした時に、再生器が残した理由 (開始を断った・trap) を消す (原因が解けたので)
+editor.subscribe(() => {
+  if (editor.getSnapshot().engine === 'ready') player.dismiss()
 })
 
 const root = document.getElementById('root')

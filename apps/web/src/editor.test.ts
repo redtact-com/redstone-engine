@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { ABI_STATUS, Engine, EngineError, RustWorld, type RseExports } from '@redstone-engine/engine-js'
+import { ABI_STATUS, ENGINE_STATUS, Engine, EngineError, RustWorld, type RseExports } from '@redstone-engine/engine-js'
 import { GENERATED_DIR, loadEngineFromFiles } from '@redstone-engine/engine-js/node'
 import { FLOOR_STATE, PLACE_STATES, cellKey, isAllOff, type Board, type Tool } from '@redstone-engine/board'
 import { cellKey as viewCellKey } from '@redstone-engine/view-3d'
 import type { EngineSource } from './bridge'
-import { Editor } from './editor'
+import { Editor, type EditResult } from './editor'
 
 /**
  * 編集の流れ (editor.ts) の試験。エンジンは本物の wasm (`loadEngineFromFiles`)。
@@ -26,6 +26,9 @@ const readFixture = (name: string) => JSON.parse(readFileSync(new URL(`${name}.j
 
 /** fixture のブロックの名前 → 置く道具 */
 const TOOL_OF: Record<string, Tool> = { lever: 'lever', redstone_wire: 'dust', redstone_lamp: 'lamp' }
+
+/** 入力の種類の番号 (engine-js の INPUT_KIND) */
+const KIND_PLACE = 2
 
 /** 何度読んでも同じ Engine を返し、reload で新しいインスタンスを読む出どころ */
 function fileSource(first: Promise<Engine> = loadEngineFromFiles()): EngineSource & { reloads: number } {
@@ -53,7 +56,7 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-/** 本物の wasm の書き出しの一部を差し替えた Engine (trap を起こす試験用) */
+/** 本物の wasm の書き出しの一部を差し替えた Engine (trap と状態コードを起こす試験用) */
 function patchedEngine(patch: (real: RseExports) => Partial<RseExports>): Engine {
   const real = new WebAssembly.Instance(new WebAssembly.Module(WASM), {}).exports as unknown as RseExports
   return Engine.fromExports({ ...real, ...patch(real) } as unknown as WebAssembly.Exports, STATES)
@@ -88,6 +91,8 @@ function expectedRegion(f: FixtureJson): Map<string, string> {
   for (const b of f.blocks) if (out.has(cellKey(...b.pos))) out.set(cellKey(...b.pos), b.block)
   return out
 }
+
+const sorted = (board: Board) => [...board.blocks].sort()
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -202,7 +207,7 @@ describe('編集の流れ (editor.ts)', () => {
     editor.dispose()
   })
 
-  it('trap の後は Engine を読み直し、設計図から作り直した編集の世界で続けて編集しても同じ', async () => {
+  it('trap の後は Engine を読み直し、設計図から作り直した編集の世界で、続けて 1 手ずつ trap の無い流れと同じになる', async () => {
     let trap = false
     const broken = patchedEngine(real => ({
       rse_input: (...args: Parameters<RseExports['rse_input']>) => {
@@ -212,31 +217,126 @@ describe('編集の流れ (editor.ts)', () => {
     }))
     const source = fileSource(Promise.resolve(broken))
     const editor = new Editor(source)
-    await editor.ready()
-    const first: [Tool, number, number][] = [['lever', 0, 0], ['dust', 1, 0], ['dust', 2, 0]]
-    const rest: [Tool, number, number][] = [['dust', 3, 0], ['lamp', 4, 0], ['lamp', 2, 0], ['eraser', 1, 0], ['dust', 1, 0]]
-    for (const [tool, x, z] of first) editor.edit(tool, x, 1, z)
+    const plain = new Editor(fileSource())
+    await Promise.all([editor.ready(), plain.ready()])
+    const first: [Tool, number, number][] = [['lever', 0, 0], ['dust', 1, 0], ['dust', 2, 0], ['lamp', 4, 2]]
+    for (const [tool, x, z] of first) {
+      expect(editor.edit(tool, x, 1, z)).toBe(plain.edit(tool, x, 1, z))
+    }
     const before = editor.board
 
     trap = true
     expect(editor.edit('dust', 3, 1, 0)).toBe('refused')
     expect(broken.stopped).toBe(true)
     expect(editor.getSnapshot().engine).toBe('loading')
+    expect(editor.getSnapshot().message).toContain('trap')
     expect(editor.board).toBe(before)
     const again = await editor.ready()
     expect(again).not.toBe(broken)
     expect(source.reloads).toBe(1)
     expect(editor.getSnapshot().engine).toBe('ready')
     expect(editor.board).toBe(before)
-    for (const [tool, x, z] of rest) editor.edit(tool, x, 1, z)
 
-    // trap の無い編集の流れで、同じ操作をした盤面と同じ
-    const plain = new Editor(fileSource())
-    await plain.ready()
-    for (const [tool, x, z] of [...first, ...rest]) plain.edit(tool, x, 1, z)
-    expect([...editor.board.blocks].sort()).toEqual([...plain.board.blocks].sort())
+    // 続きは、trap の前に置いた物に触る手 (壊す・置き換える・隣に置く) にする。床だけで作り直していれば、戻り値か盤面がずれる
+    const rest: [Tool, number, number][] = [
+      ['dust', 3, 0], ['eraser', 2, 0], ['lamp', 2, 0], ['eraser', 0, 0], ['lever', 0, 0],
+      ['dust', 4, 1], ['eraser', 4, 2], ['dust', 1, 1], ['lamp', 1, 0],
+    ]
+    for (const [tool, x, z] of rest) {
+      const got: EditResult = editor.edit(tool, x, 1, z)
+      expect(got, `${tool} (${x}, 1, ${z})`).toBe(plain.edit(tool, x, 1, z))
+      expect(sorted(editor.board), `${tool} (${x}, 1, ${z})`).toEqual(sorted(plain.board))
+    }
     editor.dispose()
     plain.dispose()
+  })
+
+  it('置き換えの途中 (壊した後の place) で trap なら、入れる前の設計図に戻して作り直す', async () => {
+    let trap = false
+    const broken = patchedEngine(real => ({
+      rse_input: (h, kind, ...rest) => {
+        if (trap && kind === KIND_PLACE) throw new WebAssembly.RuntimeError('unreachable')
+        return real.rse_input(h, kind, ...rest)
+      },
+    }))
+    const editor = new Editor(fileSource(Promise.resolve(broken)))
+    await editor.ready()
+    expect(editor.edit('dust', 6, 1, 6)).toBe('changed')
+    const before = editor.board
+    trap = true
+    expect(editor.edit('lamp', 6, 1, 6)).toBe('refused')
+    expect(editor.board).toBe(before)                         // 壊した分は当てない
+    expect(editor.getSnapshot().message).toContain('入れる前の設計図に戻し')
+    await editor.ready()
+    // 新しい編集の世界には、元のダストがある (設計図と同じ)
+    expect(editor.edit('eraser', 6, 1, 6)).toBe('changed')
+    expect(editor.board.blocks.has(cellKey(6, 1, 6))).toBe(false)
+    editor.dispose()
+  })
+
+  it('置き換えの途中で trap でない例外なら、入った分 (壊した分) は設計図にも当てて世界とずらさない', async () => {
+    let refuse = false
+    const odd = patchedEngine(real => ({
+      rse_input: (h, kind, ...rest) => (refuse && kind === KIND_PLACE ? ABI_STATUS.ARGUMENT : real.rse_input(h, kind, ...rest)),
+    }))
+    const editor = new Editor(fileSource(Promise.resolve(odd)))
+    await editor.ready()
+    editor.edit('dust', 6, 1, 6)
+    refuse = true
+    expect(editor.edit('lamp', 6, 1, 6)).toBe('changed')
+    expect(editor.board.blocks.has(cellKey(6, 1, 6))).toBe(false)   // 世界でも壊れている
+    expect(editor.getSnapshot().message).toMatch(/入れられなかった: place: ARGUMENT.*残した/)
+    expect(odd.stopped).toBe(false)
+    // 空のマスへの置く入力が断られる時は、何も変わらず refused
+    expect(editor.edit('lamp', 6, 1, 6)).toBe('refused')
+    refuse = false
+    // 世界と設計図が揃っているので、続きはそのまま通る (空のマスへ置く)
+    expect(editor.edit('lamp', 6, 1, 6)).toBe('changed')
+    expect(editor.edit('eraser', 6, 1, 6)).toBe('changed')
+    editor.dispose()
+  })
+
+  it('置く・消すで状態コードが立ったら、snapshot と状態の行に名前を出す', async () => {
+    let extra = 0
+    const odd = patchedEngine(real => ({ rse_input: (...args: Parameters<RseExports['rse_input']>) => real.rse_input(...args) | extra }))
+    const editor = new Editor(fileSource(Promise.resolve(odd)))
+    await editor.ready()
+    extra = ENGINE_STATUS.UNIMPLEMENTED
+    expect(editor.edit('dust', 2, 1, 2)).toBe('changed')
+    expect(editor.getSnapshot().status).toBe(ENGINE_STATUS.UNIMPLEMENTED)
+    expect(editor.getSnapshot().message).toContain('UNIMPLEMENTED')
+    extra = 0
+    expect(editor.edit('lamp', 3, 1, 2)).toBe('changed')
+    expect(editor.getSnapshot().status).toBe(0)
+    editor.dispose()
+  })
+
+  it('編集の世界の読み込みで状態コードが立ったら、準備はできたうえで名前を出す', async () => {
+    const odd = patchedEngine(real => ({
+      rse_load: (...args: Parameters<RseExports['rse_load']>) => real.rse_load(...args) | ENGINE_STATUS.TICK_CARRYOVER,
+    }))
+    const editor = new Editor(fileSource(Promise.resolve(odd)))
+    await editor.ready()
+    expect(editor.getSnapshot()).toMatchObject({ engine: 'ready', status: ENGINE_STATUS.TICK_CARRYOVER })
+    expect(editor.getSnapshot().message).toContain('TICK_CARRYOVER')
+    editor.dispose()
+  })
+
+  it('編集の世界を作る所で trap なら、loading に残さず failed と理由を出す。読み直せる', async () => {
+    const broken = patchedEngine(() => ({
+      rse_world_new: () => {
+        throw new WebAssembly.RuntimeError('unreachable')
+      },
+    }))
+    const editor = new Editor(fileSource(Promise.resolve(broken)))
+    await expect(editor.ready()).rejects.toThrow('createWorld')
+    expect(editor.getSnapshot()).toMatchObject({ engine: 'failed', states: null })
+    expect(editor.getSnapshot().message).toContain('編集の世界を作れない')
+    expect(editor.edit('dust', 1, 1, 1)).toBe('refused')
+    await editor.recover()
+    expect(editor.getSnapshot().engine).toBe('ready')
+    expect(editor.edit('dust', 1, 1, 1)).toBe('changed')
+    editor.dispose()
   })
 
   it('読み込みに失敗したら failed を出し、置く・消すを断る。読み直せる', async () => {
@@ -263,6 +363,36 @@ describe('編集の流れ (editor.ts)', () => {
     expect(a).toBe(b)
     expect(editor.engine).toBe(b)
     expect(editor.edit('lamp', 2, 1, 2)).toBe('changed')
+    editor.dispose()
+  })
+
+  it('React への口: 置く・消すのたびに知らせ、解除の後は知らせない。中身が同じなら同じ snapshot で、知らせない', async () => {
+    const editor = new Editor(fileSource())
+    await editor.ready()
+    const listener = vi.fn()
+    const off = editor.subscribe(listener)
+    const s0 = editor.getSnapshot()
+    expect(editor.getSnapshot()).toBe(s0)
+
+    expect(editor.edit('dust', 1, 1, 1)).toBe('changed')
+    expect(listener).toHaveBeenCalledTimes(1)
+    const s1 = editor.getSnapshot()
+    expect(s1).not.toBe(s0)
+    expect(editor.edit('dust', 1, 1, 1)).toBe('same')
+    expect(editor.getSnapshot()).toBe(s1)
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    // 断りも、文が変われば知らせる。同じ断りを重ねても snapshot は替えない
+    expect(editor.edit('dust', 16, 1, 1)).toBe('refused')
+    expect(listener).toHaveBeenCalledTimes(2)
+    const s2 = editor.getSnapshot()
+    expect(editor.edit('dust', 16, 1, 1)).toBe('refused')
+    expect(editor.getSnapshot()).toBe(s2)
+    expect(listener).toHaveBeenCalledTimes(2)
+
+    off()
+    expect(editor.edit('lamp', 2, 1, 2)).toBe('changed')
+    expect(listener).toHaveBeenCalledTimes(2)
     editor.dispose()
   })
 

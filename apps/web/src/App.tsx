@@ -4,24 +4,36 @@
  * - IsometricView は 1 つだけ置き、`topDown` を切り替える (資源を作り直さない。外さない・key も替えない)
  * - 編集の間は設計図を `board` の props で渡す。動かす間は開始の盤面 (`opened`) を渡したままにし、変化は再生器が
  *   `viewRef.applyChanges` へ同期で渡す (main.tsx)
- * - 押せる物は状態表の振る舞いが `Lever` の状態だけ (bridge.ts の `pickRoleOf`)。`preloadNames` は最初から渡す
+ * - 押せる物は状態表の振る舞いが `Lever` の状態だけ (`pickRoleOf`)。`preloadNames` は最初から渡す
+- 開始が準備を待つ間 (starting) も「編集に戻る」を出し、待っている開始を取り消せる。盤面を押されたら理由を状態の行に出す
  * - ボタンと tick の表示に data-testid、エンジンの準備と状態コードに data 属性を付ける (7 本目の e2e が使う)
  * - 画面の流れは redstone-sim の app/src/EditorPage.tsx を参考にした (編集は 2D・動かす時は 3D・開始・連続 100 ms・編集に戻る)
  */
 
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import type * as React from 'react'
-import { EDIT_Y, TOOLS, type Pos3, type Tool } from '@redstone-engine/board'
-import { IsometricView, type IsometricViewHandle } from '@redstone-engine/view-3d'
-import { PRELOAD_NAMES, pickRoleOf } from './bridge'
-import type { Editor, EngineState } from './editor'
+import { EDIT_Y, TOOLS, type PickRoleFn, type Pos3, type Tool } from '@redstone-engine/board'
+import type { StateTable } from '@redstone-engine/engine-js'
+import { IsometricView, pickRoleFrom, type IsometricViewHandle } from '@redstone-engine/view-3d'
+import { PRELOAD_NAMES } from './bridge'
+import { TOOL_LABELS, type Editor, type EngineState } from './editor'
 import type { Player } from './player'
 
 /** 非公式の一文 (docs/ip-policy.md §3。tools/ip-hygiene.test.ts が、この文が apps/web にあることを見る) */
 export const DISCLAIMER = '非公式。Mojang / Microsoft とは無関係'
 
-const TOOL_LABELS: Readonly<Record<Tool, string>> = { lever: 'レバー', dust: 'ダスト', lamp: 'ランプ', eraser: '消しゴム' }
 const ENGINE_LABELS: Readonly<Record<EngineState, string>> = { loading: '読み込み中', ready: '準備済み', failed: '失敗' }
+
+/**
+ * 押せる物 (動かす時の 3D)。状態表の振る舞いが `Lever` の状態だけを target にし、残りは描く側の素通りの一覧で分ける。
+ * ダストの use (十字 ⇔ 点。V06 §4.16) はわざと外す (PR #12 の「後で」)
+ */
+export function pickRoleOf(states: StateTable): PickRoleFn {
+  return pickRoleFrom(state => {
+    const id = states.id(state)
+    return id !== undefined && states.block(id).behavior === 'Lever'
+  })
+}
 
 export interface AppProps {
   readonly editor: Editor
@@ -45,7 +57,8 @@ export function App({ editor, player, viewRef }: AppProps) {
         if (button === 'left') player.use(x, y, z)
         return
       }
-      if (pl.phase === 'idle') editor.edit(button === 'right' ? 'eraser' : tool, x, y, z)
+      if (pl.phase === 'starting') player.notifyBusy()
+      else editor.edit(button === 'right' ? 'eraser' : tool, x, y, z)
     },
     [running, pl.phase, tool, editor, player],
   )
@@ -95,7 +108,11 @@ export function App({ editor, player, viewRef }: AppProps) {
             ))}
             <span style={{ flex: 1 }} />
             {ed.engine === 'failed' && (
-              <button data-testid="btn-retry" onClick={() => void editor.recover()}>読み直す</button>
+              <button data-testid="btn-retry" onClick={() => void editor.recover().catch(() => {})}>読み直す</button>
+            )}
+            {pl.phase === 'starting' && (
+              // 待っている開始を取り消す (player.stop)
+              <button data-testid="btn-edit" onClick={() => player.stop()}>編集に戻る</button>
             )}
             <button data-testid="btn-start" onClick={onStart} disabled={pl.phase === 'starting'}>
               {pl.phase === 'starting' ? '準備を待っている' : '開始'}

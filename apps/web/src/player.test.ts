@@ -1,10 +1,12 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
+import ts from 'typescript'
 import { ABI_STATUS, ENGINE_STATUS, Engine, EngineError, RustWorld, type RseExports } from '@redstone-engine/engine-js'
 import { GENERATED_DIR, loadEngineFromFiles } from '@redstone-engine/engine-js/node'
 import { applyChanges, cellKey, createBoard, type Board, type CellChange, type Tool } from '@redstone-engine/board'
 import { PICK_PASS_THROUGH } from '@redstone-engine/view-3d'
-import { PRELOAD_NAMES, pickRoleOf, type EngineSource } from './bridge'
+import { pickRoleOf } from './App'
+import { PRELOAD_NAMES, type EngineSource } from './bridge'
 import { Editor } from './editor'
 import { PLAY_INTERVAL_MS, Player, type Timers } from './player'
 
@@ -50,13 +52,13 @@ function patchedEngine(patch: (real: RseExports) => Partial<RseExports>): Engine
   return Engine.fromExports({ ...real, ...patch(real) } as unknown as WebAssembly.Exports, STATES)
 }
 
-/** fixture の y=1 のブロックを編集の流れで置いた設計図 */
+/** fixture の y=1 のブロックを編集の流れで置いた設計図。どの手も設計図を変える */
 async function designOf(f: FixtureJson): Promise<Board> {
   const editor = new Editor(fileSource())
   await editor.ready()
   for (const b of f.blocks.filter(b => b.pos[1] === 1)) {
     const open = b.block.indexOf('[')
-    editor.edit(TOOL_OF[open < 0 ? b.block : b.block.slice(0, open)], ...b.pos)
+    expect(editor.edit(TOOL_OF[open < 0 ? b.block : b.block.slice(0, open)], ...b.pos), b.block).toBe('changed')
   }
   const board = editor.board
   editor.dispose()
@@ -72,6 +74,13 @@ function regionOf(board: Board, f: FixtureJson): Map<string, string> {
       for (let x = a[0]; x <= b[0]; x++) out.set(cellKey(x, y, z), board.blocks.get(cellKey(x, y, z)) ?? 'air')
     }
   }
+  return out
+}
+
+/** fixture の初めの盤面の region (fixture の blocks から作る。書いていないマスは air) */
+function expectedRegion(f: FixtureJson): Map<string, string> {
+  const out = regionOf({ bounds: { x: [0, 0], y: [0, 0], z: [0, 0] }, blocks: new Map() }, f)
+  for (const b of f.blocks) if (out.has(cellKey(...b.pos))) out.set(cellKey(...b.pos), b.block)
   return out
 }
 
@@ -99,13 +108,24 @@ const started = async (player: Player, design: Board) => {
   return player
 }
 
+/** 投げた EngineError の状態コード */
+function thrownStatus(f: () => unknown): number {
+  try {
+    f()
+  } catch (e) {
+    if (e instanceof EngineError) return e.status
+    throw e
+  }
+  return 0
+}
+
 describe('再生器 (player.ts)', () => {
   for (const name of ['lever-wire-lamp', 'lamp-off-delay']) {
     it(`${name} を回すと毎 tick expect と一致し、tick (gameTime) が fixture の t と同じ`, async () => {
       const f = readFixture(name)
       const design = await designOf(f)
       const player = await started(new Player({ engine: async () => engine }), design)
-      const expected = regionOf(design, f)
+      const expected = expectedRegion(f)
       for (let t = 0; t <= f.ticks; t++) {
         // 初めの盤面は tick −1。t = 0 では進めず、tick 0 の入力だけを入れる (19 §4.1)
         if (t > 0) player.step()
@@ -127,17 +147,21 @@ describe('再生器 (player.ts)', () => {
     })
   }
 
-  it('準備の前に押した開始は、準備を待ってから始まる', async () => {
+  it('準備の前に押した開始は、準備を待ってから始まる。待つ間に盤面を押すと理由を出す', async () => {
     let resolve!: (e: Engine) => void
     const editor = new Editor(fileSource(new Promise<Engine>(ok => (resolve = ok))))
     const player = new Player({ engine: () => editor.ready() })
     const starting = player.start(editor.board)
     expect(player.getSnapshot().phase).toBe('starting')
     expect(player.getSnapshot().tick).toBeNull()
+    player.notifyBusy()
+    expect(player.getSnapshot().message).toContain('盤面は受けない')
     resolve(await loadEngineFromFiles())
     expect(await starting).toBe(true)
     expect(player.getSnapshot().phase).toBe('paused')
     expect(player.getSnapshot().tick).toBe(0)
+    player.notifyBusy()   // 動かしている間は何もしない
+    expect(player.getSnapshot().message).toContain('開始した')
     player.stop()
     editor.dispose()
   })
@@ -181,6 +205,19 @@ describe('再生器 (player.ts)', () => {
     player.stop()
   })
 
+  it('動かしている間の開始は false で、世界も tick もそのまま', async () => {
+    const design = await designOf(readFixture('lever-wire-lamp'))
+    const player = await started(new Player({ engine: async () => engine }), design)
+    player.step()
+    const world = player.world
+    const before = player.getSnapshot()
+    expect(await player.start(design)).toBe(false)
+    expect(player.world).toBe(world)
+    expect(world?.disposed).toBe(false)
+    expect(player.getSnapshot()).toBe(before)
+    player.stop()
+  })
+
   it('往復: 全部のレバーを入れて戻し、静かになるまで進めると元の盤面に戻る', async () => {
     const design = await designOf(readFixture('lever-wire-lamp'))
     const seen: CellChange[] = []
@@ -220,6 +257,19 @@ describe('再生器 (player.ts)', () => {
     expect(createWorld).not.toHaveBeenCalled()
   })
 
+  it('設計図が崩れていたら (鍵の形・範囲の外)、starting に残さず理由を出して始めない', async () => {
+    const design = createBoard()
+    const player = new Player({ engine: async () => engine })
+    for (const [key, why] of [['1,1', '形でない'], ['99,1,0', '範囲の外']] as const) {
+      const blocks = new Map(design.blocks)
+      blocks.set(key, 'stone')
+      expect(await player.start({ bounds: design.bounds, blocks }), key).toBe(false)
+      expect(player.getSnapshot().phase).toBe('idle')
+      expect(player.getSnapshot().message).toContain(why)
+      expect(player.world).toBeNull()
+    }
+  })
+
   it('連続の timer は 1 つだけ (偽の timer)。止めた後と編集に戻った後は進まない', async () => {
     const player = await started(new Player({ engine: async () => engine }), await designOf(readFixture('lever-wire-lamp')))
     vi.useFakeTimers()
@@ -246,21 +296,28 @@ describe('再生器 (player.ts)', () => {
     expect(player.getSnapshot()).toMatchObject({ phase: 'idle', tick: null })
   })
 
-  it('裏のタブで timer が間引かれても追い付かない (1 回に 1 tick)', async () => {
+  it('裏のタブで timer が間引かれても追い付かない: 時計が大きく進んでから呼ばれても 1 回に 1 tick', async () => {
     const timers = manualTimers()
     const player = await started(new Player({ engine: async () => engine, timers }), createBoard())
+    // Date と performance を偽にし、呼ぶ間に時計を進める (経った時間から tick の数を決める形なら、ここで追い付いてしまう)
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] })
     player.play()
     player.play()
     expect(timers.active.size).toBe(1)
+    const [d0, p0] = [Date.now(), performance.now()]
+    vi.advanceTimersByTime(60_000)
+    expect(Date.now() - d0).toBe(60_000)
+    expect(performance.now() - p0).toBe(60_000)
     timers.fire()
     expect(player.getSnapshot().tick).toBe(1)
+    vi.advanceTimersByTime(5_000)
     timers.fire()
     expect(player.getSnapshot().tick).toBe(2)
     player.stop()
     expect(timers.active.size).toBe(0)
   })
 
-  it('step が投げたら止める (trap: 動かす世界を捨てて知らせる)', async () => {
+  it('step が trap を投げたら止める (動かす世界を捨てて知らせる)', async () => {
     let trap = false
     const broken = patchedEngine(real => ({
       rse_step: (h: number, n: number) => {
@@ -283,7 +340,25 @@ describe('再生器 (player.ts)', () => {
     expect(player.world).toBeNull()
   })
 
-  it('エンジンの状態コードが立ったら、名前を出して連続を止める', async () => {
+  it('step が trap でない例外 (窓口の状態コード) を投げたら、連続を止めて名前を出す (世界は残す)', async () => {
+    let refuse = false
+    const odd = patchedEngine(real => ({ rse_step: (h: number, n: number) => (refuse ? ABI_STATUS.ARGUMENT : real.rse_step(h, n)) }))
+    const onTrap = vi.fn()
+    const player = await started(new Player({ engine: async () => odd, onTrap }), createBoard())
+    vi.useFakeTimers()
+    player.play()
+    vi.advanceTimersByTime(PLAY_INTERVAL_MS)
+    refuse = true
+    vi.advanceTimersByTime(PLAY_INTERVAL_MS)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(onTrap).not.toHaveBeenCalled()
+    expect(player.getSnapshot()).toMatchObject({ phase: 'paused', tick: 1 })
+    expect(player.getSnapshot().message).toContain('ARGUMENT')
+    expect(player.world).not.toBeNull()
+    player.stop()
+  })
+
+  it('エンジンの状態コードが立ったら、名前を出して連続を止める (step)', async () => {
     let extra = 0
     const odd = patchedEngine(real => ({ rse_step: (h: number, n: number) => real.rse_step(h, n) | extra }))
     const player = await started(new Player({ engine: async () => odd }), createBoard())
@@ -301,6 +376,78 @@ describe('再生器 (player.ts)', () => {
     player.stop()
   })
 
+  it('連続中の入力で状態コードが立ったら、名前を出して連続を止める (use)', async () => {
+    let extra = 0
+    const odd = patchedEngine(real => ({ rse_input: (...args: Parameters<RseExports['rse_input']>) => real.rse_input(...args) | extra }))
+    const player = await started(new Player({ engine: async () => odd }), await designOf(readFixture('lever-wire-lamp')))
+    vi.useFakeTimers()
+    player.play()
+    vi.advanceTimersByTime(PLAY_INTERVAL_MS)
+    extra = ENGINE_STATUS.CHAIN_LIMIT
+    player.use(0, 1, 0)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(player.getSnapshot()).toMatchObject({ phase: 'paused', tick: 1, status: ENGINE_STATUS.CHAIN_LIMIT })
+    expect(player.getSnapshot().message).toContain('CHAIN_LIMIT')
+    expect(player.getSnapshot().inputs).toEqual([{ tick: 1, pos: [0, 1, 0] }])
+    player.stop()
+  })
+
+  it('開始の読み込みで状態コードが立ったら、始めたうえで名前を出す', async () => {
+    const odd = patchedEngine(real => ({
+      rse_load: (...args: Parameters<RseExports['rse_load']>) => real.rse_load(...args) | ENGINE_STATUS.SAFETY,
+    }))
+    const player = await started(new Player({ engine: async () => odd }), createBoard())
+    expect(player.playing).toBe(false)
+    expect(player.getSnapshot()).toMatchObject({ phase: 'paused', tick: 0, status: ENGINE_STATUS.SAFETY })
+    expect(player.getSnapshot().message).toContain('SAFETY')
+    player.stop()
+  })
+
+  it('残した理由は、編集の間に dismiss で消す (動かしている間は消さない)', async () => {
+    const player = new Player({ engine: async () => Promise.reject(new Error('wasm を取れない')) })
+    expect(await player.start(createBoard())).toBe(false)
+    expect(player.getSnapshot().message).toContain('始められない')
+    player.dismiss()
+    expect(player.getSnapshot().message).toBe('')
+    const running = await started(new Player({ engine: async () => engine }), createBoard())
+    const message = running.getSnapshot().message
+    running.dismiss()
+    expect(running.getSnapshot().message).toBe(message)
+    running.stop()
+  })
+
+  it('React への口: 開始・step・use のたびに知らせ、時計は step と use の後に 1 回だけ読む (snapshot を読んでも読まない)', async () => {
+    const design = await designOf(readFixture('lever-wire-lamp'))
+    const gameTime = vi.spyOn(RustWorld.prototype, 'gameTime')
+    const player = new Player({ engine: async () => engine })
+    const listener = vi.fn()
+    const off = player.subscribe(listener)
+    await started(player, design)
+    expect(gameTime).toHaveBeenCalledTimes(1)
+    const afterStart = listener.mock.calls.length
+    expect(afterStart).toBeGreaterThan(0)
+    const s0 = player.getSnapshot()
+    for (let i = 0; i < 5; i++) expect(player.getSnapshot()).toBe(s0)
+    expect(gameTime).toHaveBeenCalledTimes(1)
+
+    player.step()
+    expect(gameTime).toHaveBeenCalledTimes(2)
+    expect(listener).toHaveBeenCalledTimes(afterStart + 1)
+    player.use(0, 1, 0)
+    expect(gameTime).toHaveBeenCalledTimes(3)
+    expect(listener).toHaveBeenCalledTimes(afterStart + 2)
+    for (let i = 0; i < 5; i++) player.getSnapshot()
+    expect(gameTime).toHaveBeenCalledTimes(3)
+    // 中身が変わらない操作 (止めている時の pause) は知らせない
+    player.pause()
+    expect(listener).toHaveBeenCalledTimes(afterStart + 2)
+
+    off()
+    player.step()
+    expect(listener).toHaveBeenCalledTimes(afterStart + 2)
+    player.stop()
+  })
+
   it('捨てた後の操作: 再生器は何もせず、捨てた世界は HANDLE で断る', async () => {
     const player = await started(new Player({ engine: async () => engine }), createBoard())
     const world = player.world as RustWorld
@@ -311,13 +458,7 @@ describe('再生器 (player.ts)', () => {
     expect(player.playing).toBe(false)
     expect(player.getSnapshot()).toMatchObject({ phase: 'idle', tick: null, inputs: [] })
     for (const op of [() => world.step(), () => world.use(0, 1, 0), () => world.changes(), () => world.gameTime()]) {
-      let status = 0
-      try {
-        op()
-      } catch (e) {
-        if (e instanceof EngineError) status = e.status
-      }
-      expect(status).toBe(ABI_STATUS.HANDLE)
+      expect(thrownStatus(op)).toBe(ABI_STATUS.HANDLE)
     }
   })
 
@@ -342,5 +483,15 @@ describe('再生器 (player.ts)', () => {
   it('preloadNames は状態表の blocks (air を除く) と同じ', () => {
     const names = engine.states.blocks.map(b => b.name).filter(n => n !== 'air')
     expect([...PRELOAD_NAMES].sort()).toEqual(names.sort())
+  })
+
+  it('編集の流れ・再生器・橋渡しは engine-js と board だけに依る (React・view-3d・deepslate を読まない)', () => {
+    const ALLOWED = new Set(['@redstone-engine/engine-js', '@redstone-engine/board', './bridge'])
+    for (const file of ['editor.ts', 'player.ts', 'bridge.ts']) {
+      const text = readFileSync(new URL(file, import.meta.url), 'utf-8')
+      const imports = ts.preProcessFile(text, true, true).importedFiles.map(f => f.fileName)
+      expect(imports.length, file).toBeGreaterThan(0)
+      expect(imports.filter(i => !ALLOWED.has(i)), file).toEqual([])
+    }
   })
 })

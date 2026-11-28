@@ -1,14 +1,14 @@
 /**
  * エンジン (engine-js) と盤面 (board) の橋渡し。編集の流れ (editor.ts) と再生器 (player.ts) が使う。React を知らない。
  *
+ * - 依存は engine-js と board だけ (view-3d・React・deepslate を読まない。試験が見張る)。押せる物の判定 (`pickRoleOf`) は
+ *   描く側の `pickRoleFrom` を使うので、画面 (App.tsx) に置いた
  * - 盤面の文字列 → StateId は `StateTable.id` で引く。盤面の文字列はエンジンの変化の列から作るので、いつも `StateTable.name` の形
  * - 変化の窓は、入力の直後に読み切って `CellChange` の配列にする (窓は次に窓口を呼ぶと使えない。docs/wasm-abi.md §4)
- * - 押せる物は状態表の振る舞いで決める (`Lever` だけ)。ダストの use (十字 ⇔ 点。V06 §4.16) はわざと外す
  */
 
 import { STATUS_TEXT, statusNames, type Cell, type Engine, type RustWorld, type StateTable, type StatusName } from '@redstone-engine/engine-js'
-import type { CellChange, PickRoleFn } from '@redstone-engine/board'
-import { pickRoleFrom } from '@redstone-engine/view-3d'
+import type { CellChange } from '@redstone-engine/board'
 
 /**
  * Engine の出どころ。ブラウザは engine.ts (Vite の `?url` で取る)、試験は engine-js の `loadEngineFromFiles` で作る。
@@ -54,12 +54,4 @@ export function statusMessage(code: number): string {
   return statusNames(code)
     .map(name => (Object.hasOwn(STATUS_TEXT, name) ? `${name} (${STATUS_TEXT[name as StatusName]})` : name))
     .join('・')
-}
-
-/** 押せる物 (動かす時の 3D)。状態表の振る舞いが `Lever` の状態だけを target にし、残りは素通りの一覧で分ける */
-export function pickRoleOf(states: StateTable): PickRoleFn {
-  return pickRoleFrom(state => {
-    const id = states.id(state)
-    return id !== undefined && states.block(id).behavior === 'Lever'
-  })
 }

@@ -3,17 +3,19 @@
  *
  * - 開始: 設計図の文字列を `StateTable.id` で引き (引けない名前は一覧を出して断る。PR #2 の「19 §11 の扱い」の 5)、
  *   新しい世界に settled で読み込んで、変化を 1 回読み切る。全部切れの設計図は、置いて組んだ世界と同じ状態になる (#13 の試験)。
- *   エンジンの準備の前に押されたら、準備を待ってから始める (19 §6.3)
+ *   エンジンの準備の前に押されたら、準備を待ってから始める (19 §6.3)。待つ間に「編集に戻る」を押せば取り消す
  * - 動かす世界は編集の世界と別にする。編集に戻ると、timer を止めて動かす世界を dispose する。動かした後の盤面は残さない
- *   (19 §6.3・20 §1.2・§4.3)
+ *   (19 §6.3・20 §1.3・§4.3)
  * - 時計は 1 つ。tick は step と入力の後に `gameTime()` を 1 回読む (変化を読み切った後。描画の中では読まない)
- * - 連続の timer は、この再生器が 1 つだけ持つ (何度 play しても 1 つ)。1 回に 1 tick だけ進め、裏のタブで間引かれても
- *   追い付かない (20 §5.3)。step が投げたら止める。エンジンの状態コードが立ったら、名前を出して止める (黙って捨てない)
+ * - 連続の timer は、この再生器が 1 つだけ持つ (何度 play しても 1 つ)。1 回の呼び出しで 1 tick だけ進め、経った時間は見ない
+ *   (裏のタブで間引かれても追い付かない。20 §5.3)。step が投げたら止める。エンジンの状態コードが立ったら、名前を出して止める
+ *   (黙って捨てない)
  * - 入力: 動かしていても止めていても、その場で `use` (区間 A) → 変化を読み切る。step は同期なので、必ず tick の境目に入る
  *   (19 §2.7・§4.1・V01 §2.4)。入力は {tick, 座標} で記録する
  * - 変化は `changes()` の直後に同期で `CellChange` の配列にし、写し (`board`) と `onChanges` (描く側の `applyChanges`) の両方へ渡す
  *   (docs/architecture.md §2)。開始の盤面 (`opened`) は設計図と別の参照で、動かす間は替えない
  * - trap の後は、動かす世界を捨てて止まり、`onTrap` で知らせる (Engine ごと読み直すのは編集の流れ)
+ * - React へは `subscribe` と `getSnapshot` で見せる。中身が変わらなければ同じ snapshot のままで、知らせない
  */
 
 import { EngineStoppedError, type Engine, type RustWorld } from '@redstone-engine/engine-js'
@@ -40,7 +42,7 @@ export interface PlayerSnapshot {
   /** 最後の読み込み・step・入力で立ったエンジンの状態コード */
   readonly status: number
   readonly inputs: readonly PlayerInput[]
-  /** 状態の行 */
+  /** 状態の行。編集の間 (idle) は、開始を断った理由や trap を残す (`dismiss` で消す) */
   readonly message: string
 }
 
@@ -66,6 +68,9 @@ export interface PlayerOptions {
 export const PLAY_INTERVAL_MS = 100
 
 const IDLE: PlayerSnapshot = Object.freeze({ phase: 'idle', tick: null, opened: null, board: null, status: 0, inputs: [], message: '' })
+
+/** 理由を文にする */
+const reason = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 export class Player {
   readonly #options: PlayerOptions
@@ -104,29 +109,30 @@ export class Player {
   }
 
   /**
-   * 設計図から動かし始める。準備の前なら準備を待つ (待つ間は phase が starting)。
-   * 始めたら true。引けない名前があった・準備に失敗した・待つ間に戻った時は false (理由は状態の行)
+   * 設計図から動かし始める。準備の前なら準備を待つ (待つ間は phase が starting)。編集の間 (idle) だけ受ける。
+   * 始めたら true。引けない名前があった・設計図が崩れていた・準備に失敗した・待つ間に戻った・動かしている時は false
+   * (理由は状態の行。動かしている時は何も変えない)
    */
   async start(design: Board): Promise<boolean> {
     if (this.#snapshot.phase !== 'idle') return false
     const generation = ++this.#generation
-    this.#set({ ...IDLE, phase: 'starting', message: 'エンジンの準備を待って始める' })
+    this.#set({ ...IDLE, phase: 'starting', message: 'エンジンの準備を待って始める (取り消すには「編集に戻る」)' })
     let engine: Engine
     try {
       engine = await this.#options.engine()
     } catch (e) {
-      if (generation === this.#generation) this.#set({ ...IDLE, message: `始められない: ${(e as Error).message}` })
+      if (generation === this.#generation) this.#set({ ...IDLE, message: `始められない: ${reason(e)}` })
       return false
     }
     if (generation !== this.#generation) return false
 
-    const { cells, unknown } = toEngineCells(engine.states, cellsToLoad(design))
-    if (unknown.length > 0) {
-      this.#set({ ...IDLE, message: `状態表に無いブロックがあるので始めない: ${unknown.join(', ')}` })
-      return false
-    }
     let world: RustWorld | null = null
     try {
+      const { cells, unknown } = toEngineCells(engine.states, cellsToLoad(design))
+      if (unknown.length > 0) {
+        this.#set({ ...IDLE, message: `状態表に無いブロックがあるので始めない: ${unknown.join(', ')}` })
+        return false
+      }
       world = engine.createWorld()
       const status = world.load(cells, 'settled')
       const changes = readChanges(world, engine.states)
@@ -153,7 +159,7 @@ export class Player {
     this.#advance()
   }
 
-  /** 連続で進める。timer は 1 つだけ (何度呼んでも増やさない) */
+  /** 連続で進める。止めている時だけ受け、timer は無い時だけ作る (何度呼んでも 1 つ) */
   play(): void {
     if (this.#snapshot.phase !== 'paused') return
     if (this.#timer === null) {
@@ -191,6 +197,18 @@ export class Player {
     } catch (e) {
       this.#fail('入力', e)
     }
+  }
+
+  /** 開始の準備を待つ間に盤面を押された: 受けずに、理由を状態の行に出す */
+  notifyBusy(): void {
+    if (this.#snapshot.phase === 'starting') {
+      this.#set({ message: 'エンジンの準備を待って始めるところなので、盤面は受けない (取り消すには「編集に戻る」)' })
+    }
+  }
+
+  /** 編集の間に残した理由 (開始を断った・trap) を消す。原因が解けた時 (編集の準備が済んだ・置く消すをした) に呼ぶ */
+  dismiss(): void {
+    if (this.#snapshot.phase === 'idle') this.#set({ message: '' })
   }
 
   /** 編集に戻る: timer を止め、動かす世界を dispose する。準備を待つ開始も取り消す */
@@ -246,7 +264,7 @@ export class Player {
       this.#options.onTrap?.(e)
       return
     }
-    const message = `${what}で止めた: ${e instanceof Error ? e.message : String(e)}`
+    const message = `${what}で止めた: ${reason(e)}`
     if (this.#world === null) this.#set({ ...IDLE, message })
     else this.#set({ phase: 'paused', message })
   }
@@ -264,8 +282,11 @@ export class Player {
     world?.dispose()
   }
 
+  /** 欄を直して知らせる。全部の欄が同じなら、snapshot を替えず知らせない */
   #set(patch: Partial<PlayerSnapshot>): void {
-    this.#snapshot = { ...this.#snapshot, ...patch }
+    const next = { ...this.#snapshot, ...patch }
+    if ((Object.keys(next) as (keyof PlayerSnapshot)[]).every(k => Object.is(next[k], this.#snapshot[k]))) return
+    this.#snapshot = next
     for (const listener of this.#listeners) listener()
   }
 }

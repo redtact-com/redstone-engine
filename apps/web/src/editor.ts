@@ -10,7 +10,7 @@
  *   置いて組んだ世界と同じになる (#13 の試験)
  * - 19 §6.3 の「編集画面は wasm を待たない」から外れる (置く・消すは準備を待つ)。理由はダストの形をエンジンが決めるため (#13)。
  *   docs/architecture.md §1 に書いた
- * - React へは `subscribe` と `getSnapshot` で見せる (useSyncExternalStore)
+ * - React へは `subscribe` と `getSnapshot` で見せる (useSyncExternalStore)。中身が変わらなければ同じ snapshot のままで、知らせない
  */
 
 import {
@@ -36,7 +36,7 @@ import { readChanges, statusMessage, toEngineCells, type EngineSource } from './
 /** エンジンの準備 (状態の行と data 属性に出す) */
 export type EngineState = 'loading' | 'ready' | 'failed'
 
-/** 編集の流れの見え方。変わるたびに新しい物になる (変わらなければ同じ物) */
+/** 編集の流れの見え方。中身が変わった時だけ新しい物になる (全部の欄が同じなら同じ物) */
 export interface EditorSnapshot {
   readonly engine: EngineState
   /** 設計図 (編集の盤面)。変わらなければ同じ参照 */
@@ -49,10 +49,18 @@ export interface EditorSnapshot {
   readonly message: string
 }
 
-/** 置く・消すの結果。changed は設計図が変わった時、same は呼ばずに済んだ時、refused は断った時 */
+/**
+ * 置く・消すの結果。
+ * - changed: 設計図が変わった。途中で trap でない例外が出た時も、それまでに入った入力で変わったなら changed
+ *   (世界は生きていて、入った分はもう世界にあるので、設計図にも当てる。理由は状態の行)
+ * - unchanged: 入力したが、何も変わらなかった (置けない所)
+ * - same: 同じブロックなので、エンジンを呼ばずに済んだ
+ * - refused: 断った・入れられなかった。設計図は変わらない (範囲の外・準備の前・trap。trap では入れる前の設計図から作り直す)
+ */
 export type EditResult = 'changed' | 'unchanged' | 'same' | 'refused'
 
-const TOOL_NAMES: Readonly<Record<Tool, string>> = { lever: 'レバー', dust: 'ダスト', lamp: 'ランプ', eraser: '消しゴム' }
+/** 道具の名前 (画面の道具の棚と状態の行で使う。ここ 1 か所だけに置く) */
+export const TOOL_LABELS: Readonly<Record<Tool, string>> = Object.freeze({ lever: 'レバー', dust: 'ダスト', lamp: 'ランプ', eraser: '消しゴム' })
 
 export class Editor {
   readonly #source: EngineSource
@@ -94,14 +102,15 @@ export class Editor {
     return this.#world
   }
 
-  /** 準備を待つ (開始が使う)。読み込みに失敗したら reject。trap の後は、読み直した Engine を待つ */
+  /** 準備を待つ (開始が使う)。読み込みに失敗したら reject。読み直したら、新しい方を待つ */
   ready(): Promise<Engine> {
     return this.#ready
   }
 
   /**
    * 道具で 1 マスを置く・消す。左クリックは選んだ道具、右クリックは消しゴム (`eraser`)。
-   * 変化の列は入力の直後に読み切り、設計図はその列だけで直す。置けなかった時 (状態コード 0 で変化なし) は設計図を変えない
+   * 変化の列は入力の直後に読み切り、設計図はその列だけで直す。置けなかった時 (状態コード 0 で変化なし) は設計図を変えない。
+   * 置き換え (壊す → 置く) の途中で投げた時の扱いは `EditResult` の注のとおり
    */
   edit(tool: Tool, x: number, y: number, z: number): EditResult {
     if (this.#disposed) return 'refused'
@@ -113,7 +122,7 @@ export class Editor {
     const world = this.#world
     if (engine === null || world === null) {
       const why = this.#snapshot.engine === 'failed' ? 'エンジンを読み込めなかった' : 'エンジンの準備の前'
-      this.#set({ message: `${why}なので、${TOOL_NAMES[tool]}を受けない` })
+      this.#set({ message: `${why}なので、${TOOL_LABELS[tool]}を受けない` })
       return 'refused'
     }
     const board = this.#snapshot.board
@@ -135,20 +144,21 @@ export class Editor {
         changes.push(...readChanges(world, engine.states))
       }
     } catch (e) {
-      // 途中まで入った変化は、エンジンの世界にはもう入っているので、設計図にも当てる
-      const next = applyChanges(board, changes)
       if (e instanceof EngineStoppedError) {
-        this.#set({ board: next })
-        this.#lost(e)
+        // この Engine はもう使えない。入れる前の設計図のまま、新しい Engine の編集の世界を作り直す (途中の変化は当てない)
+        this.#lost(e, `${TOOL_LABELS[tool]} (${x}, ${y}, ${z}) で wasm の中の trap が起きた。入れる前の設計図に戻し、エンジンを読み直す`)
         return 'refused'
       }
-      this.#set({ board: next, message: `${TOOL_NAMES[tool]}を入れられなかった: ${(e as Error).message}` })
-      return 'refused'
+      // 世界は生きているので、それまでに入った分 (置き換えの壊した分ほか) は設計図にも当てる (世界とずらさない)
+      const next = applyChanges(board, changes)
+      const kept = next === board ? '' : '。それまでに入った分は残した'
+      this.#set({ board: next, message: `${TOOL_LABELS[tool]} (${x}, ${y}, ${z}) を入れられなかった: ${(e as Error).message}${kept}` })
+      return next === board ? 'refused' : 'changed'
     }
     const next = applyChanges(board, changes)
     const message = status !== 0
-      ? `(${x}, ${y}, ${z}) の${TOOL_NAMES[tool]}で状態コード: ${statusMessage(status)}`
-      : next === board ? `(${x}, ${y}, ${z}) には${TOOL_NAMES[tool]}を置けなかった` : `${TOOL_NAMES[tool]} (${x}, ${y}, ${z})`
+      ? `${TOOL_LABELS[tool]} (${x}, ${y}, ${z}) で状態コード: ${statusMessage(status)}`
+      : next === board ? `(${x}, ${y}, ${z}) には${TOOL_LABELS[tool]}を置けなかった` : `${TOOL_LABELS[tool]} (${x}, ${y}, ${z})`
     this.#set({ board: next, status, message })
     return next === board ? 'unchanged' : 'changed'
   }
@@ -197,21 +207,22 @@ export class Editor {
     return ready
   }
 
-  /** 編集の世界を作り、床と設計図を settled で読み込む。読み込んだ変化は読み切って捨てる (設計図はもう同じ) */
+  /**
+   * 編集の世界を作り、床と設計図を settled で読み込む。読み込んだ変化は読み切って捨てる (設計図はもう同じ)。
+   * どこで投げても (引けない名前・盤面の崩れ・世界を作れない・読み込めない・trap)、作った世界は捨て、failed と理由を出して投げる
+   */
   #attach(engine: Engine): void {
-    const { cells, unknown } = toEngineCells(engine.states, cellsToLoad(this.#snapshot.board))
-    if (unknown.length > 0) {
-      this.#set({ engine: 'failed', message: `状態表に無いブロックがある: ${unknown.join(', ')}` })
-      throw new Error(`状態表に無いブロック: ${unknown.join(', ')}`)
-    }
-    const world = engine.createWorld()
+    let world: RustWorld | null = null
     let status: number
     try {
+      const { cells, unknown } = toEngineCells(engine.states, cellsToLoad(this.#snapshot.board))
+      if (unknown.length > 0) throw new Error(`状態表に無いブロックがある: ${unknown.join(', ')}`)
+      world = engine.createWorld()
       status = world.load(cells, 'settled')
       readChanges(world, engine.states)
     } catch (e) {
-      world.dispose()
-      this.#set({ engine: 'failed', message: `編集の世界を作れない: ${(e as Error).message}` })
+      world?.dispose()
+      this.#set({ engine: 'failed', states: null, message: `編集の世界を作れない: ${(e as Error).message}` })
       throw e
     }
     this.#engine = engine
@@ -225,9 +236,9 @@ export class Editor {
   }
 
   /** trap を受けた: この Engine はもう使えない。読み直して、設計図から編集の世界を作り直す */
-  #lost(e: EngineStoppedError): void {
+  #lost(e: EngineStoppedError, message: string): void {
     this.recover().catch(() => {})
-    this.#set({ message: `wasm の中で trap が起きたので、エンジンを読み直す (${e.message})` })
+    this.#set({ message: `${message} (${e.message})` })
   }
 
   #drop(): void {
@@ -237,8 +248,11 @@ export class Editor {
     world?.dispose()
   }
 
+  /** 欄を直して知らせる。全部の欄が同じなら、snapshot を替えず知らせない */
   #set(patch: Partial<EditorSnapshot>): void {
-    this.#snapshot = { ...this.#snapshot, ...patch }
+    const next = { ...this.#snapshot, ...patch }
+    if ((Object.keys(next) as (keyof EditorSnapshot)[]).every(k => Object.is(next[k], this.#snapshot[k]))) return
+    this.#snapshot = next
     for (const listener of this.#listeners) listener()
   }
 }

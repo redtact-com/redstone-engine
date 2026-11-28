@@ -102,7 +102,8 @@ export interface IsometricViewProps {
   /**
    * クリック・タップされたブロックの座標を知らせる。**座標は世界の座標** (盤面の鍵と同じ)。
    *
-   * - topDown=true: 左右クリックを区別して返す。y は placementY
+   * - topDown=true: 左右クリックを区別して返す。y は placementY。マウスの 'right' は右ボタンを動かさずに離した時に出し、
+   *   右ドラッグ (パン) では出さない (#15。`SecondaryPress`)。タッチの長押しとキーボードの contextmenu は、その場で 'right'
    * - topDown=false (3D, redstone-sim#397): `pickRole` が target と言ったマスに当たった時だけ 'left' で返す。
    *   ドラッグ (カメラ回転)・ピンチ・タッチの長押しでは呼ばない。
    *   渡さなければ、3D ではピックもカーソルの変更もしない
@@ -216,6 +217,61 @@ export function releaseWhenDetached(canvas: ReleasableCanvas, watch: WatchDom): 
   }
 }
 
+// ─── 2D の右クリック (消す) と右ドラッグ (パン) の見分け (#15) ────────────────
+
+/**
+ * 2D のマウスの右ボタン。押して動かさずに離したら右クリック、`CLICK_SLOP_MOUSE` を越えて動かしたらパン (右クリックを出さない)。
+ *
+ * - 右クリックは離した時に出す。contextmenu は、押した時に来る環境 (Linux・macOS) と離した後に来る環境 (Windows) があり、
+ *   押した時には動いた量がまだ分からないため。座標は押した所 (パンしなかったのでカメラは同じ)
+ * - contextmenu は既定の動き (メニュー) を止めるだけにする。マウスの右押しに伴わない contextmenu (タッチの長押し・キーボード) だけ、
+ *   今までどおり、その場で右クリックにする
+ * - 中ボタン (パンだけ) と、マウスでない押し (タッチ・ペン) は覚えない
+ * @internal 試験から呼ぶために書き出す (index.ts からは出さない)
+ */
+export class SecondaryPress {
+  #press: { id: number; x: number; y: number; moved: boolean; released: boolean; menu: boolean } | null = null
+
+  /** 押した。マウスの右ボタンだけを覚え、ほかの押しが来たら忘れる */
+  down(id: number, button: number, pointerType: string, x: number, y: number): void {
+    this.#press = button === 2 && pointerType === 'mouse' ? { id, x, y, moved: false, released: false, menu: false } : null
+  }
+
+  /** 動いた。押した所から `CLICK_SLOP_MOUSE` を越えたらパン */
+  move(id: number, x: number, y: number): void {
+    const p = this.#press
+    if (p && !p.released && p.id === id && Math.hypot(x - p.x, y - p.y) > CLICK_SLOP_MOUSE) p.moved = true
+  }
+
+  /**
+   * 離した (`released`) か、外れた (pointercancel・pointerleave)。右クリックを出す時は、押した所の座標を返す。
+   * 同じ押しで 2 回目 (pointerup の後の pointerleave) は何も返さない
+   */
+  up(id: number, released: boolean): { x: number; y: number } | null {
+    const p = this.#press
+    if (!p || p.released || p.id !== id) return null
+    p.released = true
+    // contextmenu がもう来ていれば (押した時に来る環境)、この押しは終わり
+    if (p.menu) this.#press = null
+    return released && !p.moved ? { x: p.x, y: p.y } : null
+  }
+
+  /** contextmenu が来た。その場で右クリックにする時だけ true (マウスの右押しに伴う物は、離した時に決めるので false) */
+  menu(): boolean {
+    const p = this.#press
+    if (p === null) return true
+    // 離した後に来た (Windows): この押しは終わり。押している間に来た: 離した時に決める
+    if (p.released) this.#press = null
+    else p.menu = true
+    return false
+  }
+
+  /** 押しかけを捨てる (操作を受けなくなった時) */
+  reset(): void {
+    this.#press = null
+  }
+}
+
 // ─── コンポーネント ────────────────────────────────────────────────────────────
 
 export function IsometricView({
@@ -305,6 +361,8 @@ export function IsometricView({
   const [errorMsg, setErrorMsg] = useState('')
 
   const isPainting = useRef(false)
+  /** 2D のマウスの右ボタンの見分け (右クリックで消す・右ドラッグでパン。#15) */
+  const [secondary] = useState(() => new SecondaryPress())
   const [isPanning, setIsPanning] = useState(false)
 
   const {
@@ -588,6 +646,8 @@ export function IsometricView({
         }
         return
       }
+      // 2D: マウスの右ボタンは、離した時に右クリックかパンかを決める (#15)
+      secondary.down(e.pointerId, e.button, e.pointerType, e.clientX, e.clientY)
       if (isPanButton(e.button) || (panMode && e.button === 0)) {
         onRightMouseDown(e as unknown as React.MouseEvent, canvasRef.current)
         setIsPanning(true)
@@ -598,7 +658,7 @@ export function IsometricView({
       const pos = hitBlock(e.clientX, e.clientY)
       if (pos) onBlockClick(pos, e.button === 2 ? 'right' : 'left')
     },
-    [interactive, topDown, panMode, onBlockClick, hitBlock, onRightMouseDown],
+    [interactive, topDown, panMode, onBlockClick, hitBlock, onRightMouseDown, secondary],
   )
 
   const handlePointerMove = useCallback(
@@ -677,6 +737,7 @@ export function IsometricView({
         onMouseMove(e as unknown as React.MouseEvent)
         return
       }
+      secondary.move(e.pointerId, e.clientX, e.clientY)
       if (isPanDrag(e.buttons) || (panMode && (e.buttons & 1) !== 0)) {
         onRightMouseMove(e as unknown as React.MouseEvent, canvasRef.current)
         return
@@ -687,7 +748,7 @@ export function IsometricView({
     },
     // zoomLimit は描く盤面 (model) と view.renderer だけを読むので、deps に入れない
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [interactive, requestDraw, topDown, panMode, onBlockClick, hitBlock, onMouseDown, onMouseMove, onRightMouseMove, localPlacementY, sizeOf, cameraRef, getPanScale, updateHover],
+    [interactive, requestDraw, topDown, panMode, onBlockClick, hitBlock, onMouseDown, onMouseMove, onRightMouseMove, localPlacementY, sizeOf, cameraRef, getPanScale, updateHover, secondary],
   )
 
   /** pointerup に加えて pointerleave と pointercancel でも呼ぶ */
@@ -706,6 +767,12 @@ export function IsometricView({
           if (pos) onBlockClick(pos, 'left')
         }
       }
+      // 2D: マウスの右ボタンを動かさずに離したら右クリック。押した所で出す (#15)
+      if (topDown) {
+        const at = secondary.up(e.pointerId, e.type === 'pointerup')
+        const pos = at && onBlockClick ? hitBlock(at.x, at.y) : null
+        if (pos) onBlockClick?.(pos, 'right')
+      }
       activePointers.current.delete(e.pointerId)
       if (activePointers.current.size < 2) {
         lastPinchDist.current = null
@@ -718,7 +785,7 @@ export function IsometricView({
       // pointercancel の後や、タッチの pointerup 後の pointerleave では捕捉が外れている
       else if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
     },
-    [interactive, topDown, onBlockClick, pickForTap, onMouseUp, onRightMouseUp],
+    [interactive, topDown, onBlockClick, pickForTap, onMouseUp, onRightMouseUp, secondary, hitBlock],
   )
 
   // 操作の途中で interactive が false になったら、押しかけ・回しかけを全部捨てる (redstone-sim#434)
@@ -729,6 +796,7 @@ export function IsometricView({
     lastPinchMid.current = null
     gestureRef.current = null
     isPainting.current = false
+    secondary.reset()
     hoverTargetRef.current = false
     setHoverTarget(false)
     setIsPanning(false)
@@ -742,10 +810,12 @@ export function IsometricView({
       if (!interactive) return
       e.preventDefault()
       if (!topDown || !onBlockClick) return
+      // マウスの右押しに伴う contextmenu は、離した時に決める (右ドラッグのパンで消さない。#15)
+      if (!secondary.menu()) return
       const pos = hitBlock(e.clientX, e.clientY)
       if (pos) onBlockClick(pos, 'right')
     },
-    [interactive, topDown, onBlockClick, hitBlock],
+    [interactive, topDown, onBlockClick, hitBlock, secondary],
   )
 
   // ─── ホイール (zoom-to-cursor 対応) ───────────────────────────────────────

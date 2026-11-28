@@ -9,7 +9,7 @@ import {
   BoardModel, BoardView, CHUNK_SIZE, MAX_CHUNK_LIST, cellKey, normalizeState, resourceNameOf,
   type Redraw, type RedrawTarget, type ViewHooks,
 } from './board-to-structure'
-import { releaseWhenDetached, type WatchDom } from './IsometricView'
+import { SecondaryPress, releaseWhenDetached, type WatchDom } from './IsometricView'
 import { defaultPropsOf } from './renderer/buildResources'
 import type { Board, BoardBounds, CellChange } from './types'
 
@@ -697,6 +697,57 @@ describe('盤面の変化を絵へ当てる配線 (BoardView。IsometricView が
   it('作った時の盤面の結果 (onBoardApplied で知らせる数) を持つ', () => {
     const m = new BoardModel(boardOf(bounds([0, 0, 0], [1, 0, 0]), { '0,0,0': 'stone', '5,0,0': 'stone', '1,0,0': 'air' }))
     expect(m.initial).toEqual({ changed: 1, outside: 1 })
+  })
+})
+
+describe('2D の右クリックと右ドラッグの見分け (IsometricView の SecondaryPress。#15)', () => {
+  const MOUSE = 'mouse'
+
+  it('動かさずに離したら、押した所で右クリック。contextmenu が離した後に来ても (Windows) 二重にしない', () => {
+    const s = new SecondaryPress()
+    s.down(1, 2, MOUSE, 100, 100)
+    s.move(1, 103, 104)                       // 5 px 以内
+    expect(s.up(1, true)).toEqual({ x: 100, y: 100 })
+    expect(s.menu()).toBe(false)              // 離した後の contextmenu は何もしない
+    expect(s.menu()).toBe(true)               // その後の (キーボードの) contextmenu は、その場で右クリック
+  })
+
+  it('contextmenu が押した時に来ても (Linux・macOS)、離すまで決めない。動かしたら右クリックを出さない (パン)', () => {
+    const s = new SecondaryPress()
+    s.down(1, 2, MOUSE, 100, 100)
+    expect(s.menu()).toBe(false)
+    s.move(1, 106, 100)                       // 5 px を越えた
+    expect(s.up(1, true)).toBeNull()
+    expect(s.menu()).toBe(true)               // 押しは終わっている (次の contextmenu はマウスの右押しに伴わない)
+    s.down(2, 2, MOUSE, 10, 10)
+    expect(s.menu()).toBe(false)
+    expect(s.up(2, true)).toEqual({ x: 10, y: 10 })
+  })
+
+  it('外れた (pointercancel・pointerleave) 時と、同じ押しの 2 回目は出さない', () => {
+    const s = new SecondaryPress()
+    s.down(1, 2, MOUSE, 0, 0)
+    expect(s.up(1, false)).toBeNull()
+    expect(s.up(1, true)).toBeNull()
+    s.down(1, 2, MOUSE, 0, 0)
+    expect(s.up(1, true)).toEqual({ x: 0, y: 0 })
+    expect(s.up(1, false)).toBeNull()         // pointerup の後の pointerleave
+    s.down(3, 2, MOUSE, 0, 0)
+    expect(s.up(4, true)).toBeNull()          // 別のポインタ
+  })
+
+  it('左・中ボタンとマウスでない押しは覚えず、contextmenu はその場で右クリック (タッチの長押し)', () => {
+    const s = new SecondaryPress()
+    for (const [button, type] of [[0, MOUSE], [1, MOUSE], [2, 'touch'], [2, 'pen']] as const) {
+      s.down(1, button, type, 0, 0)
+      expect(s.up(1, true), `${button} ${type}`).toBeNull()
+      s.down(1, button, type, 0, 0)
+      expect(s.menu(), `${button} ${type}`).toBe(true)
+    }
+    s.down(1, 2, MOUSE, 0, 0)
+    s.reset()
+    expect(s.up(1, true)).toBeNull()
+    expect(s.menu()).toBe(true)
   })
 })
 
