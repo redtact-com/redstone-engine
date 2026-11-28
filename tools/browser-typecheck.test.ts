@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { createRequire } from 'node:module'
+import { dirname, join, posix, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 
@@ -15,6 +16,12 @@ import ts from 'typescript'
  * ファイルの中の三重スラッシュの指示は、設定の `types` と `lib` では止まらない。`types=node` で @types/node を読み込む形は
  * (a) が読むファイルの一覧で拾い、`lib=esnext` で lib を広げる形は (a) が読む lib の一覧で拾う。
  * board と view-3d は依存の見張りでも拾う。engine-js には依存の見張りが無いので、engine-js で拾うのは (a) だけ。
+ *
+ * apps/web の src も対象にした (#15)。apps/web/src/engine.ts は `?url` の型のために vite/client を三重スラッシュで読むので、
+ * vite の型のうち client の物 (client.d.ts と types/ の下。Node の型を読まない) だけは (a) で通す。
+ * vite/client の型は program 全体に効く (`*.png`・`*.css`・`*?raw` ほかの宣言)。そのため packages の src に画像や CSS の
+ * import を書いても、2 つの型検査は通ってしまう。そこで、Vite に依る書き方 (問い付きの import・コードでないファイルの import・
+ * vite の型の参照・import.meta.env / glob / hot) が engine.ts の外 (repo の全部の TS) に無いことを、この見張りで見る。
  */
 
 const REPO_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -33,6 +40,65 @@ const repoPath = (f: string) => relative(REPO_DIR, f).split(sep).join('/')
 
 /** 読むと Node の型の束を持ち込む物 (@types/node と、それを読む vite・vitest の型) */
 const NODE_TYPES = /(^|\/)node_modules\/(@types\/node|vite|vitest)\//
+
+/** Vite に依る書き方を置いてよいファイル (#15 の決め事) */
+const VITE_ONLY_FILE = 'apps/web/src/engine.ts'
+
+/**
+ * vite の型のうち、通してよい client の物 (engine.ts の `/// <reference types="vite/client" />` が読む物)。
+ * 置き場は、engine.ts から vite/client を型検査器で解いた所 (apps/web が入れた vite。ルートの vitest の vite ではない)。
+ * client.d.ts と、その横の types/ の直下の .d.ts だけを通す
+ */
+function viteClientFiles(options: ts.CompilerOptions): { dir: string; has: (f: string) => boolean } {
+  const got = ts.resolveTypeReferenceDirective('vite/client', join(REPO_DIR, VITE_ONLY_FILE), options, ts.sys)
+  const file = got.resolvedTypeReferenceDirective?.resolvedFileName
+  if (file === undefined) throw new Error('engine.ts から vite/client を解けない')
+  const dir = repoPath(dirname(file))
+  return { dir, has: f => f === `${dir}/client.d.ts` || (f.startsWith(`${dir}/types/`) && /^[^/]+\.d\.ts$/.test(f.slice(dir.length + 7))) }
+}
+
+/** vitest が使う vite の置き場 (vitest の置き場から vite/package.json を解いた所) */
+function vitestViteDir(): string {
+  const vitest = createRequire(join(REPO_DIR, 'package.json')).resolve('vitest/package.json')
+  return repoPath(dirname(createRequire(vitest).resolve('vite/package.json')))
+}
+
+/** import してよいコードのファイル (型検査器が解いた先) */
+const CODE_FILE = /\.(d\.[cm]?ts|[cm]?tsx?|[cm]?jsx?)$/
+
+/** import の先を、型検査器で解いたファイルの道筋 (解けなければ undefined)。`from` は repo からの道筋 */
+type Resolve = (spec: string, from: string) => string | undefined
+
+/**
+ * Vite に依る書き方の場所 (行の番号は 1 から)。注と文字列の中は拾わない。
+ * - 問い付きの import (`?url`・`?raw` ほか。動的な import も)
+ * - コードでないファイルの import (`./a.png`・`./a.css`・`./a.json` ほか): 名前に拡張子があり、型検査器がコードのファイルに解かない物
+ *   (`./no-network.setup` のように、解くと .ts になる物は拾わない)
+ * - vite の型の参照 (`/// <reference types="vite/…" />`)・`import.meta.env` / `glob` / `hot`
+ */
+function viteHits(fileName: string, text: string, resolveTo: Resolve = () => undefined): string[] {
+  const hits: string[] = []
+  const info = ts.preProcessFile(text, true, true)
+  const lineOf = (pos: number) => text.slice(0, pos).split('\n').length
+  for (const f of info.importedFiles) {
+    const spec = f.fileName
+    if (spec.includes('?')) hits.push(`${fileName}:${lineOf(f.pos)} import '${spec}'`)
+    else if (posix.extname(spec) !== '' && !CODE_FILE.test(resolveTo(spec, fileName) ?? '')) {
+      hits.push(`${fileName}:${lineOf(f.pos)} コードでない import '${spec}'`)
+    }
+  }
+  for (const t of info.typeReferenceDirectives) if (/^vite(\/|$)/.test(t.fileName)) hits.push(`${fileName}:${lineOf(t.pos)} types=${t.fileName}`)
+  const sf = ts.createSourceFile(fileName, text, ts.ScriptTarget.ES2023, true)
+  const walk = (node: ts.Node): void => {
+    if (ts.isPropertyAccessExpression(node) && ts.isMetaProperty(node.expression)
+      && node.expression.keywordToken === ts.SyntaxKind.ImportKeyword && ['env', 'glob', 'hot'].includes(node.name.text)) {
+      hits.push(`${fileName}:${lineOf(node.getStart(sf))} import.meta.${node.name.text}`)
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(sf)
+  return hits
+}
 
 /** 仮のファイル (board の src の中にあるとして解く。手元の盤面には置かない) */
 const PROBE = join(REPO_DIR, 'packages', 'board', 'src', '__probe__.ts')
@@ -69,18 +135,20 @@ function libsOf(program: ts.Program): string[] {
 const NO_NODE_TYPES = 2591
 
 describe('ブラウザの入口の型検査 (tsconfig.browser.json)', () => {
-  it('設定: types は空・lib は ES2023・DOM・DOM.Iterable。対象は 3 つのパッケージの src で、node.ts と試験は入らない', () => {
+  it('設定: types は空・lib は ES2023・DOM・DOM.Iterable。対象は 3 つのパッケージと apps/web の src で、node.ts と試験は入らない', () => {
     const cfg = configOf('tsconfig.browser.json')
     expect(cfg.options.types).toEqual([])
     expect(cfg.options.lib).toEqual(['lib.es2023.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts'])
     const files = cfg.fileNames.map(repoPath)
-    for (const dir of ['packages/engine-js/src/', 'packages/board/src/', 'packages/view-3d/src/']) {
+    for (const dir of ['packages/engine-js/src/', 'packages/board/src/', 'packages/view-3d/src/', 'apps/web/src/']) {
       expect(files.some(f => f.startsWith(dir)), dir).toBe(true)
     }
     expect(files).toContain('packages/engine-js/src/index.ts')
     expect(files).toContain('packages/view-3d/src/IsometricView.tsx')
+    expect(files).toContain('apps/web/src/main.tsx')
+    expect(files).toContain(VITE_ONLY_FILE)
     expect(files).not.toContain('packages/engine-js/src/node.ts')
-    expect(files.filter(f => /\.test\.[cm]?tsx?$/.test(f) || !/^packages\/[^/]+\/src\//.test(f))).toEqual([])
+    expect(files.filter(f => /\.test\.[cm]?tsx?$/.test(f) || !/^(packages|apps)\/[^/]+\/src\//.test(f))).toEqual([])
   })
 
   it('npm run typecheck は、ルートの設定とブラウザの設定の両方を回す', () => {
@@ -89,12 +157,21 @@ describe('ブラウザの入口の型検査 (tsconfig.browser.json)', () => {
     expect(pkg.scripts.typecheck).toContain('tsc -p tsconfig.browser.json')
   })
 
-  it('(a) 読むファイルに @types/node (と vite・vitest の型) が無く、lib は設定の lib から広がらない', () => {
+  it('(a) 読むファイルに @types/node (と vite・vitest の型。vite の client の型のほか) が無く、lib は設定の lib から広がらない', () => {
     const cfg = configOf('tsconfig.browser.json')
     const program = ts.createProgram(cfg.fileNames, cfg.options)
     const files = program.getSourceFiles().map(sf => repoPath(sf.fileName))
     expect(files.length).toBeGreaterThan(cfg.fileNames.length)   // lib と依存の型も読んでいる
-    expect(files.filter(f => NODE_TYPES.test(f))).toEqual([])
+    const client = viteClientFiles(cfg.options)
+    expect(files.filter(f => NODE_TYPES.test(f) && !client.has(f))).toEqual([])
+    // 通すのは engine.ts が読む vite/client の物で、実際に読んでいる (見張りが空回りしていない)
+    expect(files.filter(client.has).some(f => f.endsWith('/client.d.ts'))).toBe(true)
+    // vitest が使う vite の client の型は、置き場が違う時は通さない (vitest を上げて同じ vite になったら、同じ置き場なので通る)
+    const vitestVite = vitestViteDir()
+    if (vitestVite !== client.dir) {
+      expect(client.has(`${vitestVite}/client.d.ts`)).toBe(false)
+      expect(client.has(`${vitestVite}/types/importMeta.d.ts`)).toBe(false)
+    }
     // lib は、何も書かない仮のファイル 1 つの program と同じ (どこかの `/// <reference lib=… />` で広がっていない)
     const libs = libsOf(probeProgram(cfg, 'export {}').program)
     expect(libs).toContain('lib.es2023.d.ts')
@@ -132,4 +209,61 @@ describe('ブラウザの入口の型検査 (tsconfig.browser.json)', () => {
     // その時は、読む lib の一覧が広がる ((a) が拾う)
     expect(libsOf(probeProgram(browser, `/// <reference lib="esnext" />\n${union}`).program)).toContain('lib.esnext.d.ts')
   }, 60_000)
+  it('Vite に依る書き方 (問い付きの import・コードでないファイルの import・vite の型の参照・import.meta.env / glob / hot) は apps/web/src/engine.ts だけ (repo の全部の TS)', () => {
+    // ルートの設定の対象 (packages と apps の src・試験・tools・設定のファイル) は、ブラウザの設定の対象を含む
+    const cfg = configOf('tsconfig.json')
+    const resolveTo: Resolve = (spec, from) =>
+      ts.resolveModuleName(spec, join(REPO_DIR, from), cfg.options, ts.sys).resolvedModule?.resolvedFileName
+    const files = cfg.fileNames.map(repoPath)
+    expect(files).toEqual(expect.arrayContaining(configOf('tsconfig.browser.json').fileNames.map(repoPath)))
+    const hits = files.filter(f => f !== VITE_ONLY_FILE)
+      .flatMap(f => viteHits(f, readFileSync(join(REPO_DIR, f), 'utf-8'), resolveTo))
+    expect(hits).toEqual([])
+    // engine.ts には、wasm と状態表の JSON の `?url` と vite/client の参照がある
+    const own = viteHits(VITE_ONLY_FILE, readFileSync(join(REPO_DIR, VITE_ONLY_FILE), 'utf-8'), resolveTo)
+    expect(own.filter(h => h.includes('?url'))).toHaveLength(2)
+    expect(own.some(h => h.includes('types=vite/client'))).toBe(true)
+  })
+
+  it('Vite の書き方の見張りは、問い付きの import (動的も)・コードでないファイルの import・vite の型の参照・import.meta.env を拾い、注と文字列は拾わない', () => {
+    // 三重スラッシュの指示は、ファイルの頭 (文の前) にある時だけ効く
+    const text = [
+      '/// <reference types="vite/client" />',
+      "import a from './a.png?url'",
+      "const b = import('./b.svg?raw')",
+      'const c = import.meta.env.MODE',
+      'const d = import.meta.hot',
+      "// import e from './e.wasm?url' と import.meta.env は注",
+      "const f = 'import.meta.glob と ?url は文字列'",
+      "import g from './g'",
+      'const h = import.meta.url',
+    ].join('\n')
+    expect(viteHits('x.ts', text)).toEqual([
+      "x.ts:2 import './a.png?url'",
+      "x.ts:3 import './b.svg?raw'",
+      'x.ts:1 types=vite/client',
+      'x.ts:4 import.meta.env',
+      'x.ts:5 import.meta.hot',
+    ])
+    // 画像・CSS・JSON の import は、名前に拡張子があり、解いた先がコードでないので拾う。解くと .ts になる名前と、拡張子の無い名前は拾わない
+    const assets = [
+      "import a from './a.png'",
+      "import './a.css'",
+      "import d from './d.json'",
+      "import s from './no-network.setup'",
+      "import p from 'some.pkg'",
+      "import r from '@redstone-engine/board'",
+      "import t from './t'",
+    ].join('\n')
+    const resolveTo: Resolve = spec => ({
+      './d.json': '/x/d.json',
+      './no-network.setup': '/x/no-network.setup.ts',
+      'some.pkg': '/x/node_modules/some.pkg/index.d.ts',
+    } as Record<string, string>)[spec]
+    expect(viteHits('y.ts', assets, resolveTo)).toEqual([
+      "y.ts:1 コードでない import './a.png'",
+      "y.ts:2 コードでない import './a.css'",
+      "y.ts:3 コードでない import './d.json'",
+    ])
+  })
 })

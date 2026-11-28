@@ -16,11 +16,23 @@
 | packages/engine-js | wasm の読み込み・世界のハンドル・変化の窓・状態表 (TS)。窓口の決まりは docs/wasm-abi.md | rse-wasm の出力 (wasm)・rse-cli の出力 (状態表の JSON) |
 | packages/board | 盤面の型と、盤面の値の操作 (範囲・床・道具ごとの置きたい状態・変化の当て方・鍵・名前の一覧)。エンジンに依らない。置く・消すの結果 (ダストの形ほか) はエンジンの入力が決める。エンジンを呼ぶ編集の流れはアプリが持つ。「選ぶ」は今は無い (使う画面が入る時に足す) | なし |
 | packages/view-3d | 3D の描画と、押した座標の判定 (redstone-sim の packages/viewer を移した。#11)。窓口は blockstate の文字列の盤面 (`board`) と変化の列 (`applyChanges`) で、押せるかはアプリが `pickRole` で渡す。窓口の型 (盤面・変化・押した時の扱い) は board にあり (#14)、view-3d が書き出す型は描く側の物 (`ApplyResult` ほか) だけ | board の型・deepslate。engine-js には依らない |
-| apps/web | アプリ。機能のパッケージを組み立てるだけ | packages/* |
+| apps/web | アプリ (React + Vite。#15)。機能のパッケージを組み立てる。編集の流れ (src/editor.ts) と再生器 (src/player.ts) も、使い手が apps/web の 1 つの間はここに置く (React を知らない形にし、`subscribe` と `getSnapshot` で画面へ見せる。依存は engine-js と board だけ)。Vite に依る書き方 (`?url`・コードでないファイルの import・`import.meta.env` ほか) は src/engine.ts だけ (packages は Vite に依らない。19 §2.6。tools/browser-typecheck.test.ts が repo の全部の TS で見張る)。下の「19 から外した所」 | packages/* |
 | conformance/fixtures | 正解の fixture。出どころを SOURCES.md に書く | — |
 
 - 名前に minecraft・redsim・mc-tick を入れない (docs/ip-policy.md §3)。
 - 生成物 (wasm・状態表の JSON) は追跡しない。ビルドの時に作る。
+
+### apps/web が 19 から外した所 (#15)
+
+| 所 | 19 の形 | apps/web の形 | 理由 |
+|---|---|---|---|
+| 編集がエンジンを待つか (19 §6.3) | 編集画面は wasm を待たずに盤面を描く。待つのは「開始」だけ | 盤面 (床) は待たずに描く。置く・消すはエンジンの準備を待つ (準備の前は受けず、状態の行に出す)。開始は準備の前に押されたら準備を待つ | 編集の間もエンジンの世界を 1 つ持ち、置く・消すのたびに置く・壊すの入力 (#13) を入れて、ダストの形をエンジンの 1 か所で決めるため。TS はダストの形を書かない。wasm を取れないと編集もできない |
+| エディタで組んだ盤面の読み込み (19 §4.2) | 組み直し (Rebuild) | 開始は設計図をそのまま (settled) 新しい世界へ読む | 編集の世界は step も use もしないので、設計図はいつも全部切れ。全部切れの盤面は不動点なので、settled で読んでも置いて組んだ世界と同じになる (#13 の試験・apps/web の試験)。常に信号を出す素子や、置いた時に予約を積む素子を入れる時に決め直す |
+
+- 編集の世界と動かす世界は別にする。編集に戻ると動かす世界を dispose して設計図を出す (動かした盤面は残さない。19 §6.3・20 §1.3・§4.3)。
+  開始が準備を待つ間も「編集に戻る」で取り消せる。
+- trap の後は Engine を読み直し、床と設計図を settled で読んで編集の世界を作り直す。
+- 時計は世界の時計 (`RustWorld.gameTime()`) だけ。step と入力の後に、変化を読み切ってから 1 回読む。連続の timer は再生器が 1 つだけ持つ (20 §5.3)。
 
 ## 2. 依存の向き
 
@@ -83,13 +95,16 @@ rse-java → rse-core → rse-blocks-*  ┐
 | Rust の整形・lint・テスト | `cargo fmt --all --check`・`cargo clippy --workspace --all-targets -- -D warnings`・`cargo test --workspace` |
 | wasm | `cargo build -p rse-wasm --target wasm32-unknown-unknown --release` |
 | wasm と状態表の JSON (engine-js が読む生成物) | `npm run build:engine`。`npm test` の前にも走る |
-| JS のテスト・型 | `npm test`・`npm run typecheck` |
-| 大きさの報告 | `npm run size` |
+| JS のテスト・型 | `npm test`・`npm run typecheck` (ルートの tsconfig.json と、ブラウザの入口の tsconfig.browser.json) |
+| アプリ (apps/web) | `npm run build:web` (束を作る。CI でも回す。配らない)・`npm run dev` (手元で開く)。どちらも先に `npm run build:engine` を回す |
+| 大きさの報告 | `npm run size` (`npm run build:web` の後なら、アプリの束も載る) |
 
 - release の設定は opt-level 3・lto・codegen-units 1・panic abort (19 §2.8)。opt-level z は使わない。
 - clippy で標準の HashMap・HashSet を禁じる (clippy.toml)。反復順を Java と合わせる所は rse-java の写しを使う。
 - rse-java・rse-core・族・rse-engine は no_std で、`#![forbid(unsafe_code)]` を付ける。
-- 大きさ (wasm と JS) は CI で報告する。合否にしない (19 §11 の 3。サイズより正確さと実装量を優先する)。
+- 大きさ (wasm と JS とアプリの束) は CI で報告する。合否にしない (19 §11 の 3。サイズより正確さと実装量を優先する)。
+- アプリは wasm と状態表の JSON を `@redstone-engine/engine-js/generated/…?url` で取る (engine-js の exports の `./generated/*`)。
+  どちらも URL の資産として束の外のファイルに出し、最初の JS に入れない (19 §2.8)。Node の 22.12 以上が要る (Vite 8)。
 - fixture は毎 tick、領域の全ブロックの blockstate の文字列を期待と比べる。fixture の expect をエンジンに合わせて書き換えない。
 
 ## 7. PR の決まり

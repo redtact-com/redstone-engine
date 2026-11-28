@@ -1,0 +1,150 @@
+/**
+ * 画面: 編集は真上の 2D (左クリックで置く・右クリックで消す)、「開始」で 3D にしてレバーを押す。
+ *
+ * - IsometricView は 1 つだけ置き、`topDown` を切り替える (資源を作り直さない。外さない・key も替えない)
+ * - 編集の間は設計図を `board` の props で渡す。動かす間は開始の盤面 (`opened`) を渡したままにし、変化は再生器が
+ *   `viewRef.applyChanges` へ同期で渡す (main.tsx)
+ * - 押せる物は状態表の振る舞いが `Lever` の状態だけ (`pickRoleOf`)。`preloadNames` は最初から渡す
+ * - 開始が準備を待つ間 (starting) も「編集に戻る」を出し、待っている開始を取り消せる。盤面を押されたら理由を状態の行に出す
+ * - ボタンと tick の表示に data-testid、エンジンの準備と状態コードに data 属性を付ける (7 本目の e2e が使う)
+ * - 画面の流れは redstone-sim の app/src/EditorPage.tsx を参考にした (編集は 2D・動かす時は 3D・開始・連続 100 ms・編集に戻る)
+ */
+
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import type * as React from 'react'
+import { EDIT_Y, TOOLS, type PickRoleFn, type Pos3, type Tool } from '@redstone-engine/board'
+import type { StateTable } from '@redstone-engine/engine-js'
+import { IsometricView, pickRoleFrom, type IsometricViewHandle } from '@redstone-engine/view-3d'
+import { PRELOAD_NAMES } from './bridge'
+import { TOOL_LABELS, type Editor, type EngineState } from './editor'
+import type { Player } from './player'
+
+/** 非公式の一文 (docs/ip-policy.md §3。tools/ip-hygiene.test.ts が、この文が apps/web にあることを見る) */
+export const DISCLAIMER = '非公式。Mojang / Microsoft とは無関係'
+
+const ENGINE_LABELS: Readonly<Record<EngineState, string>> = { loading: '読み込み中', ready: '準備済み', failed: '失敗' }
+
+/**
+ * 押せる物 (動かす時の 3D)。状態表の振る舞いが `Lever` の状態だけを target にし、残りは描く側の素通りの一覧で分ける。
+ * ダストの use (十字 ⇔ 点。V06 §4.16) はわざと外す (PR #12 の「後で」)
+ */
+export function pickRoleOf(states: StateTable): PickRoleFn {
+  return pickRoleFrom(state => {
+    const id = states.id(state)
+    return id !== undefined && states.block(id).behavior === 'Lever'
+  })
+}
+
+export interface AppProps {
+  readonly editor: Editor
+  readonly player: Player
+  readonly viewRef: React.MutableRefObject<IsometricViewHandle | null>
+}
+
+export function App({ editor, player, viewRef }: AppProps) {
+  const ed = useSyncExternalStore(editor.subscribe, editor.getSnapshot)
+  const pl = useSyncExternalStore(player.subscribe, player.getSnapshot)
+  const [tool, setTool] = useState<Tool>('dust')
+
+  const running = pl.phase === 'paused' || pl.phase === 'playing'
+  const board = running && pl.opened !== null ? pl.opened : ed.board
+  const pickRole = useMemo(() => (ed.states === null ? undefined : pickRoleOf(ed.states)), [ed.states])
+
+  const onBlockClick = useCallback(
+    ([x, y, z]: Pos3, button: 'left' | 'right') => {
+      if (running) {
+        // 3D は押せる物 (レバー) に当たった時だけ呼ばれる
+        if (button === 'left') player.use(x, y, z)
+        return
+      }
+      if (pl.phase === 'starting') player.notifyBusy()
+      else editor.edit(button === 'right' ? 'eraser' : tool, x, y, z)
+    },
+    [running, pl.phase, tool, editor, player],
+  )
+
+  const onStart = useCallback(() => {
+    void player.start(editor.board)
+  }, [editor, player])
+
+  // 編集の間は、再生器が残した理由 (開始を断った・trap) があれば先に出す
+  const message = pl.phase === 'idle' ? [pl.message, ed.message].filter(m => m !== '').join(' / ') : pl.message
+  const status = running ? pl.status : ed.status
+
+  return (
+    <div
+      data-mode={running ? 'run' : 'edit'}
+      data-player={pl.phase}
+      data-engine-state={ed.engine}
+      data-engine-status={status}
+      style={{ display: 'flex', flexDirection: 'column', height: '100%' }}
+    >
+      <header style={bar}>
+        <strong style={{ fontSize: 15 }}>redstone-engine</strong>
+        <span data-testid="disclaimer" style={{ color: '#a3a3a3', fontSize: 12 }}>{DISCLAIMER}</span>
+      </header>
+
+      <div style={bar}>
+        {running ? (
+          <>
+            <button data-testid="btn-edit" onClick={() => player.stop()}>編集に戻る</button>
+            <span data-testid="tick-counter" style={tickStyle}>tick {pl.tick}</span>
+            <button data-testid="btn-step" onClick={() => player.step()} disabled={pl.phase !== 'paused'}>+1 tick</button>
+            <button data-testid="btn-play" onClick={() => player.play()} disabled={pl.phase !== 'paused'}>連続</button>
+            <button data-testid="btn-pause" onClick={() => player.pause()} disabled={pl.phase !== 'playing'}>止める</button>
+          </>
+        ) : (
+          <>
+            {TOOLS.map(t => (
+              <button
+                key={t}
+                data-testid={`tool-${t}`}
+                aria-pressed={tool === t}
+                onClick={() => setTool(t)}
+                style={tool === t ? selected : undefined}
+              >
+                {TOOL_LABELS[t]}
+              </button>
+            ))}
+            <span style={{ flex: 1 }} />
+            {ed.engine === 'failed' && (
+              <button data-testid="btn-retry" onClick={() => void editor.recover().catch(() => {})}>読み直す</button>
+            )}
+            {pl.phase === 'starting' && (
+              // 待っている開始を取り消す (player.stop)
+              <button data-testid="btn-edit" onClick={() => player.stop()}>編集に戻る</button>
+            )}
+            <button data-testid="btn-start" onClick={onStart} disabled={pl.phase === 'starting'}>
+              {pl.phase === 'starting' ? '準備を待っている' : '開始'}
+            </button>
+          </>
+        )}
+      </div>
+
+      <main style={{ flex: 1, minHeight: 0, position: 'relative' }}>
+        <IsometricView
+          board={board}
+          preloadNames={PRELOAD_NAMES}
+          pickRole={pickRole}
+          topDown={!running}
+          placementY={EDIT_Y}
+          onBlockClick={onBlockClick}
+          viewRef={viewRef}
+          frameLoop="demand"
+        />
+      </main>
+
+      <footer data-testid="status-line" style={{ ...bar, fontSize: 12, color: '#c4c4c4' }}>
+        <span data-testid="engine-state">エンジン: {ENGINE_LABELS[ed.engine]}</span>
+        <span>{message}</span>
+      </footer>
+    </div>
+  )
+}
+
+const bar: React.CSSProperties = {
+  display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px',
+  background: '#26262a', borderBottom: '1px solid #3a3a40', flexWrap: 'wrap',
+}
+const selected: React.CSSProperties = { background: '#3d6a3d', borderColor: '#6aa06a' }
+const tickStyle: React.CSSProperties = { fontVariantNumeric: 'tabular-nums', minWidth: 80, color: '#ffb340' }

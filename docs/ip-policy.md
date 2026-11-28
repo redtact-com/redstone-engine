@@ -86,6 +86,9 @@ redstone-sim の docs/research/19 §9 の決まり。
 - リソースパックを読む仕組み (`resourcePackUrl`) は残すが、**既定はパック無し**。渡した時だけ、その基点の下を先に試す。
 - ゲームのデータから抜いた表 (variant の一覧など) も持ち込まない。全部のブロックが描けるかの検査が要る時は、
   固定の版を実行時に取って突き合わせる形で作る。
+- 字体と音も同梱しない。アプリは端末の字体だけを使い、外の字体 (Google Fonts ほか) を読まない (#15)。
+- アプリの public (`apps/<名前>/public/`。Vite が束へそのまま写す) は、許可リスト (tools/ip-hygiene.test.ts の `PUBLIC_ALLOW`) の物だけを置く。
+  今は空。足す時は、出どころと許諾をこの節で確かめてから許可リストに書く。
 
 ---
 
@@ -95,7 +98,8 @@ redstone-sim の docs/research/19 §9 の決まり。
   "as long as they do not seem official or approved by us" が条件
 - Minecraft のロゴ・書体・公式ブランディングを使わない。repo や crate の名前に minecraft・redsim・mc-tick を入れない
 - **無料で提供する**。ゲーム本体のコンテンツを使った商用利用は禁止されている
-- アプリに「非公式。Mojang / Microsoft とは無関係」と明記する
+- アプリに「非公式。Mojang / Microsoft とは無関係」と明記する。apps/web は画面の頭に出す (src/App.tsx の `DISCLAIMER`。#15)。
+  題 (`<title>`) とパッケージの名前 (`@redstone-engine/web`) にも minecraft・redsim・mc-tick を入れない
 
 ---
 
@@ -108,4 +112,7 @@ redstone-sim の docs/research/19 §9 の決まり。
 - ゲーム由来のファイル (jar・class・Java のソース・mappings・データの書き出し)
 - テクスチャ・モデル・リソースパックの置き場 (assets/minecraft/・resourcepack/・bundle.json・.mcmeta・blocks_states.json ほか)
   と、ゲームのデータの抜き書き (variant の表)。自前の絵と PR の画像があるので、.png の全部は禁じない
+- 字体と音のファイル (.ttf・.otf・.woff2・.ogg・.mp3・.wav ほか)・パックの絵 (pack.png)・lang/ と font/ の JSON (入れ子の font/include/ ほかも。#15)
+- アプリの public の、許可リストに無い物 (今は空なので、置いた物は全部)。Vite の設定で publicDir を替えること (見張る置き場が外れる)
+- アプリ (apps/web) のソースに、注の外で「非公式。Mojang / Microsoft とは無関係」の一文が無いこと (行の注・塊の注・HTML の注の中だけにある物は数えない)
 - 許可リストに無い crate (Cargo.lock)・エンジンの crate の外部の依存・決めたフォルダの外からの include_bytes / include_str

@@ -225,6 +225,6 @@ rse-cli の `rse states <ファイル>` が書き出す (crates/rse-cli/src/stat
 |---|---|
 | 作る | `npm run build:engine` (packages/engine-js/scripts/build.mjs)。cargo で wasm を組み、rse-cli で状態表の JSON を書き、どちらも packages/engine-js/generated/ に置く。target の場所は `cargo metadata` に聞く。`npm test` の前 (pretest) にも毎回走るので、テストが古い wasm で回らない |
 | Node | `@redstone-engine/engine-js/node` の `loadEngineFromFiles(dir?)`。vitest や束ねる道具 (Vite ほか) の中で読む入口で、素の node では読めない (パッケージの exports が .ts を指し、import に拡張子が無い)。node:fs を使うので、ブラウザの束には入れない。既定で generated/ から読む。`dir` は URL かファイルの道筋で、末尾の `/` は無くてよい |
-| ブラウザ | `loadEngineFromUrls(wasmUrl, statesUrl)`。2 つを同時に取って両方を待つ (片方の失敗で、もう片方の reject を取り残さない。失敗は「wasm を取れない」「状態表の JSON が読めない」で包む)。wasm は `instantiateStreaming` で読む (MIME 型が違えばバイト列で読み直す)。URL はアプリが決める |
+| ブラウザ | `loadEngineFromUrls(wasmUrl, statesUrl)`。2 つを同時に取って両方を待つ (片方の失敗で、もう片方の reject を取り残さない。失敗は「wasm を取れない」「状態表の JSON が読めない」で包む)。wasm は `instantiateStreaming` で読む (MIME 型が違えばバイト列で読み直す)。URL はアプリが決める。apps/web は src/engine.ts だけで `@redstone-engine/engine-js/generated/rse_wasm.wasm?url` と `…/generated/states.json?url` を取り (engine-js の exports の `./generated/*`)、起動の時に 1 回だけ呼ぶ (#15)。どちらも束の外のファイルになり、最初の JS に入らない |
 | どちらでも | `Engine.load(bytes か Module か Response, 状態表の JSON)`。インスタンスを自分で作ったら `Engine.fromExports(exports, 状態表の JSON)` |
-| CI | js の job で Rust の toolchain を入れ、`npm test` (pretest で wasm と JSON を作る) と `npm run size` (大きさの報告。合否にしない) を回す |
+| CI | js の job で Rust の toolchain を入れ、`npm test` (pretest で wasm と JSON を作る)・`npm run build:web` (アプリの束。build:engine の後に Vite で組む。配らない)・`npm run size` (大きさの報告。アプリの束も載る。合否にしない) を回す |

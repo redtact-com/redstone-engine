@@ -7,6 +7,7 @@ import { BLOCKED, connectHost } from './no-network.setup'
 import { readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
 
 /**
  * 著作権まわりの衛生を見張る (docs/ip-policy.md・redstone-sim の docs/research/19 §9.3)。
@@ -112,9 +113,24 @@ describe('著作権まわりの衛生 (docs/ip-policy.md)', () => {
     expect(hits, `ゲーム由来のファイルはコミットしない (docs/ip-policy.md §1)\n${hits.join('\n')}`).toEqual([])
   })
 
-  it('テクスチャ・モデル・リソースパック・ゲームのデータの抜き書きを追跡していない (docs/ip-policy.md §2)', () => {
+  it('テクスチャ・モデル・リソースパック・字体・音・ゲームのデータの抜き書きを追跡していない (docs/ip-policy.md §2)', () => {
     const hits = [...assetHits(tracked()), ...submoduleHits(readText('.gitmodules') ?? '', gitlinks())]
     expect(hits, `アセットは同梱しない。実行時に取得先から取る (docs/ip-policy.md §2)\n${hits.join('\n')}`).toEqual([])
+  })
+
+  it('アプリの public は許可リストの物だけ (#15。今は空)。Vite の設定は publicDir を替えない (見張る置き場を public のままにする)', () => {
+    const hits = publicHits(tracked(), PUBLIC_ALLOW)
+    expect(hits, `apps/*/public に置く物は、許可リスト (PUBLIC_ALLOW) に足してから (docs/ip-policy.md §2)\n${hits.join('\n')}`).toEqual([])
+    const configs = tracked().filter(f => /^apps\/[^/]+\/vite\.config\.[cm]?[jt]s$/.test(f))
+    expect(configs).toContain('apps/web/vite.config.ts')
+    const changed = configs.filter(f => setsPublicDir(readText(f) ?? ''))
+    expect(changed, `Vite の publicDir を替えると、束へ写す置き場がこの見張りから外れる\n${changed.join('\n')}`).toEqual([])
+  })
+
+  it('アプリに非公式の一文がある (docs/ip-policy.md §3)', () => {
+    const files = tracked().filter(f => APP_SOURCE.test(f)).map(path => ({ path, text: readText(path) ?? '' }))
+    expect(files.length).toBeGreaterThan(0)
+    expect(missingDisclaimer(files), `画面に「${DISCLAIMER}」を出すこと`).toEqual([])
   })
 
   // 見張りそのものの確かめ: 置き場の形を拾い、自前の絵・PR の画像・取り方のコードは拾わない
@@ -141,6 +157,20 @@ describe('著作権まわりの衛生 (docs/ip-policy.md)', () => {
       'data/pc/1.21.4/blocks.json',
       'x/texture_content.json',
       'x/blocks_textures.json',
+      // 字体と音 (#15)
+      'apps/web/public/fonts/pixel.woff2',
+      'apps/web/src/assets/Minecraft.ttf',
+      'x/font.otf',
+      'x/sounds/click.ogg',
+      'apps/web/public/sfx/lever.mp3',
+      'x/a.wav',
+      // パックの絵と、lang/・font/ の JSON (assets/minecraft/ の外に置いても)
+      'pack.png',
+      'vendor/mk2/pack.png',
+      'x/lang/en_us.json',
+      'x/font/default.json',
+      'x/font/include/space.json',
+      'assets/x/lang/sub/ja_jp.json',
     ]) {
       expect(assetHits([path]).length, path).toBeGreaterThan(0)
     }
@@ -153,7 +183,46 @@ describe('著作権まわりの衛生 (docs/ip-policy.md)', () => {
       'docs/assets.md',
       'conformance/fixtures/lever-wire-lamp.json',
       'packages/engine-js/test/fixture.ts',
+      'apps/web/src/language.ts',
+      'apps/web/index.html',
+      'docs/fonts.md',
+      'x/lang/README.md',
+      'x/fonts.json',
+      'x/backpack.png',
+      'x/fontish/a.json',
+      'x/language/a.json',
     ])).toEqual([])
+  })
+
+  it('public の見張りは、許可リストに無い apps/*/public の物を拾い、ほかの置き場は拾わない', () => {
+    expect(publicHits(['apps/web/public/icon.png', 'apps/web/public/a/b.txt'], [])).toHaveLength(2)
+    expect(publicHits(['apps/web/public/icon.png'], ['apps/web/public/icon.png'])).toEqual([])
+    expect(publicHits(['apps/other/public/x.svg'], ['apps/web/public/x.svg'])).toHaveLength(1)
+    expect(publicHits(['apps/web/src/public.ts', 'apps/web/index.html', 'packages/x/public/a.png', 'public/a.png'], [])).toEqual([])
+  })
+
+  it('publicDir の見張りは、設定の publicDir の鍵 (値が false も) を拾い、注と文字列は拾わない', () => {
+    expect(setsPublicDir("export default defineConfig({ publicDir: 'static' })")).toBe(true)
+    expect(setsPublicDir('export default { publicDir: false, build: {} }')).toBe(true)
+    expect(setsPublicDir("export default defineConfig({ 'publicDir': 'x' })")).toBe(true)
+    expect(setsPublicDir("// publicDir: 'x'\nexport default defineConfig({ plugins: [] })")).toBe(false)
+    expect(setsPublicDir("export const a = 'publicDir: x'")).toBe(false)
+  })
+
+  it('非公式の一文の見張りは、文が無いアプリを拾う (注にだけある・試験にだけある・崩れた文は数えない)', () => {
+    const app = (text: string) => [{ path: 'apps/web/src/App.tsx', text }]
+    expect(hasDisclaimer(app(`export const DISCLAIMER = '${DISCLAIMER}'`))).toBe(true)
+    expect(hasDisclaimer(app(`<span>${DISCLAIMER}</span>`))).toBe(true)
+    expect(hasDisclaimer(app(`// ${DISCLAIMER}\nexport {}`))).toBe(false)
+    expect(hasDisclaimer(app(`/* ${DISCLAIMER} */ export {}`))).toBe(false)
+    expect(hasDisclaimer(app("export const D = '非公式。Mojang とは無関係'"))).toBe(false)
+    expect(hasDisclaimer([{ path: 'apps/web/src/App.test.tsx', text: `export const D = '${DISCLAIMER}'` }])).toBe(false)
+    // index.html の HTML の注の中だけにある文は数えない。注の外 (題や本文) にあれば数える
+    const html = (body: string) => [{ path: 'apps/web/index.html', text: `<!doctype html>\n<html>\n${body}\n</html>` }]
+    expect(hasDisclaimer(html(`<!-- ${DISCLAIMER} -->`))).toBe(false)
+    expect(hasDisclaimer(html(`<!--\n  ${DISCLAIMER}\n-->\n<p>x</p>`))).toBe(false)
+    expect(hasDisclaimer(html(`<!-- 注 --><p>${DISCLAIMER}</p>`))).toBe(true)
+    expect(hasDisclaimer([])).toBe(false)
   })
 
   it('submodule の見張りは、取得先のリポとパックを submodule にした物を拾う', () => {
@@ -194,7 +263,61 @@ const ASSET_PLACES: { name: string; re: RegExp }[] = [
   // PrismarineJS/minecraft-assets と minecraft-data は data/<版>/ (data/pc/<版>/) の下にブロックと品物の絵や表を置く
   { name: 'PrismarineJS の置き方 (data/<版>/)', re: /(^|\/)data\/(pc\/|bedrock\/)?\d+\.\d+(\.\d+)?[^/]*\// },
   { name: 'PrismarineJS の表 (texture_content.json ほか)', re: /(^|\/)(texture_content|blocks_textures|items_textures)\.json$/ },
+  // 字体と音は持ち込まない (外の字体を読まない・ゲームの音を同梱しない。#15)
+  { name: '字体', re: /\.(ttf|otf|ttc|woff2?|eot)$/i },
+  { name: '音', re: /\.(ogg|oga|opus|mp3|wav|flac|m4a|aac)$/i },
+  { name: 'パックの絵 (pack.png)', re: /(^|\/)pack\.png$/ },
+  { name: 'lang/ と font/ の JSON (ゲームの文と字体の表。入れ子の font/include/ ほかも)', re: /(^|\/)(lang|font)\/(.+\/)?[^/]+\.json$/ },
 ]
+
+/**
+ * アプリの public (Vite が束へそのまま写す置き場) に置いてよい物 (#15)。6 本目は空。
+ * 足す時は、出どころとライセンスを docs/ip-policy.md §2 で確かめてから、ここに道筋を書く
+ */
+const PUBLIC_ALLOW: readonly string[] = []
+
+/** アプリの public (apps/〈名前〉/public/ の下) の物のうち、許可リストに無い物 */
+function publicHits(paths: string[], allow: readonly string[]): string[] {
+  return paths.filter(f => /^apps\/[^/]+\/public\//.test(f) && !allow.includes(f)).map(f => `${f} [public の許可リストに無い]`)
+}
+
+/** 画面に出す非公式の一文 (docs/ip-policy.md §3。apps/web/src/App.tsx の DISCLAIMER と同じ字面) */
+const DISCLAIMER = '非公式。Mojang / Microsoft とは無関係'
+
+/** アプリのソース (試験を除く) */
+const APP_SOURCE = /^apps\/web\/(index\.html|src\/(?!.*\.test\.)[^]*\.(ts|tsx))$/
+
+/** アプリのソースのどれかに、注の外で非公式の一文があるか (行の注・塊の注・HTML の注は外して見る。試験は数えない) */
+function hasDisclaimer(files: { path: string; text: string }[]): boolean {
+  return files.some(({ path, text }) => {
+    if (!APP_SOURCE.test(path)) return false
+    const code = text
+      .replace(/<!--[^]*?-->/g, ' ')
+      .replace(/\/\*[^]*?\*\//g, ' ')
+      .replace(/(^|[^:'"`])\/\/.*$/gm, '$1')
+    return code.includes(DISCLAIMER)
+  })
+}
+
+/** Vite の設定が publicDir の鍵を持つか (注と文字列は見ない。型検査器の構文木で、オブジェクトの鍵だけを見る) */
+function setsPublicDir(text: string): boolean {
+  const sf = ts.createSourceFile('vite.config.ts', text, ts.ScriptTarget.ES2023, true)
+  let found = false
+  const walk = (node: ts.Node): void => {
+    if (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) {
+      const name = node.name
+      if ((ts.isIdentifier(name) || ts.isStringLiteral(name)) && name.text === 'publicDir') found = true
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(sf)
+  return found
+}
+
+/** 文が無ければ、無いアプリの名前 */
+function missingDisclaimer(files: { path: string; text: string }[]): string[] {
+  return hasDisclaimer(files) ? [] : ['apps/web']
+}
 
 /** submodule にしてはいけない物 (取得先のリポ・パック) */
 const SUBMODULE_BAD = /mcmeta|minecraft-assets|minecraft-data|resource-?packs?|deepslate|assets\/minecraft/i
