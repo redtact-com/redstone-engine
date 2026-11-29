@@ -41,10 +41,19 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const WIDTH = 900
 const HEIGHT = 720
 
-/** 回路: レバー → ダスト 6 → ランプ を、盤面の真ん中の列 (z=7) に置く */
+/**
+ * 回路: 壁付きのレバー → ダスト 6 → ランプ を、盤面の真ん中の列 (z=7) に置く (#31)。
+ * レバーは北の石 (z=6) に付けた南向き (支えは facing の逆の隣。V09 §3.1)。3D の既定のカメラは南西から見るので、
+ * 石はレバーの向こうにあり、押す点を隠さない
+ */
 const Z = 7
 const LEVER_X = 3
 const LAMP_X = 10
+/** レバーの支えの石 */
+const STONE = [LEVER_X, 1, Z - 1]
+/** レバーの置きたい状態 (棚の向きを R で 3 回回す: 床置き → 北 → 東 → 南) */
+const LEVER_FACING = 'south'
+const LEVER_OFF = `lever[face=wall,facing=${LEVER_FACING},powered=false]`
 
 function parseArgs(argv) {
   const opts = { out: null, port: 4331, build: true, frames: null }
@@ -245,7 +254,7 @@ async function clickCell(page, pos) {
   await page.mouse.click(p.x, p.y)
 }
 
-/** 最初の画面 → 2D で置く → 開始 (3D) → レバーを入れて点く → 戻す → +1 tick ずつ消えるまで */
+/** 最初の画面 → 2D で石を置き、向きを選んで壁付きのレバーを置く → ダスト・ランプ → 開始 (3D) → レバーを入れて点く → 戻す → +1 tick ずつ消えるまで */
 async function scenario({ page, shot, delay }) {
   const lever = [LEVER_X, 1, Z]
   const lamp = [LAMP_X, 1, Z]
@@ -254,10 +263,21 @@ async function scenario({ page, shot, delay }) {
 
   await shot('最初の画面', 1200)
 
+  await page.getByTestId('tool-stone').click()
+  await clickCell(page, STONE)
+  await check(page, '石を置く', 'designAt', STONE, s => s === 'stone')
+  await shot('石', 600)
   await page.getByTestId('tool-lever').click()
+  await shot('レバー (床置き)', 700)
+  for (const facing of ['north', 'east', 'south']) {
+    await page.keyboard.press('r')
+    const got = await page.getByTestId('btn-orientation').getAttribute('data-facing')
+    if (got !== facing) throw new Error(`R で回した向き: ${got} (${facing} のはず)`)
+    await shot(`向き ${facing}`, facing === LEVER_FACING ? 900 : 500)
+  }
   await clickCell(page, lever)
-  await check(page, 'レバーを置く', 'designAt', lever, s => s?.startsWith('lever[') === true && s?.includes('powered=false') === true)
-  await shot('レバー', 500)
+  await check(page, 'レバーを置く', 'designAt', lever, s => s === LEVER_OFF)
+  await shot('レバー', 700)
   await page.getByTestId('tool-dust').click()
   for (const pos of dusts) {
     await clickCell(page, pos)
@@ -278,14 +298,14 @@ async function scenario({ page, shot, delay }) {
   await shot('開始 (3D)', 1200)
 
   await clickCell(page, lever)
-  await check(page, 'レバーを入れる', 'runAt', lever, s => s?.includes('powered=true') === true)
+  await check(page, 'レバーを入れる', 'runAt', lever, s => s === LEVER_OFF.replace('powered=false', 'powered=true'))
   await check(page, 'ランプが点く', 'runAt', lamp, s => s === 'redstone_lamp[lit=true]')
   await check(page, 'ランプが点く (描く側)', 'drawnAt', lamp, s => s === 'redstone_lamp[lit=true]')
   await check(page, 'レバーの隣のダスト', 'runAt', dusts[0], s => s?.includes('power=15') === true)
   await shot('レバーを入れる → ランプが点く', 1600)
 
   await clickCell(page, lever)
-  await check(page, 'レバーを戻す', 'runAt', lever, s => s?.includes('powered=false') === true)
+  await check(page, 'レバーを戻す', 'runAt', lever, s => s === LEVER_OFF)
   await check(page, 'レバーを戻した直後', 'runAt', lamp, s => s === 'redstone_lamp[lit=true]')
   await shot('レバーを戻す', 900)
 
