@@ -43,7 +43,7 @@
 //!   - 連鎖の中でプロパティだけが変わった時は、変わった後の状態を渡す (受電した所に置いたダストの power など)。
 //! - 手順 9 のうち、持つのは Block.setPlacedBy だけである。
 //!   - アイテムの状態の指定と BE のデータは、成分を付けたアイテムだけが持つので、持たない。
-//!   - BE を持つ素子の CU (BlockEntity.setChanged。setPlacedBy の前に 1 回出る。V04 §4.13・V07 §4.13 の手順 3) は、
+//!   - BE を持つ素子の CU (BlockEntity.setChanged。setPlacedBy の前に 1 回出る。V04 §4.13 の手順 9・V07 §4.13 の手順 3) は、
 //!     まだ無い。BE が入る段で、5 のフックの前に足す。今の表に BE を持つブロックは無い。
 //!
 //! 範囲の外の扱い:
@@ -553,6 +553,36 @@ mod tests {
         lv.rules.placement.insert(SPOT, Placement::Refused);
         assert!(!lv.input(A, place(lamp)).accepted);
         assert_eq!(lv.rules.log, []);
+        // 種類の確かめとは別に、「書き込みが偽なら呼ばない」を固める。置いた時の状態の口が空気を返すと、空気の所へ
+        // 空気を書くことになり、同じ状態の書き込みは偽を返す (V04 §5.1)。読み直すと種類は同じ (空気) だが、呼ばない。
+        let mut lv = level();
+        lv.rules
+            .placement
+            .insert(SPOT, Placement::State(StateId::AIR));
+        let out = lv.input(A, place(lamp));
+        assert_eq!(
+            out,
+            InputOutcome {
+                accepted: false,
+                status: Status::OK
+            }
+        );
+        assert_eq!(lv.rules.asked.borrow().len(), 2);
+        assert_eq!(lv.rules.log, []);
+    }
+
+    // 種類を比べる相手は、置いた状態 (置いた時の状態の口の答え) である。要求の状態ではない。
+    // 要求は石で、口の答えがランプなら、置かれるのはランプで、フックはランプで 1 回来る。
+    #[test]
+    fn placed_by_compares_with_the_placed_state_not_the_request() {
+        let mut lv = level();
+        let stone = block::STONE.default_state();
+        let lamp = block::REDSTONE_LAMP.default_state();
+        lv.rules.placement.insert(SPOT, Placement::State(lamp));
+        assert!(lv.input(A, place(stone)).accepted);
+        assert_eq!(lv.get_state(SPOT), lamp);
+        let last = lv.rules.log.len() - 1;
+        assert_eq!(placed_by(&lv), [(last, lamp)]);
     }
 
     // 置いた後のフックは世界を書き換えてよい。積んだ予約は、入力の時刻が基準になる (V01 §2.4)。
