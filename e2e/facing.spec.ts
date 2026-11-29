@@ -6,7 +6,8 @@
  * 支え (石) の先のランプが点く (壁付きのレバーが強く入れるのは支えだけ。V09 §3.1・§4.1)。
  *
  * - 3D の既定のカメラは南西の上から見る (南と西が手前)。壁付き・南向きのレバーは石の手前にあり、石に隠れない
- * - 置く・押すは本物のマウス、向きは本物のキーとボタン。盤面はテスト用の窓口から読む (アプリに口を足さない)
+ * - 置く・押すは本物のマウス、向きは本物のキーとボタン (Ctrl+R だけはページの中で作る。本物はページを読み直す)。
+ *   盤面はテスト用の窓口から読む (アプリに口を足さない)
  */
 
 import { test, expect, type Page } from '@playwright/test'
@@ -53,22 +54,41 @@ test('石を置き、R と「向き」で向きを選んで壁付きのレバー
   await clickCell(page, LAMP)
   await expect.poll(() => readCell(page, 'designAt', LAMP)).toBe('redstone_lamp[lit=false]')
 
-  // ── 向きを回す: R (3 回) で 床置き → 北 → 東 → 南 ──
+  // ── 向きを回す: r・R・押したまま で 床置き → 北 → 東 → 南 ──
   await page.getByTestId('tool-lever').click()
   await expectOrientation(page, 'floor', 'north', '向き (R): 床置き')
   await page.keyboard.press('r')
   await expectOrientation(page, 'wall', 'north', '向き (R): 壁付き・北向き ↑')
-  await page.keyboard.press('r')
-  await expectOrientation(page, 'wall', 'east', '向き (R): 壁付き・東向き →')
   await page.keyboard.press('R')
+  await expectOrientation(page, 'wall', 'east', '向き (R): 壁付き・東向き →')
+  // 押したまま: 2 回目の keydown は繰り返し (repeat) なので、1 回目の分だけ進む
+  await page.keyboard.down('r')
   await expectOrientation(page, 'wall', 'south', '向き (R): 壁付き・南向き ↓')
-  // Ctrl・Alt・Meta つきと、押したままの繰り返しは受けない (Ctrl+R の再読み込みを止めない)。
-  // 本物の Ctrl+R はページを読み直すので、ページの中で作った keydown を送る
-  await page.evaluate(() => {
-    for (const init of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }, { repeat: true }]) {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true, cancelable: true, ...init }))
-    }
-  })
+  await page.keyboard.down('r')
+  await page.keyboard.up('r')
+  // Alt・Meta つきは受けない
+  await page.keyboard.press('Alt+r')
+  await page.keyboard.press('Meta+r')
+  // Ctrl つきも受けず、既定の動き (読み直し) を止めない。本物の Ctrl+R はページを読み直すので、これだけページの中で作り、
+  // body から浮かせて送る (取り消されなければ dispatchEvent は true)
+  const notCanceled = await page.evaluate(() =>
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', ctrlKey: true, bubbles: true, cancelable: true })))
+  expect(notCanceled).toBe(true)
+  // 文字を打つ所 (input・textarea・select・contentEditable) への R は受けない。アプリに文字を打つ所は無いので、
+  // ページの中で足してフォーカスし、本物のキーで打つ (アプリに口は足さない)。打ったら外す
+  for (const tag of ['input', 'textarea', 'select', 'contenteditable'] as const) {
+    await page.evaluate(t => {
+      const el = document.createElement(t === 'contenteditable' ? 'div' : t)
+      el.id = 'typing-probe'
+      if (el instanceof HTMLSelectElement) el.append(new Option('r'), new Option('s'))
+      if (t === 'contenteditable') el.contentEditable = 'true'
+      document.body.append(el)
+      el.focus()
+    }, tag)
+    await expect(page.locator('#typing-probe'), tag).toBeFocused()
+    await page.keyboard.press('r')
+    await page.evaluate(() => document.getElementById('typing-probe')?.remove())
+  }
   await expectOrientation(page, 'wall', 'south', '向き (R): 壁付き・南向き ↓')
   // 向きは道具ごとに覚える: ダストでは R を受けず (棚に向きが無い)、レバーに戻すと南のまま
   await page.getByTestId('tool-dust').click()
