@@ -4,6 +4,9 @@
  * - 編集の世界は 1 つだけ持ち、作った時に床と設計図を settled で読み込む。step も use もしない (全部切れに保つ。#13 の性質の試験の前提)
  * - 置く: 空のマスは `place`。違う置き方 (ブロックか向き) のマスは `breakBlock` → `place` の 2 件で替える (実機の操作と同じ)。
  *   同じ置き方 (board の `isSamePlacement`) なら呼ばない。消しゴムは `breakBlock`
+ * - 向きだけ違う置き直し (同じブロック) は、全部成るか、全部戻るか。新しい向きに置けなければ、壊したブロックを元の状態で
+ *   置き直し、その変化も読む (設計図は元に戻る)。3D の画面はなぞると同じマスを押し直すので、置けない向きでなぞっても消さない
+ * - 押したマスのほかで消えた物 (支えを消すか置き換えて落ちた壁付きのレバー) も、状態の行に出す
  * - 向きのある道具 (レバー) は、呼び手 (画面の棚) が選んだ向きを要求に書く。支えがあるかはエンジンが確かめ、
  *   支えの無い向きは置かれない (V09 §4.1)。その時は、選んだ向きの支えの側を状態の行に出す
  * - ダストの形と点灯を TS で書かない。置いた時の状態はエンジンの置く入力 (V04 §4.13・V06 §4.4) が決める
@@ -22,6 +25,8 @@ import {
   type StateTable,
 } from '@redstone-engine/engine-js'
 import {
+  ORIENTATIONS,
+  TOOLS,
   applyChanges,
   cellKey,
   cellsToLoad,
@@ -60,8 +65,9 @@ export interface EditorSnapshot {
  * 置く・消すの結果。
  * - changed: 設計図が変わった。途中で trap でない例外が出た時も、それまでに入った入力で変わったなら changed
  *   (世界は生きていて、入った分はもう世界にあるので、設計図にも当てる。理由は状態の行)
- *   置き換えで、壊したが置けなかった (支えの無い向き) 時も changed (壊した分は世界にある。理由は状態の行)
- * - unchanged: 入力したが、何も変わらなかった (置けない所。支えの無い向きほか)
+ *   違うブロックへの置き換えで、壊したが置けなかった (支えの無い向き) 時も changed (壊した分は世界にある。理由は状態の行)
+ * - unchanged: 入力したが、何も変わらなかった (置けない所。支えの無い向きほか)。向きだけ違う置き直しが置けず、
+ *   元の状態に置き直した時もこれ (設計図は同じ参照のまま)
  * - same: 同じ置き方 (ブロックと向き) なので、エンジンを呼ばずに済んだ
  * - refused: 断った・入れられなかった。設計図は変わらない (範囲の外・準備の前・trap。trap では入れる前の設計図から作り直す)
  */
@@ -98,6 +104,35 @@ const SIDES: Readonly<Record<'down' | Facing, { readonly label: string; readonly
 function supportHint(o: Orientation, x: number, y: number, z: number): string {
   const { label, d } = SIDES[supportSideOf(o)]
   return `: 支えにする${label} (${x + d[0]}, ${y + d[1]}, ${z + d[2]}) に、こちらを向いた頑丈な面が無い`
+}
+
+/** 盤面の状態の名前 (状態の行)。置く道具の置き方 (向きまで) に合えば「壁付き・北向きのレバー」の形、合わなければブロックの名前 */
+function stateLabel(state: string): string {
+  for (const tool of TOOLS) {
+    if (tool === 'eraser') continue
+    const list = ORIENTATIONS[tool]
+    for (const o of list.length === 0 ? [null] : list) {
+      if (isSamePlacement(state, placeState(tool, o))) return brushLabel(tool, o)
+    }
+  }
+  return state.replace(/\[.*$/, '')
+}
+
+/**
+ * 押したマスのほかで消えた物の文 (状態の行の後ろに足す)。壁付きのレバーは、支えを消すか頑丈でない物に置き換えると落ちる
+ * (エンジンの形状更新。V09 §3.1・§4.1)。今の盤面で、押したマスのほかの物が消えるのはこれだけ。1 マスなら名前と座標、2 マス以上なら数
+ */
+function droppedNote(before: Board, after: Board, changes: readonly CellChange[], pressed: string): string {
+  if (after === before) return ''
+  const gone = new Map<string, CellChange>()
+  for (const c of changes) {
+    const k = cellKey(c.x, c.y, c.z)
+    if (k !== pressed && before.blocks.has(k) && !after.blocks.has(k)) gone.set(k, c)
+  }
+  if (gone.size === 0) return ''
+  if (gone.size > 1) return `。ほかに ${gone.size} マスが消えた (支えが無くなった)`
+  const [[k, c]] = gone
+  return `。(${c.x}, ${c.y}, ${c.z}) の${stateLabel(before.blocks.get(k) ?? '')}も落ちた (支えが無くなった)`
 }
 
 /**
@@ -162,7 +197,8 @@ export class Editor {
    * `orientation` は向きのある道具 (レバー) の向き (棚で選んだ物)。省けば候補の先頭 (床置き)。向きを持たない道具には渡さない
    * (board の `placeState` が RangeError にする。呼び手の誤りなので、結果にせず投げる)。消しゴムでは読まない。
    * 変化の列は入力の直後に読み切り、設計図はその列だけで直す。置けなかった時 (状態コード 0 で、置いたマスに道具のブロックが無い)
-   * は、選んだ向きの支えの側を状態の行に出す。置き換え (壊す → 置く) の途中で投げた時の扱いは `EditResult` の注のとおり
+   * は、選んだ向きの支えの側を状態の行に出す。向きだけ違う置き直しが置けなかった時は、壊したブロックを元の状態で置き直す
+   * (`turning`)。置き換え (壊す → 置く) の途中で投げた時の扱いは `EditResult` の注のとおり
    */
   edit(tool: Tool, x: number, y: number, z: number, orientation?: Orientation | null): EditResult {
     if (this.#disposed) return 'refused'
@@ -184,19 +220,30 @@ export class Editor {
     const key = cellKey(x, y, z)
     const here = board.blocks.get(key)
     if (isSamePlacement(here, wanted)) return 'same'
+    // 向きだけ違う置き直し (同じブロック)。置けなければ元に戻す
+    const turning = here !== undefined && wanted !== undefined && isSameBlock(here, wanted)
 
     const changes: CellChange[] = []
     let status = 0
+    let restored = false
+    const put = (state: string): void => {
+      const id = engine.states.id(state)
+      if (id === undefined) throw new Error(`状態表に無い: ${state}`)
+      status |= world.place(x, y, z, id)
+      changes.push(...readChanges(world, engine.states))
+    }
     try {
       if (here !== undefined) {
         status |= world.breakBlock(x, y, z)
         changes.push(...readChanges(world, engine.states))
       }
       if (wanted !== undefined) {
-        const state = engine.states.id(wanted)
-        if (state === undefined) throw new Error(`状態表に無い: ${wanted}`)
-        status |= world.place(x, y, z, state)
-        changes.push(...readChanges(world, engine.states))
+        put(wanted)
+        // 新しい向きに置けなかった: 壊したブロックを元の状態で置き直す (支えは壊していないので置ける。置けたかは下で見る)
+        if (turning && !isSameBlock(applyChanges(board, changes).blocks.get(key), wanted)) {
+          put(here)
+          restored = true
+        }
       }
     } catch (e) {
       if (e instanceof EngineStoppedError) {
@@ -211,18 +258,24 @@ export class Editor {
       return next === board ? 'refused' : 'changed'
     }
     const next = applyChanges(board, changes)
-    const placed = wanted !== undefined && isSameBlock(next.blocks.get(key), wanted)
+    const placed = !restored && wanted !== undefined && isSameBlock(next.blocks.get(key), wanted)
+    // エンジンが置かなかった時の理由。空のマスへの、規則のある要求が状態コード 0 で断られるのは、支えが居させない時だけ
+    // (rse-core の置く手順の 3。V04 §4.13 の手順 5)。向きのある道具なら、選んだ向きの支えの側を言う
+    const support = o === null ? '' : supportHint(o, x, y, z)
     let message: string
     if (status !== 0) message = `(${x}, ${y}, ${z}) の${label}で状態コード: ${statusMessage(status)}`
     else if (wanted === undefined) message = `(${x}, ${y}, ${z}) を消した`
     else if (placed) message = `(${x}, ${y}, ${z}) に${label}を置いた`
-    else {
-      // エンジンは置かなかった。空のマスへの、規則のある要求が状態コード 0 で断られるのは、支えが居させない時だけ
-      // (rse-core の置く手順の 3。V04 §4.13 の手順 5)。向きのある道具なら、選んだ向きの支えの側を言う
-      const support = o === null ? '' : supportHint(o, x, y, z)
+    else if (restored && next.blocks.get(key) === here) {
+      message = `(${x}, ${y}, ${z}) の${TOOL_LABELS[tool]}の向きを変えられなかった${support}。前の向きのまま`
+    } else if (restored) {
+      // 元の状態に戻せなかった (今の素子では起きない。起きたら、世界のとおりに設計図を直して言う)
+      message = `(${x}, ${y}, ${z}) は壊したが、${label}を置けなかった${support}。前の向きにも戻せなかった`
+    } else {
       const broke = next === board ? `(${x}, ${y}, ${z}) には` : `(${x}, ${y}, ${z}) は壊したが、`
       message = `${broke}${label}を置けなかった${support}`
     }
+    message += droppedNote(board, next, changes, key)
     this.#set({ board: next, status, message })
     return next === board ? 'unchanged' : 'changed'
   }

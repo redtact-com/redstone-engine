@@ -100,6 +100,16 @@ const WALL_LEVER = (facing: string) => `lever[face=wall,facing=${facing},powered
 const SUPPORT_OFFSET: Readonly<Record<Orientation['facing'], readonly [number, number]>> = {
   north: [0, 1], east: [-1, 0], south: [0, -1], west: [1, 0],
 }
+/**
+ * (7, 1, 7) に壁付きのレバーを置けなかった時の文の全文 (facing ごと)。支えの側の名前と座標を、editor.ts の表と別に書く
+ * (表の向きと名前を取り違えると落ちる)
+ */
+const REFUSED_AT_777: Readonly<Record<Orientation['facing'], string>> = {
+  north: '(7, 1, 7) には壁付き・北向きのレバーを置けなかった: 支えにする南の隣 (7, 1, 8) に、こちらを向いた頑丈な面が無い',
+  east: '(7, 1, 7) には壁付き・東向きのレバーを置けなかった: 支えにする西の隣 (6, 1, 7) に、こちらを向いた頑丈な面が無い',
+  south: '(7, 1, 7) には壁付き・南向きのレバーを置けなかった: 支えにする北の隣 (7, 1, 6) に、こちらを向いた頑丈な面が無い',
+  west: '(7, 1, 7) には壁付き・西向きのレバーを置けなかった: 支えにする東の隣 (8, 1, 7) に、こちらを向いた頑丈な面が無い',
+}
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -445,11 +455,13 @@ describe('編集の流れ (editor.ts)', () => {
   })
 
   for (const facing of ['north', 'east', 'south', 'west'] as const) {
-    it(`壁付きのレバー (${facing}): 石の隣に置くと、設計図の face と facing が選んだとおり (V09 §3.1)。切れたまま`, async () => {
+    it(`壁付きのレバー (${facing}): 支えの無い時の文 (全文) → 石の隣に置くと、設計図の face と facing が選んだとおり (V09 §3.1)。切れたまま`, async () => {
       const editor = new Editor(fileSource())
       await editor.ready()
       const [dx, dz] = SUPPORT_OFFSET[facing]
       const lever: [number, number, number] = [7, 1, 7]
+      expect(editor.edit('lever', ...lever, wall(facing))).toBe('unchanged')
+      expect(editor.getSnapshot()).toMatchObject({ status: 0, message: REFUSED_AT_777[facing] })
       expect(editor.edit('stone', 7 + dx, 1, 7 + dz)).toBe('changed')
       expect(editor.edit('lever', ...lever, wall(facing))).toBe('changed')
       expect(editor.board.blocks.get(cellKey(...lever))).toBe(WALL_LEVER(facing))
@@ -498,7 +510,7 @@ describe('編集の流れ (editor.ts)', () => {
     editor.dispose()
   })
 
-  it('違う向きを選んで押すと置き直す。支えの無い向きなら、壊したことと置けなかった理由を出す (世界とずらさない)', async () => {
+  it('違う向きを選んで押すと置き直す。支えの無い向きなら元の向きに戻し、違うブロックからは壊したことを言う。支えを消すと落ちた物も言う', async () => {
     const editor = new Editor(fileSource())
     const plain = new Editor(fileSource())
     await Promise.all([editor.ready(), plain.ready()])
@@ -510,24 +522,84 @@ describe('編集の流れ (editor.ts)', () => {
     expect(editor.edit('lever', 3, 1, 3, wall('north'))).toBe('changed')        // 南に石がある
     expect(breakBlock).toHaveBeenCalledTimes(1)
     expect(editor.board.blocks.get(cellKey(3, 1, 3))).toBe(WALL_LEVER('north'))
-    // 西向き (支えは東の隣 (4, 1, 3)。何も無い): 壊したが置けない
-    expect(editor.edit('lever', 3, 1, 3, wall('west'))).toBe('changed')
-    expect(editor.board.blocks.has(cellKey(3, 1, 3))).toBe(false)
+    // 西向き (支えは東の隣 (4, 1, 3)。何も無い): 向きを変えられず、前の向きのまま (全部戻る。設計図も同じ参照)
+    const north = editor.board
+    expect(editor.edit('lever', 3, 1, 3, wall('west'))).toBe('unchanged')
+    expect(editor.board).toBe(north)
     expect(editor.getSnapshot().message)
-      .toBe('(3, 1, 3) は壊したが、壁付き・西向きのレバーを置けなかった: 支えにする東の隣 (4, 1, 3) に、こちらを向いた頑丈な面が無い')
-    // 支えの石を壊すと、壁付きのレバーも落ちる (エンジンの形状更新)。設計図も、返った変化の列で両方とも消える
-    expect(editor.edit('lever', 3, 1, 3, wall('north'))).toBe('changed')
+      .toBe('(3, 1, 3) のレバーの向きを変えられなかった: 支えにする東の隣 (4, 1, 3) に、こちらを向いた頑丈な面が無い。前の向きのまま')
+
+    // 違うブロック (ダスト) からの置き換えは、実機の操作と同じく壊したまま (支えの無い向き)
+    expect(editor.edit('dust', 5, 1, 5)).toBe('changed')
+    expect(editor.edit('lever', 5, 1, 5, wall('west'))).toBe('changed')
+    expect(editor.board.blocks.has(cellKey(5, 1, 5))).toBe(false)
+    expect(editor.getSnapshot().message)
+      .toBe('(5, 1, 5) は壊したが、壁付き・西向きのレバーを置けなかった: 支えにする東の隣 (6, 1, 5) に、こちらを向いた頑丈な面が無い')
+
+    // 支えの石を壊すと、壁付きのレバーも落ちる (エンジンの形状更新)。設計図も、返った変化の列で両方とも消え、落ちた物を言う
     expect(editor.edit('eraser', 3, 1, 4)).toBe('changed')
     expect(editor.board.blocks.has(cellKey(3, 1, 4))).toBe(false)
     expect(editor.board.blocks.has(cellKey(3, 1, 3))).toBe(false)
-    // 同じ手を、空の設計図から並べ直した世界と同じ (編集の世界は設計図と揃っている)
-    for (const [tool, x, z, o] of [['stone', 3, 4, null], ['lever', 3, 3, wall('north')], ['eraser', 3, 4, null]] as const) {
-      plain.edit(tool, x, 1, z, o)
-    }
+    expect(editor.getSnapshot().message).toBe('(3, 1, 4) を消した。(3, 1, 3) の壁付き・北向きのレバーも落ちた (支えが無くなった)')
+    // 頑丈でない物 (ダスト) に置き換えても落ちる
+    expect(editor.edit('stone', 3, 1, 4)).toBe('changed')
+    expect(editor.edit('lever', 3, 1, 3, wall('north'))).toBe('changed')
+    expect(editor.edit('dust', 3, 1, 4)).toBe('changed')
+    expect(editor.board.blocks.has(cellKey(3, 1, 3))).toBe(false)
+    expect(editor.getSnapshot().message).toBe('(3, 1, 4) にダストを置いた。(3, 1, 3) の壁付き・北向きのレバーも落ちた (支えが無くなった)')
+    // 2 マス以上落ちたら数で言う (石の北と東に付けた 2 本)
+    expect(editor.edit('stone', 9, 1, 9)).toBe('changed')
+    expect(editor.edit('lever', 9, 1, 8, wall('north'))).toBe('changed')
+    expect(editor.edit('lever', 10, 1, 9, wall('east'))).toBe('changed')
+    expect(editor.edit('eraser', 9, 1, 9)).toBe('changed')
+    expect(editor.board.blocks.has(cellKey(9, 1, 8))).toBe(false)
+    expect(editor.board.blocks.has(cellKey(10, 1, 9))).toBe(false)
+    expect(editor.getSnapshot().message).toBe('(9, 1, 9) を消した。ほかに 2 マスが消えた (支えが無くなった)')
+
+    // 同じ手 (置けた物だけ) を、空の設計図から並べ直した世界と同じ (編集の世界は設計図と揃っている)
+    const steps = [
+      ['stone', 3, 4, null], ['lever', 3, 3, wall('north')], ['eraser', 3, 4, null],
+      ['stone', 3, 4, null], ['lever', 3, 3, wall('north')], ['dust', 3, 4, null],
+      ['stone', 9, 9, null], ['lever', 9, 8, wall('north')], ['lever', 10, 9, wall('east')], ['eraser', 9, 9, null],
+    ] as const
+    for (const [tool, x, z, o] of steps) plain.edit(tool, x, 1, z, o)
     expect(sorted(editor.board)).toEqual(sorted(plain.board))
     expect(isAllOff(editor.board)).toBe(true)
     editor.dispose()
     plain.dispose()
+  })
+
+  it('支えの無い向きで、置いてあるレバーを 2 回続けて押してもレバーが残る (なぞった時。隣のダストの形も元に戻る)', async () => {
+    const editor = new Editor(fileSource())
+    await editor.ready()
+    // 南の石に付けた北向きのレバーと、その東のダスト (西向きの支えの側。頑丈でない)
+    expect(editor.edit('stone', 3, 1, 4)).toBe('changed')
+    expect(editor.edit('lever', 3, 1, 3, wall('north'))).toBe('changed')
+    expect(editor.edit('dust', 4, 1, 3)).toBe('changed')
+    const before = editor.board
+    const dust = before.blocks.get(cellKey(4, 1, 3))
+    expect(dust).toContain('west=side')                                         // レバーへ繋がる
+    const place = vi.spyOn(RustWorld.prototype, 'place')
+    const breakBlock = vi.spyOn(RustWorld.prototype, 'breakBlock')
+    const listener = vi.fn()
+    editor.subscribe(listener)
+    const refused = '(3, 1, 3) のレバーの向きを変えられなかった: 支えにする東の隣 (4, 1, 3) に、こちらを向いた頑丈な面が無い。前の向きのまま'
+    for (const n of [1, 2]) {
+      expect(editor.edit('lever', 3, 1, 3, wall('west')), `${n} 回目`).toBe('unchanged')
+      expect(editor.board, `${n} 回目`).toBe(before)
+      expect(editor.board.blocks.get(cellKey(3, 1, 3))).toBe(WALL_LEVER('north'))
+      expect(editor.board.blocks.get(cellKey(4, 1, 3))).toBe(dust)
+      expect(editor.getSnapshot()).toMatchObject({ status: 0, message: refused })
+    }
+    // 1 回ごとに 壊す → 新しい向き → 元の向き。文は 1 回目だけ変わる (2 回目は同じ snapshot)
+    expect([breakBlock.mock.calls.length, place.mock.calls.length]).toEqual([2, 4])
+    expect(listener).toHaveBeenCalledTimes(1)
+    // 世界にもレバーが北向きで残っている: 支えの石を壊すと落ち、ダストの形も変わる
+    expect(editor.edit('eraser', 3, 1, 4)).toBe('changed')
+    expect(editor.board.blocks.has(cellKey(3, 1, 3))).toBe(false)
+    expect(editor.board.blocks.get(cellKey(4, 1, 3))).not.toBe(dust)
+    expect(isAllOff(editor.board)).toBe(true)
+    editor.dispose()
   })
 
   it('向きを持たない道具に向きを渡すのは呼び手の誤り (RangeError を投げ、エンジンを呼ばない)', async () => {
