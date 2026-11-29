@@ -62,6 +62,14 @@ test('石を置き、R と「向き」で向きを選んで壁付きのレバー
   await expectOrientation(page, 'wall', 'east', '向き (R): 壁付き・東向き →')
   await page.keyboard.press('R')
   await expectOrientation(page, 'wall', 'south', '向き (R): 壁付き・南向き ↓')
+  // Ctrl・Alt・Meta つきと、押したままの繰り返しは受けない (Ctrl+R の再読み込みを止めない)。
+  // 本物の Ctrl+R はページを読み直すので、ページの中で作った keydown を送る
+  await page.evaluate(() => {
+    for (const init of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }, { repeat: true }]) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true, cancelable: true, ...init }))
+    }
+  })
+  await expectOrientation(page, 'wall', 'south', '向き (R): 壁付き・南向き ↓')
   // 向きは道具ごとに覚える: ダストでは R を受けず (棚に向きが無い)、レバーに戻すと南のまま
   await page.getByTestId('tool-dust').click()
   await page.keyboard.press('r')
