@@ -4,6 +4,7 @@ import { createServer, connect, type LookupFunction } from 'node:net'
 import { get as httpGet } from 'node:http'
 import { get as httpsGet } from 'node:https'
 import { BLOCKED, connectHost } from './no-network.setup'
+import { withoutGitEnv } from './git-helpers'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
@@ -71,14 +72,6 @@ function unreadableHit(f: string, e: unknown): string {
  */
 function readIfTracked(f: string, unreadable: string[], root = repoRoot, env?: NodeJS.ProcessEnv): string {
   return tracked(root, env).includes(f) ? (readText(f, unreadable, root) ?? '') : ''
-}
-
-/**
- * GIT_ で始まる環境変数を除いた環境。一時の repo に向ける git に渡す (`git rebase -x 'npm test'` の中や、GIT_DIR だけが
- * 立っている時に、外の repo の index に効かないように。tools/repo-size.test.ts と同じ)
- */
-function withoutGitEnv(): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')))
 }
 
 /** Java の**文そのもの**に見えるパターン (説明文には出ない形) */
