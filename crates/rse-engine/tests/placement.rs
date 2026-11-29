@@ -228,7 +228,8 @@ fn powered_lever_requests_are_placed_off() {
 
 // ボタン (石・樫) は、レバーと同じ親の置いた時の状態を使う (V09 §4.1・§4.2): face と facing は要求のまま使い、
 // powered は要求によらず偽にする。要求の向きに支えが無ければ、別の向きを探さずに置かない。
-// 置いても予約を積まず、置いたマスのほかは何も変わらない (setPlacedBy も設置フックも持たない。V04 §4.13 の表)。
+// 置いても予約を積まず、置いたマスのほかは何も変わらない (setPlacedBy は V04 §4.13 の上書きするクラスの表に無く、
+// 設置フックが無いことは V09 §5)。
 #[test]
 fn buttons_keep_the_requested_face_and_facing_and_are_placed_off() {
     for name in ["stone_button", "oak_button"] {

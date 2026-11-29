@@ -3,8 +3,9 @@
 //! - 使うで押す。押されている間に使っても何もしない (延ばさない)。
 //! - 押すと、押されたままでいる長さ (石 20 gt・樫 30 gt) の予約 tick を積み、その予約で戻る。
 //! - 信号・取り付け・置いた時の状態・撤去は、レバーと同じ所を [`crate::attached`] に置いた (V09 §3.1・§4.2)。
-//! - setPlacedBy は持たない (V04 §4.13 の表に無い)。設置フックも持たず、NC にも反応しない
-//!   (V09 §4.1 の末尾の「ボタンも同じ親を使い、neighborChanged を持たない」)。
+//! - setPlacedBy は持たない (V04 §4.13 の表に無い)。設置フックも持たない (V09 §5 の「/setblock で powered = true のまま
+//!   置いたボタンは予約 tick が無く、押されたまま残る」)。NC にも反応しない (V09 §4.1 の末尾の「ボタンも同じ親を使い、
+//!   neighborChanged を持たない」)。
 //!
 //! 持たない物:
 //!
@@ -211,6 +212,33 @@ mod tests {
         assert!(lv.input(InputSection::A, USE).accepted);
         let seen = run(&mut lv, 20);
         assert_eq!(seen, held_then_released(20));
+    }
+
+    // 予約の無い押下中のボタン (V09 §5): /setblock で powered = true のまま置いたボタンには予約 tick が無く、手で押しても
+    // 押下中なので何もしない。外から何か起きるまで押されたまま残る。ここでは更新を出さずに置いて作る (fixture の
+    // 初めの盤面や読み込みと同じ形)。使っても accepted は偽で、NC も変化も無く、予約は 0 のまま。樫の 30 gt を超えても
+    // 押されたままである。押した時の予約が入れ物に無いので、使う時に予約を積み直すと、ここで見える。
+    #[test]
+    fn a_pressed_button_without_a_tick_stays_pressed() {
+        for name in ["stone_button", "oak_button"] {
+            let mut lv = bench(name);
+            let held = parse(&format!("{name}[face=floor,facing=north,powered=true]"));
+            put(&mut lv, P, held);
+            lv.rules.nc_log.clear();
+            lv.drain_changes();
+            for _ in 0..3 {
+                let out = lv.input(InputSection::A, USE);
+                assert!(!out.accepted && out.status.is_ok(), "{name}");
+            }
+            assert!(lv.rules.nc_log.is_empty(), "{name}");
+            assert!(lv.drain_changes().is_empty(), "{name}");
+            assert_eq!(lv.scheduled_tick_count(), 0, "{name}");
+            let seen = run(&mut lv, WOOD_TICKS as usize + 10);
+            assert!(seen.iter().all(|p| *p), "{name}: {seen:?}");
+            assert_eq!(lv.get_state(P), held, "{name}");
+            assert!(lv.drain_changes().is_empty(), "{name}");
+            assert_eq!(lv.scheduled_tick_count(), 0, "{name}");
+        }
     }
 
     // 押す時の更新の順 (V09 §4.2 の press の手順 1〜3):

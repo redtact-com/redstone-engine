@@ -1071,7 +1071,7 @@ mod tests {
     // ほかは、信号源の印を持ち、向きがある時だけ真。レバーとボタンは 6 方向とも真で (V09 §3.6)、空気・石・ランプはどれも偽。
     // 向きを見る規則の行 (リピーター・オブザーバー) は、この式に当たらないので外す。
     #[test]
-    fn wire_connections_of_five_blocks_are_unchanged() {
+    fn source_and_always_rules_keep_the_plain_formula() {
         let dirs = || Dir::ALL.into_iter().map(Some).chain([None]);
         let mut blocks = Vec::new();
         for s in 0..STATE_COUNT as u16 {
