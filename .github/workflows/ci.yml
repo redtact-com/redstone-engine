@@ -30,12 +30,32 @@ jobs:
         run: cargo test --workspace
       - name: 族を外した組み立て (族の素子が UNIMPLEMENTED を返す)
         run: cargo test -p rse-engine --no-default-features
+      # trace は既定にも配る版にも入れない (docs/architecture.md §3)。上の段は trace なしで組む。trace ありは、使う 3 つの
+      # crate だけを選んで別に組む (ワークスペースの全部に入れると、feature の合流で rse-wasm に混ざり、rse-wasm が組めなくなる)
+      - name: trace ありの lint
+        run: cargo clippy -p rse-core -p rse-engine -p rse-cli --all-targets --features rse-core/trace,rse-engine/trace,rse-cli/trace -- -D warnings
+      - name: trace ありのテスト (事象の記録・指紋・golden の全部の字)
+        run: cargo test -p rse-core -p rse-engine -p rse-cli --features rse-core/trace,rse-engine/trace,rse-cli/trace
+      # golden を変える PR は挙動の変更として扱い、典拠のメモの節を本文に書く (19 §4.4・docs/architecture.md §6)。
+      # trace なしは状態の要約の列を、trace ありは全部の字を比べる。2 つが同じ golden と合うので、trace あり・なしの
+      # 全 fixture の毎 tick の状態の要約が同じになる
+      - name: 順序の指紋 (golden) と、trace あり・なしの状態の要約
+        run: |
+          cargo run -q -p rse-cli -- golden check conformance/golden.tsv conformance/fixtures/*.json
+          cargo run -q -p rse-cli --features trace -- golden check conformance/golden.tsv conformance/fixtures/*.json
       - name: wasm のビルド
         run: cargo build -p rse-wasm --target wasm32-unknown-unknown --release
       # 大きさの報告 (wasm・状態表の JSON・JS) は js の job でまとめて出す (重ねない)
 
   js:
+    # ルートの engines (^22.12.0 || ^24.0.0 || >=26.0.0) の 3 つの系列を全部回す (#21 の「CI で Node 24・26 も回すか」。#33)。
+    # 1 つが落ちても、ほかの系列の結果を残す
+    name: js (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
     steps:
       - uses: actions/checkout@v4
       # engine-js のテストは wasm と状態表の JSON を使う。npm test の前 (pretest) に cargo で作る
@@ -46,7 +66,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
       # node_modules の版を package.json (ルートと各依存) の要求と比べ、版が合わない invalid・入っていない missing があれば exit 1 で落とす (#23)。
@@ -60,7 +80,9 @@ jobs:
         run: npm test
       - name: アプリの build (apps/web。配らない。build が通ることだけを見る)
         run: npm run build:web
+      # 大きさは Node の版に依らないので、1 つの系列だけで出す (要約を重ねない)
       - name: 大きさの報告 (wasm・状態表の JSON・JS・アプリの束。合否にしない)
+        if: matrix.node == 22
         run: npm run size
 
   # e2e (#19)。本番の束 (vite preview) に対して chromium の headless shell で回す (playwright.config.ts)。
