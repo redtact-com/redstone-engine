@@ -19,9 +19,10 @@
 //! - **読まない欄があれば、エラーで止める**。redstone-sim の fixture には、ここがまだ読まない欄
 //!   (trustAuthored・scheduled・comparators・cooldowns・blocks の items ほか) を持つ物がある。
 //!   黙って読み飛ばすと、違う比べ方のまま「一致」と出てしまう。
-//! - skipUntil と skipReason は読む。どちらも redstone-sim の TS の CI の印 (付けると TS の試験が飛ばす) で、
-//!   文字列であることだけを確かめ、比べ方は変えない (tick 0 から `ticks` までの毎回、領域の全マス)。
-//!   skipReason は TS の不一致の記録で、実機の正解ではない。
+//! - skipUntil と skipReason は読む。skipUntil は、redstone-sim の TS の CI でその fixture を it.skip にする印
+//!   (issue 番号ほかの ID)。skipReason はその理由の文で、単独では飛ばない。どちらも実機の正解ではない。
+//!   文字列であることだけを確かめ、比べ方は変えない (tick 0 から `ticks` までの毎回、領域の全マス。
+//!   合わなければ、印があっても合わないと出す)。
 //! - 数は整数の字面だけを読む。`8.0`・`-0`・`1e1` は、tick にも座標にも使わずに断る
 //!   (serde_json は 3 つとも浮動小数として読むので、整数として取り出せない)。
 //! - `ticks` を超える tick の入力と期待は断る。黙って読み飛ばすと、書いた期待を比べないまま「一致」と出る。
@@ -273,7 +274,7 @@ impl Fixture {
         let name = text(&root, "name")?;
         let mc_version = text(&root, "mcVersion")?;
         let ticks = tick_of(&root, "ticks")?;
-        // TS の CI の印。中身は使わず、比べ方を変えない (冒頭の注)。
+        // TS の CI の飛ばす印と、その理由の文。中身は使わず、比べ方を変えない (冒頭の注)。
         optional_text(&root, "skipUntil")?;
         optional_text(&root, "skipReason")?;
         Ok(Fixture {
@@ -460,6 +461,18 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    /// lamp-off-delay の期待から t14 の消灯を抜いた JSON。合わない写しで、t14 から最後までランプの 1 マスが合わない
+    /// (読んだ写しを変えるだけで、ファイルには触れない)。
+    fn without_t14() -> String {
+        let mut root: serde_json::Value =
+            serde_json::from_str(&read_fixture("lamp-off-delay")).unwrap();
+        root["expect"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|entry| entry["tick"] != 14);
+        root.to_string()
     }
 
     /// 小さな fixture を、穴 (`TICKS`・`FROM`・`POS`・`INPUTS`・`EXPECT`) の一部だけ替えて回す。
@@ -657,24 +670,37 @@ mod tests {
         }
     }
 
-    // skipUntil と skipReason は読むが、比べ方を変えない。足しても報告は 1 字も変わらない。
+    // skipUntil と skipReason は読むが、比べ方を変えない。足しても報告は 1 字も変わらず、合否も変わらない
+    // (一致する物は一致のまま、合わない物は合わないまま)。
     // 中身は文字列であることだけを確かめる。足した fixture でも、読まない欄 (trustAuthored) は今のまま断る。
     // (読み込む前の JSON の写しを変えるだけで、ファイルには触れない。)
     #[test]
     fn skip_fields_do_not_change_the_report() {
         let marks = r#"{"skipUntil": "I2", "skipReason": "TS の sim は不一致", "#;
-        for (name, json) in all_fixtures() {
-            let plain = run_json(&json).unwrap().to_string();
+        // 一致する全部に、合わない写し (lamp-off-delay から t14 を抜いた物) を足す。印があっても、合わない物は
+        // 合わないと出す (TS の CI の「付けると飛ばす」を持ち込まない)。
+        let mut sources = all_fixtures();
+        sources.push(("lamp-off-delay から t14 を抜いた写し".into(), without_t14()));
+        for (name, json) in sources {
+            let plain = run_json(&json).unwrap();
             let marked = json.replacen('{', marks, 1);
-            assert_eq!(run_json(&marked).unwrap().to_string(), plain, "{name}");
+            let got = run_json(&marked).unwrap();
+            assert_eq!(got.to_string(), plain.to_string(), "{name}");
+            assert_eq!(got.passed(), plain.passed(), "{name}");
             let reason_only = json.replacen('{', r#"{"skipReason": "x", "#, 1);
-            assert_eq!(run_json(&reason_only).unwrap().to_string(), plain, "{name}");
+            let got = run_json(&reason_only).unwrap();
+            assert_eq!(got.to_string(), plain.to_string(), "{name}");
+            assert_eq!(got.passed(), plain.passed(), "{name}");
             let trusted = marked.replacen('{', r#"{"trustAuthored": true, "#, 1);
             assert_eq!(
                 run_json(&trusted).unwrap_err(),
                 "fixture に読まない欄がある: trustAuthored"
             );
         }
+        // 合わない写しは、本当に合わない (上の比べが一致どうしの比べにならない)。
+        let broken = run_json(&without_t14().replacen('{', marks, 1)).unwrap();
+        assert!(!broken.passed());
+        assert_eq!(broken.mismatches.len(), 5);
         let json = read_fixture("lever-wire-lamp");
         for (field, value) in [
             ("skipUntil", "146"),

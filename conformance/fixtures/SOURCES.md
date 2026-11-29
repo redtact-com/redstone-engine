@@ -25,8 +25,9 @@
   (redstone-sim の tools/gt-oracle の Driver と、packages/sim/src/fixture-driver.ts の runFixtureOnSim の数え方)。
 - 実行器は、読まない欄 (trustAuthored・scheduled・comparators・cooldowns・blocks の items ほか) を持つ fixture を断る。
   そういう fixture を足す時は、先に実行器がその欄を読めるようにする。
-- skipUntil と skipReason は読む。redstone-sim の TS の CI の印 (付けると TS の試験が飛ばす) で、文字列であることだけを確かめ、比べ方は変えない
-  (tick 0 から `ticks` までの毎回、領域の全マス)。中身は実機の正解ではない (dust-block-repeater の skipReason は、TS の不一致の記録である)。
+- skipUntil と skipReason は読む。skipUntil は redstone-sim の TS の CI でその fixture を it.skip にする印で、skipReason はその理由の文である
+  (単独では飛ばない)。どちらも実機の正解ではなく、比べ方は変えない (tick 0 から `ticks` までの毎回、領域の全マス。合わなければ合わないと出す)。
+  文字列であることだけを確かめる。dust-block-repeater の skipReason は、skipUntil を外した後に残った、前の TS の不一致の記録である。
 - 数は整数の字面だけを読む (`8.0`・`-0`・`1e1` は断る)。`ticks` を超える tick の入力と期待も、読み飛ばさずに断る。
 - 実行器 (crates/rse-cli の fixture) は、毎 tick、`region` の全マスの blockstate の文字列を比べる。`cargo test -p rse-cli` が、このフォルダの全部 (`*.json`) を試験の時に読んで回し、
   読んだ顔ぶれがこの表の 1 列目と同じかも確かめる。手で回す時は `cargo run -p rse-cli -- fixture conformance/fixtures/*.json`。

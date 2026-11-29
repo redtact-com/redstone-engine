@@ -10,7 +10,8 @@
  *   書き出し) は写しを変えないので出ない。余りが無いこと (正味の変化) は rse-wasm と rse-core の単体テストが見る。
  * - 状態コードが立ったら不一致と同じに扱う。
  * - 表に無いブロック・知らない入力・読まない欄は、エラーで止める。文は native と同じにする。
- * - skipUntil と skipReason は読む (redstone-sim の TS の CI の印)。文字列であることだけを確かめ、比べ方は変えない。
+ * - skipUntil と skipReason は読む。skipUntil は redstone-sim の TS の CI で it.skip にする印、skipReason はその理由の文で、
+ *   単独では飛ばない。どちらも実機の正解ではない。文字列であることだけを確かめ、比べ方は変えない (合わなければ合わないと出す)。
  * - 数は整数の字面だけを読む。JSON.parse は `8.0`・`-0`・`1e1` を 8・0・10 にするので、reviver で字面 (context.source) を見て、
  *   整数の字面でない数を印 (NOT_INTEGER) に替える。印は数でも文字列でもオブジェクトでもないので、どの欄でも native
  *   (serde_json が浮動小数として読み、整数として取り出せない) と同じ文で断られる。
@@ -200,7 +201,7 @@ export function parseFixture(json: string, engine: Engine): Fixture {
   const name = text(root, 'name')
   const mcVersion = text(root, 'mcVersion')
   const ticks = tickOf(root, 'ticks')
-  // TS の CI の印。中身は使わず、比べ方を変えない (冒頭の注)。
+  // TS の CI の飛ばす印と、その理由の文。中身は使わず、比べ方を変えない (冒頭の注)。
   optionalText(root, 'skipUntil')
   optionalText(root, 'skipReason')
   return {

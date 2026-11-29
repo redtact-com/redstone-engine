@@ -30,6 +30,13 @@ const LISTED = readFileSync(join(fixtureDir, 'SOURCES.md'), 'utf-8')
   .flatMap(cell => (cell.endsWith('.json') ? [cell.slice(0, -'.json'.length)] : []))
   .sort()
 
+/** lamp-off-delay の期待から t14 の消灯を抜いた JSON。合わない写しで、t14 から最後までランプの 1 マスが合わない (ファイルには触れない) */
+function withoutT14(): string {
+  const json = JSON.parse(LAMP_OFF_DELAY)
+  json.expect = json.expect.filter((e: { tick: number }) => e.tick !== 14)
+  return JSON.stringify(json)
+}
+
 /** 0〜ticks */
 const ticksOf = (ticks: number) => Array.from({ length: ticks + 1 }, (_, t) => t)
 
@@ -156,11 +163,9 @@ describe('fixture を wasm で回す', () => {
   })
 
   // 合わない時も、報告の全文 (不一致の見出しと不一致の行) が native と同じになる。
-  // 状態コードの行は、今の 2 本の回路では立たないので比べていない (状態コードを立てる fixture が入ったら足す)。
+  // 状態コードの行は、今の 4 本では立たないので比べていない (状態コードを立てる fixture が入ったら足す)。
   it('合わない fixture でも native と同じ報告になる', () => {
-    const json = JSON.parse(LAMP_OFF_DELAY)
-    json.expect = json.expect.filter((e: { tick: number }) => e.tick !== 14)
-    const text = JSON.stringify(json)
+    const text = withoutT14()
     const run = nativeJson('no-t14', text)
     expect(run.status).toBe(1)
     const report = runFixtureJson(text, engine)
@@ -236,14 +241,19 @@ describe('fixture を wasm で回す', () => {
 
   // skipUntil と skipReason を足しても、native と wasm の報告は 1 字も変わらない (比べ方を変えない)。
   // 足した写しは一時フォルダに書き、conformance/fixtures のファイルには触れない。
+  // 一致する 4 本に、合わない写し (lamp-off-delay から t14 を抜いた物) を足して見る。印があっても、合わない物は合わないと出す
+  // (TS の CI の「付けると飛ばす」を持ち込まない)。合わない物があるので、native は終了コード 1 で終わる。
   it('skipUntil と skipReason を足しても、報告は native と wasm で変わらない', () => {
     const marks = '{"skipUntil": "I2", "skipReason": "TS の sim は不一致", '
-    const marked = FIXTURES.map(f => [`marked-${f.name}`, f.json.replace('{', marks)] as const)
+    const sources = [...FIXTURES.map(f => [f.name, f.json] as const), ['lamp-off-delay-without-t14', withoutT14()] as const]
+    const marked = sources.map(([name, json]) => [`marked-${name}`, json.replace('{', marks)] as const)
+    const plain = sources.map(([, json]) => runFixtureJson(json, engine))
+    const got = marked.map(([, json]) => runFixtureJson(json, engine))
+    expect(got.map(formatReport)).toEqual(plain.map(formatReport))
+    expect(got.map(passed)).toEqual([true, true, true, true, false])
     const run = native(writeCases(marked))
-    expect(run.status, run.stderr).toBe(0)
-    const plain = FIXTURES.map(f => formatReport(runFixtureJson(f.json, engine)))
-    expect(marked.map(([, json]) => formatReport(runFixtureJson(json, engine)))).toEqual(plain)
-    expect(run.stdout.trimEnd().split('\n')).toEqual(plain)
+    expect(run.status, run.stderr).toBe(1)
+    expect(run.stdout.trimEnd()).toBe(plain.map(formatReport).join('\n'))
   })
 })
 
@@ -320,14 +330,23 @@ describe('wasm の実行器の数え方 (native と同じ)', () => {
 
   // skipUntil と skipReason は読むが、比べ方を変えない (native の skip_fields_do_not_change_the_report と同じ)。
   // 中身は文字列であることだけを確かめる。足した fixture でも、読まない欄 (trustAuthored) は今のまま断る。
+  // 一致する 4 本と、合わない写し (lamp-off-delay から t14 を抜いた物) で見る。合否も変わらない。
   it('skipUntil と skipReason は報告を変えず、文字列でなければ断る', () => {
-    for (const { name, json } of FIXTURES) {
-      const plain = formatReport(runFixtureJson(json, engine))
+    const sources = [...FIXTURES, { name: 'lamp-off-delay から t14 を抜いた写し', json: withoutT14() }]
+    for (const { name, json } of sources) {
+      const plain = runFixtureJson(json, engine)
       const marked = json.replace('{', '{"skipUntil": "I2", "skipReason": "TS の sim は不一致", ')
-      expect(formatReport(runFixtureJson(marked, engine)), name).toBe(plain)
-      expect(formatReport(runFixtureJson(json.replace('{', '{"skipReason": "x", '), engine)), name).toBe(plain)
+      for (const copy of [marked, json.replace('{', '{"skipReason": "x", ')]) {
+        const got = runFixtureJson(copy, engine)
+        expect(formatReport(got), name).toBe(formatReport(plain))
+        expect(passed(got), name).toBe(passed(plain))
+      }
       expect(refusal(marked.replace('{', '{"trustAuthored": true, ')), name).toBe('fixture に読まない欄がある: trustAuthored')
     }
+    // 合わない写しは、本当に合わない (上の比べが一致どうしの比べにならない)。
+    const broken = runFixtureJson(withoutT14().replace('{', '{"skipUntil": "I2", "skipReason": "x", '), engine)
+    expect(passed(broken)).toBe(false)
+    expect(broken.mismatches).toHaveLength(5)
     for (const [field, value] of [
       ['skipUntil', '146'],
       ['skipUntil', 'null'],
