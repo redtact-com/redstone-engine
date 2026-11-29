@@ -49,6 +49,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # 依存の木の食い違い (版の合わない peer の invalid・lock と合わない missing ほか) があれば exit 1 で落とす (#23)。
+      # vitest 2.1.9 の頃は、vite 8 の任意の peer esbuild にルートの 0.21.5 が合わず invalid だった
+      - name: 依存の木 (npm ls --all)
+        run: npm ls --all
       - name: 型
         run: npm run typecheck
       - name: テスト (wasm と状態表の JSON を作ってから。fixture の wasm での実行・IP の検査を含む)
