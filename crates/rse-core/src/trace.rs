@@ -11,9 +11,9 @@
 //! | 種類 | 記録する所 | 持つ物 |
 //! |---|---|---|
 //! | 入力 (`input`) | 入力の始め ([`Level::input`]) | 入力 (種類・位置。置くと setblock は状態も) |
-//! | NC (`nc`) | 更新器が受け手の近隣更新の口を呼ぶ直前。6 方向の NC は 1 方向が 1 件 (V04 §4.4・§4.5) | 受け手の位置と状態・送り元のブロック |
+//! | NC (`nc`) | 更新器が受け手の近隣更新の口を呼ぶ直前。6 方向の NC は 1 方向が 1 件 (V04 §4.4・§4.5) | 受け手の位置と状態・送り元のブロック・ピストンで動いたか |
 //! | SU (`su`) | 更新器が受け手の形状更新の口を呼ぶ直前 (V04 §4.6) | 受け手の位置と状態・受け手から見た送り元の向き・送り元の位置と状態 |
-//! | CU (`cu`) | 更新器が受け手 (コンパレーター) の近隣更新の口を呼ぶ直前 (V04 §4.8) | 受け手の位置と状態・送り元のブロック |
+//! | CU (`cu`) | 更新器が受け手 (コンパレーター) の近隣更新の口を呼ぶ直前 (V04 §4.8) | 受け手の位置と状態・送り元のブロック・ピストンで動いたか |
 //! | 予約 tick (`tick`) | L6 の配送で、種類が合って予約 tick の口を呼ぶ直前 (V02 §4.6) | 位置・状態 (ブロックはその種類)・優先度 |
 //! | ブロックイベント (`event`) | L10 の配送で、種類が合ってブロックイベントの口を呼ぶ直前 (V03 §4.3) | 位置・状態・A・B・処理の関数の戻り値 |
 //!
@@ -27,14 +27,18 @@
 //! - 書き込みの中のフック (設置・撤去・間接の SU) と、信号の問い合わせは記録しない。19 §4.4 の列に無く、
 //!   どれも書き込みと受け手の口の中で決まった順に走る。書き込みの結果は、状態の要約 (rse-cli の golden) が見る。
 //! - BE の tick (L13) は、BE が入る段で足す (19 §4.4 の 4 種目。今の表に BE を持つブロックは無い)。
-//! - Orientation (V04 §4.9) と「ピストンで動いたか」は持たない。既定の設定では、どの NC でも同じ値である。
+//! - Orientation (V04 §4.9) は持たない。既定の設定では、どの NC でも常に無しである。
+//! - 「ピストンで動いたか」は持つ。呼び元が渡す値 (V04 §3.4・§4.5) で、既定の設定でも真になりうる
+//!   (直線レールの設置フックが、真を運ぶ NC を出す。V04 §5.6・V15 §4.2 の手順 2)。今の表には真で出す素子が無いので、
+//!   今はいつも偽。後で足すと golden の全部の行のハッシュが動くので、先に欄を置いた。
 //!
 //! # 区間の印
 //!
 //! 入力の事象と、入力の連鎖の中で記録した事象には、その入力の区間の印 (19 §4.1 の B5・C・A・B1) を付ける
-//! ([`Record::section`])。tick の相の中で記録した事象は、印を持たない (`None`)。
-//! 入力は入れ子にならず、tick の相の中でも走らないので、印のある事象の並びは、入力の事象から次の入力の事象か
-//! 印の無い事象の前までが、その入力 1 つの連鎖である。何もしなかった入力も、入力の事象 1 件として残る。
+//! ([`Record::section`])。入力の外 (tick の相と、外から直に呼んだ口) で記録した事象は、印を持たない (`None`)。
+//! 入力は入れ子にならず (入れ子にすると debug の組み立てで止まる)、tick の相の中でも走らないので、印のある事象の並びは、
+//! 入力の事象から次の入力の事象か印の無い事象の前までが、その入力 1 つの連鎖である。
+//! 何もしなかった入力も、入力の事象 1 件として残る。
 //!
 //! # 指紋
 //!
@@ -60,11 +64,13 @@ use rse_java::{Dir, Pos};
 pub enum Event {
     /// 入力の始め。
     Input(Input),
-    /// 近隣更新。`pos` と `state` は受け手、`src` は送り元のブロック (V04 §4.5。座標は運ばない)。
+    /// 近隣更新。`pos` と `state` は受け手、`src` は送り元のブロック (V04 §4.5。座標は運ばない)、
+    /// `moved` はピストンで動いたか (呼び元が渡す値。V04 §3.4)。
     Nc {
         pos: Pos,
         state: StateId,
         src: BlockId,
+        moved: bool,
     },
     /// 形状更新。`pos` と `state` は受け手、`dir` は受け手から見た送り元の向き、`src` と `src_state` は送り元の
     /// 位置と、積んだ時点の状態 (V04 §4.6・§5.5)。
@@ -75,11 +81,13 @@ pub enum Event {
         src: Pos,
         src_state: StateId,
     },
-    /// コンパレーター更新。`pos` と `state` (積んだ時点の物) は受け手、`src` は送り元のブロック (V04 §4.8)。
+    /// コンパレーター更新。`pos` と `state` (積んだ時点の物) は受け手、`src` は送り元のブロック、
+    /// `moved` はピストンで動いたか (V04 §4.8。CU はいつも偽で届ける)。
     Cu {
         pos: Pos,
         state: StateId,
         src: BlockId,
+        moved: bool,
     },
     /// 予約 tick の配送。`state` のブロックが、予約した種類 (V02 §3.1・§4.6)。
     Tick {
@@ -148,7 +156,7 @@ impl Event {
 /// 記録 1 件: 区間の印と事象。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Record {
-    /// 入力の区間の印 (冒頭の「区間の印」)。tick の相の中は `None`。
+    /// 入力の区間の印 (冒頭の「区間の印」)。入力の外 (tick の相と、外から直に呼んだ口) は `None`。
     pub section: Option<InputSection>,
     pub event: Event,
 }
@@ -197,7 +205,7 @@ impl fmt::Display for At {
 /// 正規の文 (1 行)。区間の印 (無ければ `-`)・種類・欄を、空白で区切って書く。指紋はこの文から作る。
 /// 欄の並びは [`Event`] の欄の並び。状態は blockstate の文字列、ブロックは名前で書く。
 ///
-/// 例: `A input use 0,1,0`・`A nc 1,1,0 air lever`・`- su 1,0,0 stone up 1,1,0 air`・
+/// 例: `A input use 0,1,0`・`A nc 1,1,0 air lever false`・`- su 1,0,0 stone up 1,1,0 air`・
 /// `- tick 3,1,0 redstone_lamp[lit=true] 0`。
 impl fmt::Display for Record {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -214,9 +222,18 @@ impl fmt::Display for Record {
                     }
                 }
             }
-            Event::Nc { pos, state, src } | Event::Cu { pos, state, src } => {
-                write!(f, " {} {state} {}", At(pos), src.name())
+            Event::Nc {
+                pos,
+                state,
+                src,
+                moved,
             }
+            | Event::Cu {
+                pos,
+                state,
+                src,
+                moved,
+            } => write!(f, " {} {state} {} {moved}", At(pos), src.name()),
             Event::Su {
                 pos,
                 state,
@@ -329,6 +346,8 @@ impl Trace {
 
     /// 入力の始め。入力の事象を記録し、終わりまでの事象に区間の印を付ける。
     pub(crate) fn enter_input(&mut self, section: InputSection, input: Input) {
+        // 入力は入れ子にならない (冒頭の「区間の印」の前提)。
+        debug_assert!(self.section.is_none(), "入力の中で入力を始めた");
         self.section = Some(section);
         self.record(Event::Input(input));
     }
@@ -355,9 +374,10 @@ impl<R: Rules> Level<R> {
 mod tests {
     use super::*;
     use crate::input::InputSection::*;
+    use crate::level::Config;
     use crate::set_block::UpdateFlags;
     use crate::state::block;
-    use crate::testing::{Act, Ev, Probe, level, lit_lamp};
+    use crate::testing::{Act, Ev, Probe, level, level_with, lit_lamp};
 
     const P: Pos = Pos::new(0, 0, 0);
     const STONE: BlockId = block::STONE;
@@ -370,6 +390,25 @@ mod tests {
 
     fn lamp() -> StateId {
         LAMP.default_state()
+    }
+
+    /// 動かない (ピストンで動いたかが偽の) NC と CU。
+    fn nc(pos: Pos, state: StateId, src: BlockId) -> Event {
+        Event::Nc {
+            pos,
+            state,
+            src,
+            moved: false,
+        }
+    }
+
+    fn cu(pos: Pos, state: StateId, src: BlockId) -> Event {
+        Event::Cu {
+            pos,
+            state,
+            src,
+            moved: false,
+        }
     }
 
     fn events(lv: &Level<Probe>) -> Vec<Event> {
@@ -417,34 +456,88 @@ mod tests {
         lv.set_state_raw(P.offset(Dir::Up), lamp());
         lv.update_neighbors_at(P, STONE, None);
         let expect: Vec<Event> = Dir::NC_ORDER
-            .map(|d| Event::Nc {
-                pos: P.offset(d),
-                state: if d == Dir::Up { lamp() } else { AIR },
-                src: STONE,
-            })
+            .map(|d| nc(P.offset(d), if d == Dir::Up { lamp() } else { AIR }, STONE))
             .to_vec();
         assert_eq!(events(&lv), expect);
         assert!(lv.trace().iter().all(|r| r.section.is_none()));
         assert_eq!(probe_receivers(&lv), trace_receivers(&lv));
-        // 受け手 1 つの NC と、状態を持たせた NC も NC (CU ではない)。持たせた NC は、持たせた状態を記録する。
+        // 受け手 1 つの NC と、状態を持たせた NC も NC (CU ではない)。持たせた NC は、持たせた状態と、
+        // 呼び元が渡した「ピストンで動いたか」を記録する。
         let mut lv = level();
         lv.neighbor_changed(P, LAMP, None);
         lv.neighbor_changed_with_state(lit_lamp(), P, STONE, None, false);
+        lv.neighbor_changed_with_state(lit_lamp(), P, STONE, None, true);
         assert_eq!(
             events(&lv),
             [
-                Event::Nc {
-                    pos: P,
-                    state: AIR,
-                    src: LAMP
-                },
+                nc(P, AIR, LAMP),
+                nc(P, lit_lamp(), STONE),
                 Event::Nc {
                     pos: P,
                     state: lit_lamp(),
-                    src: STONE
+                    src: STONE,
+                    moved: true
                 }
             ]
         );
+    }
+
+    // 受け手の口の中で積んだ NC (受け手 1 つ・状態を持たせた物)・CU は、積んだ時ではなく、実行の時に記録する。
+    // 先に積んだ 6 方向の NC が全部走ってから、積んだ順に並ぶ (V04 §4.4。同じ層は先入れ先出し)。
+    #[test]
+    fn queued_single_nc_and_cu_are_recorded_when_they_run() {
+        let mut lv = level();
+        let (c, a, b, d) = (
+            Pos::new(10, 0, 0),
+            Pos::new(20, 0, 0),
+            Pos::new(30, 0, 0),
+            Pos::new(40, 0, 0),
+        );
+        for pos in [a, b, d] {
+            lv.set_state_raw(pos, lamp());
+        }
+        lv.rules.on_nc.insert(
+            P,
+            vec![
+                Act::UpdateNeighbors(c, LAMP),
+                Act::NcWithState(lit_lamp(), a),
+                Act::Nc(b, LAMP),
+                Act::Cu(lit_lamp(), d),
+            ],
+        );
+        lv.neighbor_changed(P, STONE, None);
+        let mut expect = vec![nc(P, AIR, STONE)];
+        expect.extend(Dir::NC_ORDER.map(|dir| nc(c.offset(dir), AIR, LAMP)));
+        expect.extend([
+            nc(a, lit_lamp(), STONE),
+            nc(b, lamp(), LAMP),
+            cu(d, lit_lamp(), STONE),
+        ]);
+        assert_eq!(events(&lv), expect);
+        assert_eq!(probe_receivers(&lv), trace_receivers(&lv));
+    }
+
+    // 連鎖の上限で捨てた更新は、受け手を呼ばないので記録しない (update.rs の chain_limit_drops_only_new_updates と同じ盤面)。
+    #[test]
+    fn dropped_updates_are_not_recorded() {
+        for (limit, nc_count, su_count) in [(8, 7, 6), (7, 7, 5), (2, 7, 0), (0, 0, 0)] {
+            let mut lv = level_with(Config {
+                max_chained_updates: limit,
+                ..Config::default()
+            });
+            lv.rules.on_nc.insert(
+                P,
+                vec![Act::Set(Pos::new(10, 0, 0), stone(), UpdateFlags::ALL)],
+            );
+            lv.neighbor_changed(P, STONE, None);
+            let print = Fingerprint::of(lv.trace());
+            assert_eq!(
+                (print.count(Kind::Nc), print.count(Kind::Su)),
+                (nc_count, su_count),
+                "上限 {limit}"
+            );
+            assert_eq!(probe_receivers(&lv), trace_receivers(&lv), "上限 {limit}");
+        }
     }
 
     // NC の受け手の状態は呼ぶ時点の物なので、同じ位置への NC が、書き込みの前に届いたか後に届いたかで列が違う。
@@ -510,14 +603,7 @@ mod tests {
         let target = Pos::new(5, 0, 0);
         lv.set_state_raw(target, lamp());
         lv.output_signal_changed(lit_lamp(), target, STONE);
-        assert_eq!(
-            events(&lv),
-            [Event::Cu {
-                pos: target,
-                state: lit_lamp(),
-                src: STONE
-            }]
-        );
+        assert_eq!(events(&lv), [cu(target, lit_lamp(), STONE)]);
         assert_eq!(
             lv.rules.log,
             [Ev::NcState {
@@ -668,19 +754,18 @@ mod tests {
         // W の NC の受け手は書き込みの前の状態 (ランプ)、W が出した NC の送り元は W の古いブロック (ランプ)。
         assert_eq!(
             events(&lv)[..2],
-            [
-                Event::Nc {
-                    pos: w,
-                    state: lamp(),
-                    src: STONE
-                },
-                Event::Nc {
-                    pos: w.offset(Dir::West),
-                    state: AIR,
-                    src: LAMP
-                }
-            ]
+            [nc(w, lamp(), STONE), nc(w.offset(Dir::West), AIR, LAMP)]
         );
+    }
+
+    // 入力は入れ子にならない。入力の中で入力を始めると、debug の組み立てで止まる。
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "入力の中で入力を始めた")]
+    fn nested_inputs_stop_in_debug_builds() {
+        let mut lv = level();
+        lv.trace.enter_input(A, Input::Use { pos: P });
+        lv.trace.enter_input(C, Input::Break { pos: P });
     }
 
     // 取り出すと消える。取り出すまでは溜まる。
@@ -724,11 +809,7 @@ mod tests {
             },
             Record {
                 section: Some(B1),
-                event: Event::Nc {
-                    pos: at,
-                    state: lamp(),
-                    src: LAMP,
-                },
+                event: nc(at, lamp(), LAMP),
             },
             none(Event::Su {
                 pos: at,
@@ -737,11 +818,7 @@ mod tests {
                 src: P,
                 src_state: stone(),
             }),
-            none(Event::Cu {
-                pos: at,
-                state: lit_lamp(),
-                src: STONE,
-            }),
+            none(cu(at, lit_lamp(), STONE)),
             none(Event::Tick {
                 pos: at,
                 state: lamp(),
@@ -761,9 +838,9 @@ mod tests {
                 "A input place 1,-2,3 redstone_lamp[lit=true]",
                 "B5 input break 1,-2,3",
                 "C input setblock 1,-2,3 air true",
-                "B1 nc 1,-2,3 redstone_lamp[lit=false] redstone_lamp",
+                "B1 nc 1,-2,3 redstone_lamp[lit=false] redstone_lamp false",
                 "- su 1,-2,3 air up 0,0,0 stone",
-                "- cu 1,-2,3 redstone_lamp[lit=true] stone",
+                "- cu 1,-2,3 redstone_lamp[lit=true] stone false",
                 "- tick 1,-2,3 redstone_lamp[lit=false] -2",
                 "- event 1,-2,3 redstone_lamp[lit=false] -1 7 false",
             ]

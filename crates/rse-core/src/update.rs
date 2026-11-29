@@ -178,7 +178,12 @@ impl<R: Rules> Level<R> {
             Update::Simple { pos, src, ori } => {
                 let state = self.world.get(pos);
                 #[cfg(feature = "trace")]
-                self.trace.record(TraceEvent::Nc { pos, state, src });
+                self.trace.record(TraceEvent::Nc {
+                    pos,
+                    state,
+                    src,
+                    moved: false,
+                });
                 R::neighbor_changed(self, pos, state, src, ori, false);
                 false
             }
@@ -193,9 +198,19 @@ impl<R: Rules> Level<R> {
             } => {
                 #[cfg(feature = "trace")]
                 self.trace.record(if output {
-                    TraceEvent::Cu { pos, state, src }
+                    TraceEvent::Cu {
+                        pos,
+                        state,
+                        src,
+                        moved,
+                    }
                 } else {
-                    TraceEvent::Nc { pos, state, src }
+                    TraceEvent::Nc {
+                        pos,
+                        state,
+                        src,
+                        moved,
+                    }
                 });
                 R::neighbor_changed(self, pos, state, src, ori, moved);
                 false
@@ -226,7 +241,12 @@ impl<R: Rules> Level<R> {
                 let pos = center.offset(dir);
                 let state = self.world.get(pos);
                 #[cfg(feature = "trace")]
-                self.trace.record(TraceEvent::Nc { pos, state, src });
+                self.trace.record(TraceEvent::Nc {
+                    pos,
+                    state,
+                    src,
+                    moved: false,
+                });
                 R::neighbor_changed(self, pos, state, src, ori, false);
                 (after as usize) < Dir::NC_ORDER.len()
             }
@@ -549,6 +569,51 @@ mod tests {
         assert_eq!(centers.len(), 24);
         assert!(centers[..12].iter().all(|p| near(a, *p)));
         assert!(centers[12..].iter().all(|p| near(b, *p)));
+    }
+
+    // 同じ層の先入れ先出しは、更新の形によらない。受け手の口の中で 6 方向の NC・状態を持たせた NC・受け手 1 つの NC・
+    // CU の順に積むと、その順に走る (6 方向の NC は 6 件を走り切ってから次へ進む。V04 §4.4)。
+    #[test]
+    fn same_layer_keeps_the_order_across_update_forms() {
+        let mut lv = level();
+        let lamp = block::REDSTONE_LAMP.default_state();
+        let (c, a, b, d) = (
+            Pos::new(10, 0, 0),
+            Pos::new(20, 0, 0),
+            Pos::new(30, 0, 0),
+            Pos::new(40, 0, 0),
+        );
+        for pos in [a, b, d] {
+            lv.set_state_raw(pos, lamp);
+        }
+        lv.rules.on_nc.insert(
+            P,
+            vec![
+                Act::UpdateNeighbors(c, block::REDSTONE_LAMP),
+                Act::NcWithState(lit_lamp(), a),
+                Act::Nc(b, block::REDSTONE_LAMP),
+                Act::Cu(lit_lamp(), d),
+            ],
+        );
+        lv.neighbor_changed(P, block::STONE, None);
+        let mut expect = vec![P];
+        expect.extend(Dir::NC_ORDER.map(|dir| c.offset(dir)));
+        expect.extend([a, b, d]);
+        let receivers: Vec<Pos> = lv
+            .rules
+            .log
+            .iter()
+            .filter_map(|e| match e {
+                Ev::Nc { pos, .. } | Ev::NcState { pos, .. } => Some(*pos),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(receivers, expect);
+        // 状態を持たせた NC と CU は、積んだ時の状態 (点いたランプ) で呼ばれる。
+        assert!(lv.rules.log.contains(&Ev::NcState {
+            pos: d,
+            state: lit_lamp()
+        }));
     }
 
     // SU の受け手が別の状態を返すと、フラグから 1 を落として書く。NC は出ず、SU は続く (V04 §5.3)。

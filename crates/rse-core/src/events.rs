@@ -75,6 +75,11 @@ impl BlockEvents {
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
+
+    /// 待っているイベントを、配る順 (挿入順) で返す。
+    pub fn iter(&self) -> impl Iterator<Item = &BlockEvent> {
+        self.queue.iter()
+    }
 }
 
 impl<R: Rules> Level<R> {
@@ -87,6 +92,11 @@ impl<R: Rules> Level<R> {
     /// 待っているブロックイベントの数。
     pub fn pending_block_events(&self) -> usize {
         self.events.len()
+    }
+
+    /// 待っているブロックイベントを、配る順で返す。読むだけで、挙動には使わない (状態の要約が読む)。
+    pub fn block_event_queue(&self) -> impl Iterator<Item = BlockEvent> + '_ {
+        self.events.iter().copied()
     }
 
     /// ブロックイベントの相 (V03 §4.2。ServerLevel.runBlockEvents)。空になるまで、先頭から 1 件ずつ回す。
