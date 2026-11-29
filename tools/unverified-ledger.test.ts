@@ -116,7 +116,7 @@ function parseLedger(text: string): { rows: { row: Row; line: number }[]; hits: 
   }
   if (lines[0].trim() !== '[' || lines[lines.length - 1].trim() !== ']') at(1, '1 行目を [、最後の行を ] だけにする (1 件 1 行)')
   const body = lines.slice(1, -1)
-  // 1 行が 1 つの JSON の値として読めるか (1 件の形は rowProblems が見る)
+  // 1 行が 1 つの JSON の値として読めるか (1 件の形は rowProblems が見る)。全部の行が読めれば、行の数と件数は合う
   body.forEach((l, i) => {
     try {
       JSON.parse(l.trim().replace(/,$/, ''))
@@ -124,7 +124,6 @@ function parseLedger(text: string): { rows: { row: Row; line: number }[]; hits: 
       at(i + 2, '1 行に 1 件ずつ書く (1 件を割らない・2 件を並べない・空の行を挟まない)')
     }
   })
-  if (body.length !== all.length) at(1, `行の数 (${body.length}) と件数 (${all.length}) が合わない (1 件 1 行)`)
   const rows: { row: Row; line: number }[] = []
   const seen = new Map<string, number>()
   all.forEach((r: unknown, i) => {
@@ -228,11 +227,12 @@ describe('[要実機] の台帳と UNVERIFIED の印 (19 §7.6)', () => {
     const files = [...tracked]
       .filter(f => f !== SELF && CODE_EXT.some(e => f.endsWith(e)))
       .map(path => ({ path, text: readText(path, unreadable) ?? '' }))
-    // 見張りが空回りしていない (印がある)
-    expect(scanMarks(files).marks.length).toBeGreaterThan(0)
     const hits = [...ledgerHits(ledger, files, tracked), ...unreadable]
     expect(hits, `メモの [要実機] の仮置きは UNVERIFIED(V01-§2.4) の印と台帳の 1 行を持つ (docs/architecture.md §5)\n${hits.join('\n')}`)
       .toEqual([])
+    // 見張りが空回りしていない (Rust と TS のファイルを読んだ)。印の数では見ない (答えが全部出て、印が無くなる時がある)。
+    // 当たりの後に見るので、印を消した・崩した時も、当たりのほうが先に出る
+    expect(files.some(f => f.path.endsWith('.rs')) && files.some(f => f.path.endsWith('.ts'))).toBe(true)
   })
 })
 
