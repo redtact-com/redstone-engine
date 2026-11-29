@@ -1,0 +1,366 @@
+#!/usr/bin/env node
+// ============================================================
+// アプリ (apps/web) を台本どおりに操作して、PR の本文に貼る動作 GIF を撮る (#19)。
+//
+//   npm run demo-gif [-- options]
+//
+// 流れ: npm run build:web → vite preview → chromium (SwiftShader) → 台本 (data-testid と、テスト用の窓口
+// window.__rseTest) → 画面全体のスクリーンショットの列 → gifenc と pngjs で GIF にする。
+//
+// 写す元は redstone-sim の tools/demo (lib.mjs の encodeGif・waitForServer・startAppPreview・launchBrowser と、
+// docs-gif.mjs の台本の撮り方。redstone-sim#70・redstone-sim#326・redstone-sim#434)。この repo の置き場とアプリに合わせて 1 つのファイルにした。
+//
+// - **テクスチャの取れる手元で撮る**。描く側の取り出しが終わってから撮り始め、data-viewer-assets が full でなければ止める
+//   (簡易表示では、ランプの点灯もダストの強さも絵に出ない)。e2e と違い、手元の外を塞がない
+// - 台本の中で、盤面を窓口で確かめ、外れたら止める (絵だけ撮って中身が違う GIF を作らない)
+// - 消えるまでの tick の数は、fixture lamp-off-delay の inputs と expect から作る (レバーを戻した tick からランプが消える tick まで)
+// - tick は +1 tick で進め、連続は使わない (同じ機械で撮り直すと、同じ GIF になる)
+// - CI では回さない (テクスチャを外から取るため)。GIF は PR の本文に raw の URL で貼る物で、README には載せない
+//
+// options:
+//   --out <path>     出力先 (既定 .github/pr-assets/<ブランチ名>/app-flow.gif。HEAD が detached の時は渡さないと止める)
+//   --port <n>       vite preview のポート (既定 4331。e2e の 4330 と別)。もう何かが答えるポートなら止める (別の束を撮らない)
+//   --no-build       今ある apps/web/dist を使う (撮り直しを速くする)。dist が無ければ止める
+//   --frames <dir>   各コマの PNG もこのフォルダに残す (目で確かめる用)
+// ============================================================
+
+import { chromium } from '@playwright/test'
+import gifenc from 'gifenc'
+import { PNG } from 'pngjs'
+import { execSync, spawn } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { get } from 'node:http'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const { GIFEncoder, quantize, applyPalette } = gifenc
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+
+/** 画面の大きさ (頭の非公式の一文を含む画面全体) */
+const WIDTH = 900
+const HEIGHT = 720
+
+/** 回路: レバー → ダスト 6 → ランプ を、盤面の真ん中の列 (z=7) に置く */
+const Z = 7
+const LEVER_X = 3
+const LAMP_X = 10
+
+function parseArgs(argv) {
+  const opts = { out: null, port: 4331, build: true, frames: null }
+  const rest = argv.slice(2)
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]
+    if (a === '--out') opts.out = rest[++i]
+    else if (a === '--port') opts.port = Number.parseInt(rest[++i], 10)
+    else if (a === '--no-build') opts.build = false
+    else if (a === '--frames') opts.frames = rest[++i]
+    else throw new Error(`知らない引数: ${a}`)
+  }
+  if (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535) throw new Error('--port はポートの番号')
+  return opts
+}
+
+/** 今のブランチ名 (出力先のフォルダ名。道筋に使えない字は _ にする)。HEAD が detached なら止める (.github/pr-assets/HEAD/ に書かない) */
+function branchName() {
+  const name = execSync('git rev-parse --abbrev-ref HEAD', { cwd: REPO_ROOT }).toString().trim()
+  if (name === 'HEAD') throw new Error('HEAD が detached なので、出力先のフォルダ名 (ブランチ名) が無い。--out <path> を渡す')
+  return name.replace(/[^\w.\-/]+/g, '_')
+}
+
+/** ランプが消えるまでの tick の数 (fixture lamp-off-delay の、最後の入力の tick から、ランプが消える expect の tick まで) */
+function lampOffDelay() {
+  const f = JSON.parse(readFileSync(join(REPO_ROOT, 'conformance', 'fixtures', 'lamp-off-delay.json'), 'utf-8'))
+  const off = Math.max(...f.inputs.map(i => i.tick))
+  const lampOff = f.expect.find(e => e.changes.some(c => c.block === 'redstone_lamp[lit=false]'))
+  if (lampOff === undefined) throw new Error('lamp-off-delay にランプが消える expect が無い')
+  return lampOff.tick - off
+}
+
+// ── GIF (redstone-sim の tools/demo/lib.mjs の encodeGif。redstone-sim#326) ──
+
+/**
+ * 全部のコマで 1 つのパレットを使い、前のコマと同じ画素を透過にする (dispose 1 で前の絵を残す)。
+ * コマごとに色を数え直すと、同じ背景でも色の番号が揺れて差分が効かない。透過に 1 色使うので、色は 255 にする。
+ * gifenc の writeFrame は左上をいつも 0,0 に書くので、変わった所だけの小さいコマは置けない (全画面のまま書く)
+ */
+function encodeGif(pngs, delays) {
+  const { width, height } = pngs[0]
+  const rgbas = pngs.map(p => new Uint8Array(p.data.buffer, p.data.byteOffset, p.data.length))
+  // パレットは等間隔に 8 枚までを標本にして作る
+  const step = Math.max(1, Math.ceil(rgbas.length / 8))
+  const sample = rgbas.filter((_, i) => i % step === 0)
+  const merged = new Uint8Array(sample.reduce((n, a) => n + a.length, 0))
+  let off = 0
+  for (const a of sample) {
+    merged.set(a, off)
+    off += a.length
+  }
+  const palette = quantize(merged, 255, { format: 'rgb444' })
+  const transparentIndex = palette.length
+  palette.push([0, 0, 0])
+
+  const gif = GIFEncoder()
+  let prev = null
+  for (let i = 0; i < rgbas.length; i++) {
+    const cur = applyPalette(rgbas[i], palette, 'rgb444')
+    if (prev === null) {
+      gif.writeFrame(cur, width, height, { palette, delay: delays[i], repeat: 0 })
+      prev = cur
+      continue
+    }
+    // 透過で潰す前に、次の比べに使う控えを取る
+    const shown = Uint8Array.from(cur)
+    for (let j = 0; j < cur.length; j++) if (cur[j] === prev[j]) cur[j] = transparentIndex
+    gif.writeFrame(cur, width, height, { palette, delay: delays[i], transparent: true, transparentIndex, dispose: 1 })
+    prev = shown
+  }
+  gif.finish()
+  return gif.bytes()
+}
+
+// ── preview とブラウザ (redstone-sim の tools/demo/lib.mjs の waitForServer・startAppPreview・launchBrowser) ──
+
+/** その URL が答えるか (1 回だけ叩く。2 秒で答えなければ答えないとみなす) */
+function answers(url) {
+  return new Promise(res => {
+    const req = get(url, r => {
+      r.destroy()
+      res(true)
+    })
+    req.on('error', () => res(false))
+    req.setTimeout(2000, () => {
+      req.destroy()
+      res(false)
+    })
+  })
+}
+
+/**
+ * preview が答えるまで待つ。preview が答える前に終わったら (ポートの取り合い・特権のポートほか)、その stderr を付けて失敗にする。
+ * dist が無い時の vite preview は終わらずに立ち、404 で答えるので、ここには掛からない (main が先に dist を確かめる)
+ */
+function waitForServer(url, preview, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs
+  return new Promise((res, rej) => {
+    const tick = async () => {
+      const gone = preview.exited()
+      if (gone !== null) {
+        rej(new Error(`preview が答える前に終わった (${gone.code ?? gone.signal}): ${gone.stderr.trim() || '(stderr は空)'}`))
+        return
+      }
+      if (await answers(url)) res()
+      else if (Date.now() > deadline) rej(new Error(`preview が立たない: ${url}`))
+      else setTimeout(tick, 200)
+    }
+    tick()
+  })
+}
+
+/**
+ * apps/web の vite preview を立てる。npm の孫 (vite) が残ってポートを塞がないよう、別のプロセスの組にして組ごと止める。
+ * 返す shutdown は何度呼んでもよい。SIGINT・SIGTERM・SIGHUP と、node の終わりで、同じ後片付けをする
+ * (ブラウザを立てる前に止められても preview を残さない)
+ */
+function startPreview(port) {
+  const preview = spawn(
+    'npm',
+    ['run', 'preview', '-w', '@redstone-engine/web', '--', '--port', String(port), '--strictPort', '--host', '127.0.0.1'],
+    { cwd: REPO_ROOT, stdio: ['ignore', 'ignore', 'pipe'], detached: true },
+  )
+  let stderr = ''
+  preview.stderr.on('data', d => {
+    stderr = (stderr + d).slice(-4000)
+  })
+  let exited = null
+  preview.on('exit', (code, signal) => {
+    exited = { code, signal }
+  })
+  let done = false
+  const shutdown = () => {
+    if (done) return
+    done = true
+    try {
+      process.kill(-preview.pid, 'SIGTERM')
+    } catch {
+      // もう止まっている
+    }
+    preview.stderr.destroy()
+  }
+  process.on('exit', shutdown)
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+    process.on(signal, () => {
+      shutdown()
+      process.exit(code)
+    })
+  }
+  return {
+    baseUrl: `http://127.0.0.1:${port}/`,
+    shutdown,
+    exited: () => (exited === null ? null : { ...exited, stderr }),
+  }
+}
+
+/** chromium (headless・SwiftShader の WebGL。e2e と同じ 5 つの引数。手元の外は塞がない) */
+function launchBrowser() {
+  return chromium.launch({
+    headless: true,
+    args: ['--use-gl=angle', '--use-angle=swiftshader', '--ignore-gpu-blocklist', '--enable-webgl', '--disable-dev-shm-usage'],
+  })
+}
+
+// ── 台本 ─────────────────────────────────────────────────────────────────
+
+/** 窓口でマスを読む (designAt・runAt・drawnAt) */
+const read = (page, reader, pos) => page.evaluate(([r, p]) => window.__rseTest[r](...p), [reader, pos])
+
+/** 外れたら止める */
+async function check(page, what, reader, pos, test) {
+  const got = await read(page, reader, pos)
+  if (!test(got)) throw new Error(`${what}: ${reader}(${pos.join(',')}) が ${got}`)
+}
+
+/** 押す点 (窓口の blockToClient)。null でなく、2 フレーム置いても同じになるまで待つ */
+async function pointOf(page, pos) {
+  for (let i = 0; i < 50; i++) {
+    const a = await page.evaluate(p => window.__rseTest.blockToClient(...p), pos)
+    await twoFrames(page)
+    const b = await page.evaluate(p => window.__rseTest.blockToClient(...p), pos)
+    if (a !== null && b !== null && Math.abs(a.x - b.x) < 0.01 && Math.abs(a.y - b.y) < 0.01) return b
+  }
+  throw new Error(`blockToClient(${pos.join(',')}) が落ち着かない`)
+}
+
+/** 描き終わりを 2 フレーム待つ (rAF が止まっても 300 ms で戻る) */
+const twoFrames = page => page.evaluate(() => new Promise(r => {
+  const t = setTimeout(r, 300)
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    clearTimeout(t)
+    r()
+  }))
+}))
+
+async function clickCell(page, pos) {
+  const p = await pointOf(page, pos)
+  await page.mouse.click(p.x, p.y)
+}
+
+/** 最初の画面 → 2D で置く → 開始 (3D) → レバーを入れて点く → 戻す → +1 tick ずつ消えるまで */
+async function scenario({ page, shot, delay }) {
+  const lever = [LEVER_X, 1, Z]
+  const lamp = [LAMP_X, 1, Z]
+  const dusts = []
+  for (let x = LEVER_X + 1; x < LAMP_X; x++) dusts.push([x, 1, Z])
+
+  await shot('最初の画面', 1200)
+
+  await page.getByTestId('tool-lever').click()
+  await clickCell(page, lever)
+  await check(page, 'レバーを置く', 'designAt', lever, s => s?.startsWith('lever[') === true && s?.includes('powered=false') === true)
+  await shot('レバー', 500)
+  await page.getByTestId('tool-dust').click()
+  for (const pos of dusts) {
+    await clickCell(page, pos)
+    await check(page, 'ダストを置く', 'designAt', pos, s => s?.startsWith('redstone_wire[') === true && s?.includes('power=0') === true)
+    await shot(`ダスト ${pos[0]}`, 180)
+  }
+  await page.getByTestId('tool-lamp').click()
+  await clickCell(page, lamp)
+  await check(page, 'ランプを置く', 'designAt', lamp, s => s === 'redstone_lamp[lit=false]')
+  // 線の向き: 間のダストは東西に繋がる
+  for (const pos of dusts) await check(page, 'ダストの形', 'designAt', pos, s => s?.includes('east=side') === true && s?.includes('west=side') === true)
+  await shot('ランプ', 1000)
+
+  await page.getByTestId('btn-start').click()
+  await page.locator('[data-mode="run"]').waitFor()
+  await page.getByTestId('tick-counter').filter({ hasText: /^tick 0$/ }).waitFor()
+  await check(page, '開始', 'runAt', lamp, s => s === 'redstone_lamp[lit=false]')
+  await shot('開始 (3D)', 1200)
+
+  await clickCell(page, lever)
+  await check(page, 'レバーを入れる', 'runAt', lever, s => s?.includes('powered=true') === true)
+  await check(page, 'ランプが点く', 'runAt', lamp, s => s === 'redstone_lamp[lit=true]')
+  await check(page, 'ランプが点く (描く側)', 'drawnAt', lamp, s => s === 'redstone_lamp[lit=true]')
+  await check(page, 'レバーの隣のダスト', 'runAt', dusts[0], s => s?.includes('power=15') === true)
+  await shot('レバーを入れる → ランプが点く', 1600)
+
+  await clickCell(page, lever)
+  await check(page, 'レバーを戻す', 'runAt', lever, s => s?.includes('powered=false') === true)
+  await check(page, 'レバーを戻した直後', 'runAt', lamp, s => s === 'redstone_lamp[lit=true]')
+  await shot('レバーを戻す', 900)
+
+  for (let t = 1; t <= delay; t++) {
+    await page.getByTestId('btn-step').click()
+    await page.getByTestId('tick-counter').filter({ hasText: new RegExp(`^tick ${t}$`) }).waitFor()
+    const lit = t < delay
+    await check(page, `+1 tick (${t})`, 'runAt', lamp, s => s === `redstone_lamp[lit=${lit}]`)
+    await check(page, `+1 tick (${t}・描く側)`, 'drawnAt', lamp, s => s === `redstone_lamp[lit=${lit}]`)
+    await shot(`+1 tick (${t})`, t === delay ? 2000 : 500)
+  }
+}
+
+async function main() {
+  const opts = parseArgs(process.argv)
+  const outPath = opts.out ? resolve(REPO_ROOT, opts.out) : join(REPO_ROOT, '.github', 'pr-assets', branchName(), 'app-flow.gif')
+  const delay = lampOffDelay()
+
+  if (opts.build) {
+    console.log('[demo-gif] npm run build:web ...')
+    execSync('npm run build:web', { cwd: REPO_ROOT, stdio: 'inherit' })
+  } else if (!existsSync(join(REPO_ROOT, 'apps', 'web', 'dist', 'index.html'))) {
+    // vite preview は dist が無くても立ち、404 で答える (撮る所まで進んでから、準備を待って止まる)
+    throw new Error('--no-build だが apps/web/dist/index.html が無い。先に npm run build:web を回す')
+  }
+  // 前からそのポートで答えるサーバがあれば止める (自分の preview は strictPort で黙って終わり、別の束を撮ってしまう)
+  const url = `http://127.0.0.1:${opts.port}/`
+  if (await answers(url)) throw new Error(`ポート ${opts.port} は使われている (別のサーバの束を撮らない)。止めるか、--port で別のポートを渡す`)
+  console.log(`[demo-gif] vite preview (:${opts.port}) ...`)
+  const preview = startPreview(opts.port)
+  const { baseUrl, shutdown } = preview
+  let browser
+  try {
+    await waitForServer(baseUrl, preview)
+    browser = await launchBrowser()
+    const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: 1, reducedMotion: 'reduce' })
+    const errors = []
+    page.on('pageerror', e => errors.push(e.message))
+
+    await page.goto(baseUrl, { waitUntil: 'load' })
+    await page.locator('[data-engine-state="ready"]').waitFor({ timeout: 30_000 })
+    await page.locator('[data-viewer-status="ready"]').waitFor({ timeout: 60_000 })
+    // 描く側の取り出し (blockstates・models・テクスチャ) が終わってから撮る
+    await page.waitForLoadState('networkidle')
+    const assets = await page.locator('[data-viewer-status]').getAttribute('data-viewer-assets')
+    if (assets !== 'full') {
+      throw new Error(`テクスチャが取れていない (data-viewer-assets=${assets})。テクスチャの取れる手元で撮る`)
+    }
+
+    /** @type {{ png: Buffer, ms: number, label: string }[]} */
+    const frames = []
+    const shot = async (label, ms) => {
+      await twoFrames(page)
+      frames.push({ png: await page.screenshot({ type: 'png' }), ms, label })
+    }
+    await scenario({ page, shot, delay })
+    if (errors.length > 0) throw new Error(`ページの誤り: ${errors.join(' / ')}`)
+
+    if (opts.frames) {
+      const dir = resolve(opts.frames)
+      mkdirSync(dir, { recursive: true })
+      frames.forEach((f, i) => writeFileSync(join(dir, `${String(i).padStart(2, '0')}.png`), f.png))
+    }
+    const bytes = encodeGif(frames.map(f => PNG.sync.read(f.png)), frames.map(f => f.ms))
+    mkdirSync(dirname(outPath), { recursive: true })
+    writeFileSync(outPath, bytes)
+    const seconds = (frames.reduce((n, f) => n + f.ms, 0) / 1000).toFixed(1)
+    console.log(`[demo-gif] ${outPath} (${WIDTH}x${HEIGHT}・${frames.length} コマ・${seconds} 秒・${bytes.length} バイト・ランプは ${delay} tick 後に消えた)`)
+  } finally {
+    if (browser) await browser.close()
+    shutdown()
+  }
+}
+
+main().catch(e => {
+  console.error('[demo-gif] 止めた:', e.message)
+  process.exitCode = 1
+})
