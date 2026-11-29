@@ -96,11 +96,19 @@ const INTEGER_LITERAL = /^-?(?:0|[1-9][0-9]*)$/
 /** 整数の字面でない数 (`8.0`・`-0`・`1e1` ほか) の代わりに置く印。どの型の確かめにも通らない */
 const NOT_INTEGER = Symbol('整数の字面でない数')
 
-/** JSON を読む。整数の字面でない数は NOT_INTEGER にする (冒頭の注) */
+/**
+ * JSON を読む。整数の字面でない数は NOT_INTEGER にする (冒頭の注)。
+ * f64 に収まらない数 (1e400・2e308・309 桁の整数ほか) は、JSON.parse が ±Infinity にする。native の serde_json は、
+ * どの欄の数でも JSON を読む所で断る (読まない欄の description・generated でも) ので、ここで JSON の読めない物として断る。
+ * 文の頭の「JSON が読めない:」は native と同じで、後ろは違う (native は serde_json の文と位置
+ * 「number out of range at line 5 column 16」、こちらは「数が f64 に収まらない (字面)」)。
+ * 下に 0 へ潰れる数 (1e-400) は、両方とも読める (整数の字面でないので、読む欄では断る)
+ */
 function parseJson(json: string): unknown {
   return JSON.parse(json, (_key, value: unknown, context?: { source?: string }) => {
     if (typeof value !== 'number') return value
     const source = context?.source
+    if (!Number.isFinite(value)) throw new Error(`数が f64 に収まらない (${source ?? value})`)
     // 字面を渡さない JSON.parse では、整数の字面かを見分けられない。黙って通さない。
     if (source === undefined) throw new Error('数の字面を読めない (JSON.parse の reviver に source が来ない)')
     return INTEGER_LITERAL.test(source) && source !== '-0' ? value : NOT_INTEGER

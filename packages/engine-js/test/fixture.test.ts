@@ -239,6 +239,26 @@ describe('fixture を wasm で回す', () => {
     }
   })
 
+  // f64 に収まらない数は、どの欄でも JSON を読む所で断る。文の頭の「JSON が読めない:」は同じで、後ろは native が serde_json の文と
+  // 位置、wasm が字面を書く (fixture.ts の parseJson の注)。0 に潰れる数 (1e-400) は、読まない欄なら両方とも通す。
+  it('f64 に収まらない数は、native と同じく JSON を読む所で断る', () => {
+    const values = ['1e400', '2e308', '-1e400', '9'.repeat(309)]
+    const cases = values.flatMap(v => [
+      [`range-ticks-${v.slice(0, 8)}`, small({ TICKS: v }), v] as const,
+      [`range-description-${v.slice(0, 8)}`, small().replace('{', `{"description": ${v}, `), v] as const,
+    ])
+    const fromNative = nativeRefusals(cases.map(([name, json]) => [name, json]))
+    for (const [name, json, v] of cases) {
+      expect(refusal(json), name).toBe(`JSON が読めない: 数が f64 に収まらない (${v})`)
+      expect(fromNative.get(name), name).toMatch(/^JSON が読めない: number out of range at line \d+ column \d+$/)
+    }
+    const underflow = small().replace('{', '{"description": 1e-400, ')
+    const run = nativeJson('underflow-description', underflow)
+    expect(run.status, run.stderr).toBe(0)
+    expect(run.stdout.trimEnd()).toBe(formatReport(runFixtureJson(underflow, engine)))
+    expect(refusal(small({ TICKS: '1e-400' }))).toBe('欄 ticks が 0 以上の整数でない')
+  })
+
   // skipUntil と skipReason を足しても、native と wasm の報告は 1 字も変わらない (比べ方を変えない)。
   // 足した写しは一時フォルダに書き、conformance/fixtures のファイルには触れない。
   // 一致する 4 本に、合わない写し (lamp-off-delay から t14 を抜いた物) を足して見る。印があっても、合わない物は合わないと出す

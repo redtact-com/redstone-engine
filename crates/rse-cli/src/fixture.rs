@@ -25,6 +25,8 @@
 //!   合わなければ、印があっても合わないと出す)。
 //! - 数は整数の字面だけを読む。`8.0`・`-0`・`1e1` は、tick にも座標にも使わずに断る
 //!   (serde_json は 3 つとも浮動小数として読むので、整数として取り出せない)。
+//!   f64 に収まらない数 (`1e400`・`2e308`・309 桁の整数ほか) は、どの欄にあっても、serde_json が JSON を読む所で断る
+//!   (「JSON が読めない: number out of range at line … column …」)。
 //! - `ticks` を超える tick の入力と期待は断る。黙って読み飛ばすと、書いた期待を比べないまま「一致」と出る。
 //! - wasm の実行器 (packages/engine-js/test/fixture.ts) も、同じ物を同じ文で断る。
 
@@ -479,6 +481,11 @@ mod tests {
     /// 替えない穴は既定の値で、既定のままなら一致する (石が 1 つ・t1 に空気を使う・t2 の期待は変化なし)。
     /// wasm の実行器の試験も、同じ形の物を使う。
     fn small(holes: &[(&str, &str)]) -> Result<Report, String> {
+        run_json(&small_json(holes))
+    }
+
+    /// `small` の JSON (回さない)。
+    fn small_json(holes: &[(&str, &str)]) -> String {
         let mut json = String::from(
             r#"{"name":"x","mcVersion":"26.3","ticks":TICKS,"region":{"from":FROM,"to":[1,0,0]},
             "blocks":[{"pos":POS,"block":"stone"}],"inputs":INPUTS,"expect":EXPECT}"#,
@@ -496,7 +503,7 @@ mod tests {
                 .map_or(default, |(_, v)| *v);
             json = json.replace(hole, value);
         }
-        run_json(&json)
+        json
     }
 
     // 読むフォルダの顔ぶれは、SOURCES.md の表と同じ。実行器が 1 本を飛ばしても、表に書き忘れても落ちる。
@@ -753,6 +760,33 @@ mod tests {
         // 負の整数と 0 の字面は読む (領域の外の石は置くだけで、比べない)。
         assert!(small(&[("POS", "[-1,0,-2147483648]")]).unwrap().passed());
         assert!(small(&[("INPUTS", &input("0"))]).unwrap().passed());
+    }
+
+    // f64 に収まらない数は、読む欄 (ticks) でも読まない欄 (description) でも、JSON を読む所で断る。
+    // 下に 0 へ潰れる数 (1e-400) は読める (読む欄では、整数の字面でないので断る)。wasm の実行器の試験も同じ値を見る。
+    #[test]
+    fn numbers_out_of_f64_range_are_refused_when_reading_json() {
+        let huge = "9".repeat(309);
+        for value in ["1e400", "2e308", "-1e400", huge.as_str()] {
+            let in_ticks = small(&[("TICKS", value)]).unwrap_err();
+            let described = run_json(&small_json(&[]).replacen(
+                '{',
+                &format!(r#"{{"description": {value}, "#),
+                1,
+            ));
+            for err in [in_ticks, described.unwrap_err()] {
+                assert!(
+                    err.starts_with("JSON が読めない: number out of range at line "),
+                    "{value}: {err}"
+                );
+            }
+        }
+        assert_eq!(
+            small(&[("TICKS", "1e-400")]).unwrap_err(),
+            "欄 ticks が 0 以上の整数でない"
+        );
+        let described = small_json(&[]).replacen('{', r#"{"description": 1e-400, "#, 1);
+        assert!(run_json(&described).unwrap().passed());
     }
 
     // `ticks` を超える tick の入力と期待は、黙って読み飛ばさずに断る。`ticks` と同じ tick は読む。
