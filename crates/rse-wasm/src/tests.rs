@@ -227,7 +227,7 @@ fn names_resolve_to_the_same_ids_as_the_engine() {
 
 #[test]
 fn bad_names_say_why_and_write_nothing() {
-    assert_eq!(resolve("repeater"), Err(status::UNKNOWN_BLOCK));
+    assert_eq!(resolve("comparator"), Err(status::UNKNOWN_BLOCK));
     assert_eq!(resolve(""), Err(status::UNKNOWN_BLOCK));
     assert_eq!(
         resolve("redstone_lamp[on=true]"),

@@ -6,15 +6,20 @@
 //! - 問い合わせは世界を書き換えない。順は早期終了の位置にしか効かないが、宣言順に揃える (V05 §7.2)。
 //!
 //! 信号は 0〜15 だが、型は i32 のまま持つ (素子のフックが返す値を丸めない)。
-//! ダイオードの側面入力 (getControlInputSignal) は、ダイオードの PR で足す。
+//!
+//! ダイオードの側面の入力 ([`Level::control_input_signal`]) だけは、相手の種類を見る (V05 §4.1)。
+//! 種類は状態表の振る舞いの席 ([`Behavior`]) で引くので、骨格は族の crate を知らないままである。
 
 use crate::level::Level;
 use crate::rules::Rules;
-use crate::state::StateId;
+use crate::state::{Behavior, StateId};
 use rse_java::{Dir, Pos};
 
 /// 信号の最大 (V05 §2.1)。
 pub const MAX_SIGNAL: i32 = 15;
+
+/// ダストの power の、名前順の添字 (east・north・power・south・west。V05 §3.3)。
+const WIRE_POWER: usize = 2;
 
 impl<R: Rules> Level<R> {
     /// 源 `pos` が、読み手へ出す強い信号 (V05 §4.1。SignalGetter.getDirectSignal)。
@@ -75,6 +80,34 @@ impl<R: Rules> Level<R> {
         best
     }
 
+    /// ダイオードの側面の入力 (V05 §4.1 の「getControlInputSignal の手順」。SignalGetter.getControlInputSignal)。
+    /// `pos` はダイオードの左右の隣で、`dir` はダイオードからそこへ向かう向き (読み手から源へ向かう向き。V05 §2.2)。
+    ///
+    /// - `diodes_only` が真 (リピーターのロック。V07 §4.3): 相手がダイオード (リピーターかコンパレーター) の時だけ、
+    ///   その強い信号を読む。ほかは、ダストでも信号源でも 0。
+    /// - 偽 (コンパレーターの側面): レッドストーンブロックは 15。ダストは power をそのまま読み、形も接続の向きも見ない
+    ///   (ダストの信号の口を通らないので、点でも、評価中でも読める)。ほかは、信号源なら強い信号、でなければ 0。
+    ///
+    /// 信号源は強い信号でしか読まない (手順 4) ので、横に置いたレバーやトーチは入力にならない。導体は信号源でないので、
+    /// 強充電されていても 0 である (導体越しには読まない)。
+    pub fn control_input_signal(&self, pos: Pos, dir: Dir, diodes_only: bool) -> i32 {
+        let state = self.world.get(pos);
+        let kind = state.behavior();
+        if diodes_only {
+            return if kind.is_diode() {
+                self.direct_signal(pos, dir)
+            } else {
+                0
+            };
+        }
+        match kind {
+            Behavior::RedstoneBlock => MAX_SIGNAL,
+            Behavior::Wire => state.value(WIRE_POWER) as i32,
+            _ if self.is_signal_source(state) => self.direct_signal(pos, dir),
+            _ => 0,
+        }
+    }
+
     /// 導体か (V05 §4.4)。
     pub fn is_conductor(&self, pos: Pos) -> bool {
         self.world.get(pos).is_conductor()
@@ -90,12 +123,13 @@ impl<R: Rules> Level<R> {
 mod tests {
     use super::*;
     use crate::state::block;
-    use crate::testing::{level, powered_lever, wire_with_power};
+    use crate::testing::{level, powered_lever, powered_repeater, wire_with_power};
     use rse_java::Dir::*;
 
     // テスト用の Rules の信号 (crate::testing):
     // - 入ったレバー: 弱い信号 15 を全方向、強い信号 15 を真下の読み手にだけ (床に置いたレバーの形)
     // - ダスト: 弱い信号 = power を全方向、強い信号は無し
+    // - 入ったリピーター: 弱い信号と強い信号 15 を、問われた向きが facing と同じ時だけ
     const ORIGIN: Pos = Pos::new(0, 0, 0);
 
     // 弱い信号は隣の読み手へ届く。非導体は中継しない。
@@ -201,6 +235,104 @@ mod tests {
         assert!(!lv.has_neighbor_signal(top));
     }
 
+    // 側面の入力の試験では、ダイオードが ORIGIN にいて、東の隣 (SIDE) を読むとする。向きは東。
+
+    const SIDE: Pos = Pos::new(1, 0, 0);
+
+    // 側面の入力は強い信号しか読まない (V05 §4.1 の手順 4)。横に置いたレバーは、信号源で弱い信号を出していても 0。
+    // 強い信号の向きが合う時 (読み手がレバーの取り付け先の側) だけ読める。
+    #[test]
+    fn control_input_ignores_a_lever_beside() {
+        let mut lv = level();
+        lv.set_state_raw(SIDE, powered_lever());
+        assert!(lv.is_signal_source(lv.get_state(SIDE)));
+        assert_eq!(lv.signal(SIDE, East), 15);
+        assert_eq!(lv.control_input_signal(SIDE, East, false), 0);
+        for dir in Dir::HORIZONTAL {
+            assert_eq!(lv.control_input_signal(SIDE, dir, false), 0, "{dir:?}");
+        }
+        assert_eq!(lv.control_input_signal(SIDE, Up, false), 15);
+        // 切れたレバーは、向きが合っても 0。
+        lv.set_state_raw(SIDE, block::LEVER.default_state());
+        assert_eq!(lv.control_input_signal(SIDE, Up, false), 0);
+    }
+
+    // 導体は信号源でないので 0 (V05 §4.1 の手順 4)。強充電されていて、ふつうの読み手には 15 を見せていても読まない。
+    #[test]
+    fn control_input_ignores_conductors() {
+        let mut lv = level();
+        lv.set_state_raw(SIDE, block::STONE.default_state());
+        lv.set_state_raw(SIDE.offset(Up), powered_lever());
+        assert_eq!(lv.direct_signal_to(SIDE), 15);
+        assert_eq!(lv.signal(SIDE, East), 15);
+        assert_eq!(lv.control_input_signal(SIDE, East, false), 0);
+        assert_eq!(lv.control_input_signal(SIDE, East, true), 0);
+        // 空気と、高さの外も 0。
+        assert_eq!(lv.control_input_signal(ORIGIN.offset(West), West, false), 0);
+        assert_eq!(lv.control_input_signal(Pos::new(0, 320, 0), Up, false), 0);
+    }
+
+    // ダストは power をそのまま読む (V05 §4.1 の手順 3)。形が点でも、どの向きから問うても同じ。
+    // テスト用の Rules のダストは強い信号を出さないので、読めているのは信号の口ではなく状態の power である。
+    #[test]
+    fn control_input_reads_wire_power_directly() {
+        assert_eq!(block::REDSTONE_WIRE.prop("power"), Some(WIRE_POWER));
+        assert_eq!(block::REDSTONE_WIRE.behavior(), Behavior::Wire);
+        let mut lv = level();
+        for power in [0, 1, 9, 15] {
+            // 既定の形は点 (四方 none)。
+            let dot = wire_with_power(power);
+            assert!(dot.to_string().contains("east=none,north=none"));
+            lv.set_state_raw(SIDE, dot);
+            assert_eq!(lv.direct_signal(SIDE, East), 0);
+            for dir in Dir::ALL {
+                assert_eq!(
+                    lv.control_input_signal(SIDE, dir, false),
+                    power as i32,
+                    "power {power} {dir:?}"
+                );
+            }
+        }
+    }
+
+    // ダイオード限定 (リピーターのロック。V05 §4.1 の手順 1・V07 §4.3): ダイオードでない物は、ダストでも、
+    // 強い信号の向きが合うレバーでも 0。限定しない時は、同じ物が読める。
+    #[test]
+    fn diodes_only_ignores_everything_but_diodes() {
+        let mut lv = level();
+        lv.set_state_raw(SIDE, wire_with_power(15));
+        assert_eq!(lv.control_input_signal(SIDE, East, false), 15);
+        assert_eq!(lv.control_input_signal(SIDE, East, true), 0);
+        lv.set_state_raw(SIDE, powered_lever());
+        assert_eq!(lv.control_input_signal(SIDE, Up, false), 15);
+        assert_eq!(lv.control_input_signal(SIDE, Up, true), 0);
+    }
+
+    // ダイオード限定で読めるのは、出力がこちらを向いた、入ったダイオードだけ (V07 §4.3 の表)。
+    // 東の隣のリピーターの出力が西 (ORIGIN) を向くのは、その facing が東 (読む向きと同じ) の時。
+    #[test]
+    fn diodes_only_reads_a_diode_facing_this_way() {
+        let mut lv = level();
+        for facing in ["north", "south", "west", "east"] {
+            lv.set_state_raw(SIDE, powered_repeater(facing));
+            let expect = if facing == "east" { 15 } else { 0 };
+            assert_eq!(
+                lv.control_input_signal(SIDE, East, true),
+                expect,
+                "{facing}"
+            );
+            // 限定しない時 (コンパレーターの側面) も、リピーターは信号源なので同じ値になる (手順 4)。
+            assert_eq!(
+                lv.control_input_signal(SIDE, East, false),
+                expect,
+                "{facing}"
+            );
+        }
+        // 入っていないリピーターは 0。
+        lv.set_state_raw(SIDE, StateId::parse("repeater[facing=east]").unwrap());
+        assert_eq!(lv.control_input_signal(SIDE, East, true), 0);
+    }
+
     #[test]
     fn conductor_and_source_flags() {
         let mut lv = level();
@@ -211,5 +343,9 @@ mod tests {
         assert!(lv.is_signal_source(block::REDSTONE_WIRE.default_state()));
         assert!(!lv.is_signal_source(block::STONE.default_state()));
         assert!(!lv.is_signal_source(block::REDSTONE_LAMP.default_state()));
+        // リピーターは、入っていなくても信号源 (V07 §4.1)。非導体。
+        lv.set_state_raw(ORIGIN, block::REPEATER.default_state());
+        assert!(lv.is_signal_source(block::REPEATER.default_state()));
+        assert!(!lv.is_conductor(ORIGIN));
     }
 }

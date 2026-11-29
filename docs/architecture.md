@@ -74,6 +74,11 @@ rse-java → rse-core → rse-blocks-*  ┐
    - 支え (`Rules::can_survive`。BlockBehaviour#canSurvive に当たる。同じ手順 5): その状態がその位置に居られるか。支えの条件を持たない素子は真。
    - どちらも世界を読むだけ (`&Level`) の関数で、族の crate に置く。腕の無い種類は rse-engine の末尾の腕に落ち、
      置く入力は UNIMPLEMENTED になる (黙って違う状態を置かない)。
+   - 置いた後のフック (`Rules::set_placed_by`。Block#setPlacedBy に当たる。同じ手順 8・9。#32): 書き込みが真を返し、
+     読み直した状態が同じ種類のブロックの時だけ、骨格が読み直した状態で呼ぶ。世界を書き換えてよい (ダイオードの設置の予約)。
+     持たない素子は、空の腕を足す。
+   - ダストとの接続 (V06 §4.1) は、腕ではなく状態表の欄 (`BlockDef` の `wire`) で決める。既定 (信号源なら接続) と違う
+     素子だけ、規則を選ぶ。ダストの族は相手の種類を見ない (§2)。
 4. 族の fixture を conformance/fixtures に足し、出どころを SOURCES.md に書く。
 5. 典拠のメモの節を、コメントと PR の本文に書く。
 

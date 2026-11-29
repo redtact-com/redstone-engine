@@ -9,6 +9,7 @@
 //! - 性質は状態ごとの密な表で引く。ビットは別々に持ち、1 つに畳まない (19 §3.1)。
 //!
 //! 表の中身は [`crate::table`] にある。面の支えの列は [`support`] のビットで持つ (V05 §4.7.5)。
+//! ダストの接続先の列は [`wire_connect`] のビットで持つ (V06 §4.1)。
 //! 押し反応の列は、使う素子 (ピストン) が入る PR で足す (値は V05 §4.6.3 にある)。
 
 use crate::table::BLOCKS;
@@ -80,6 +81,62 @@ pub mod support {
     #[inline]
     pub const fn bit(dir: Dir, kind: SupportType) -> u32 {
         1 << (kind as u32 * 6 + dir.index() as u32)
+    }
+}
+
+/// ダストの接続先になるかの規則 (V06 §4.1 の表。BlockBehaviour.shouldRedstoneWireConnectTo の既定と、上書きの 3 通り)。
+///
+/// ブロックごとに 1 つ選ぶ。状態ごとの答え ([`wire_connect`] のビット) は、ここと信号源の印と facing の値から、
+/// ビルドの時に作る。ダストの族は、相手の種類を見ずに [`StateId::connects_to_wire`] で引く
+/// (族どうしは依存しない。docs/architecture.md §2)。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WireConnect {
+    /// 既定: 信号源の印を持つ状態が、向きのある問い合わせにだけ真。
+    Source,
+    /// ダスト: いつも真。向きの無い問い合わせ (斜めの相手) にも真。
+    Always,
+    /// リピーター: 向きが facing と同じか、その逆の時だけ真 (前後の軸。V07 §4.16)。
+    FacingAxis,
+    /// オブザーバー: 向きが facing と同じ時だけ真 (ダストが背面の側にある)。
+    Facing,
+}
+
+/// ダストの接続先のビット (状態ごと。V06 §4.1)。
+///
+/// 下の 6 ビットは、ダストから相手へ向かう方向 (宣言順の番号) ごとの答え。その上の 1 ビットが、向きの無い問い合わせの答え。
+pub mod wire_connect {
+    use super::WireConnect;
+    use rse_java::Dir;
+
+    /// 向きの無い問い合わせ (斜め上と斜め下の相手) に真。
+    pub const NO_DIR: u8 = 1 << 6;
+    /// 6 方向とも真。
+    pub const ALL_DIRS: u8 = (1 << 6) - 1;
+
+    /// 1 つの方向のビット。
+    #[inline]
+    pub const fn bit(dir: Dir) -> u8 {
+        1 << dir.index()
+    }
+
+    /// 規則・信号源の印・facing の値から、1 状態のビットを作る。
+    /// 向きを見る規則を、facing を持たないブロックに付けた表は、ビルドで落とす。
+    pub const fn bits(rule: WireConnect, signal_source: bool, facing: Option<Dir>) -> u8 {
+        match (rule, facing) {
+            (WireConnect::Source, _) => {
+                if signal_source {
+                    ALL_DIRS
+                } else {
+                    0
+                }
+            }
+            (WireConnect::Always, _) => ALL_DIRS | NO_DIR,
+            (WireConnect::FacingAxis, Some(facing)) => bit(facing) | bit(facing.opposite()),
+            (WireConnect::Facing, Some(facing)) => bit(facing),
+            (WireConnect::FacingAxis | WireConnect::Facing, None) => {
+                panic!("向きを見る接続の規則を、facing を持たないブロックに付けた")
+            }
+        }
     }
 }
 
@@ -163,6 +220,12 @@ impl Behavior {
                 | Behavior::ActivatorRail
         )
     }
+
+    /// ダイオードか (V05 §4.1。DiodeBlock.isDiode)。リピーターの側面の入力は、ダイオードだけを読む (V07 §4.3)。
+    #[inline]
+    pub const fn is_diode(self) -> bool {
+        matches!(self, Behavior::Repeater | Behavior::Comparator)
+    }
 }
 
 /// プロパティ 1 つ。値は実機の値の並び (V05 §3.2)。
@@ -182,10 +245,12 @@ pub struct BlockDef {
     /// 既定の状態 (プロパティごとの値の添字)。
     pub default: &'static [u8],
     pub behavior: Behavior,
-    /// 性質のビット。今の 5 種は状態によらない。状態で割れるブロックは、生成器が状態ごとの表を作る。
+    /// 性質のビット。今の表のブロックは状態によらない。状態で割れるブロックは、生成器が状態ごとの表を作る。
     pub flags: u16,
-    /// 面の支えのビット ([`support`])。今の 5 種は状態によらない (V05 §4.7.5 の表)。
+    /// 面の支えのビット ([`support`])。今の表のブロックは状態によらない (V05 §4.7.5 の表)。
     pub support: u32,
+    /// ダストの接続先になるかの規則 (V06 §4.1)。状態ごとの答えは、facing の値と合わせてビルドの時に作る。
+    pub wire: WireConnect,
 }
 
 /// ブロックの数。
@@ -254,6 +319,102 @@ static STATE_SUPPORT: [u32; STATE_COUNT] = {
     out
 };
 
+const fn str_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// 方向の名前 (blockstate の値)。並びは宣言順 ([`Dir::ALL`])。
+const DIR_NAMES: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
+
+/// ブロックの facing の桁。混合基数の中の重みと、値の添字ごとの方向。
+/// 値の並びはプロパティごとに違う (V05 §3.2) ので、方向は値の名前から引いて持つ。
+#[derive(Clone, Copy)]
+struct FacingDigit {
+    weight: usize,
+    count: usize,
+    /// 値の添字 → 方向。使うのは先頭の `count` 個。
+    dirs: [Dir; 6],
+}
+
+impl FacingDigit {
+    /// ブロックの facing の桁を求める。facing を持たないブロックは `None`。
+    /// 名前を文字で比べるのはここだけで、ブロックにつき 1 回で済む。
+    const fn of(def: &BlockDef) -> Option<FacingDigit> {
+        // 末尾のプロパティが最下位の桁 (V05 §3.3 の 2)。
+        let mut weight = 1;
+        let mut p = def.props.len();
+        while p > 0 {
+            p -= 1;
+            let prop = &def.props[p];
+            if str_eq(prop.name, "facing") {
+                let count = prop.values.len();
+                assert!(count <= 6, "facing の値が 6 個を超えた");
+                let mut dirs = [Dir::Down; 6];
+                let mut v = 0;
+                while v < count {
+                    let mut d = 0;
+                    while !str_eq(prop.values[v], DIR_NAMES[d]) {
+                        d += 1;
+                        assert!(d < DIR_NAMES.len(), "facing の値が方向の名前でない");
+                    }
+                    dirs[v] = Dir::ALL[d];
+                    v += 1;
+                }
+                return Some(FacingDigit {
+                    weight,
+                    count,
+                    dirs,
+                });
+            }
+            weight *= prop.values.len();
+        }
+        None
+    }
+
+    /// ブロックの中の添字 `index` の状態の、facing の方向。割り算と表引きだけ。
+    const fn dir(&self, index: usize) -> Dir {
+        self.dirs[index / self.weight % self.count]
+    }
+}
+
+/// 状態 → ダストの接続先のビット。
+///
+/// ブロックごとに回す。facing の桁はブロックにつき 1 回だけ求め、状態ごとには割り算と表引きだけにする
+/// (表が大きくなっても、ビルドの時の計算が状態の数に比例するだけで済む)。
+static STATE_WIRE: [u8; STATE_COUNT] = {
+    let mut out = [0u8; STATE_COUNT];
+    let mut b = 0;
+    while b < BLOCK_COUNT {
+        let def = &BLOCKS[b];
+        let source = def.flags & flag::SIGNAL_SOURCE != 0;
+        let digit = FacingDigit::of(def);
+        let base = BASES[b] as usize;
+        let count = BASES[b + 1] as usize - base;
+        let mut i = 0;
+        while i < count {
+            let facing = match &digit {
+                Some(digit) => Some(digit.dir(i)),
+                None => None,
+            };
+            out[base + i] = wire_connect::bits(def.wire, source, facing);
+            i += 1;
+        }
+        b += 1;
+    }
+    out
+};
+
 /// ブロックの同一性。名前ごとに 1 つ (19 §3.1)。
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct BlockId(pub u16);
@@ -262,7 +423,7 @@ pub struct BlockId(pub u16);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct StateId(pub u16);
 
-/// 縦切りの 5 種の BlockId。
+/// 表のブロックの BlockId (縦切りの 5 種と、リピーター)。
 pub mod block {
     use super::BlockId;
     pub const AIR: BlockId = BlockId(0);
@@ -270,6 +431,7 @@ pub mod block {
     pub const LEVER: BlockId = BlockId(2);
     pub const REDSTONE_WIRE: BlockId = BlockId(3);
     pub const REDSTONE_LAMP: BlockId = BlockId(4);
+    pub const REPEATER: BlockId = BlockId(5);
 }
 
 impl BlockId {
@@ -367,6 +529,21 @@ impl StateId {
     #[inline]
     pub fn is_face_sturdy(self, dir: Dir, kind: SupportType) -> bool {
         STATE_SUPPORT[self.0 as usize] & support::bit(dir, kind) != 0
+    }
+
+    /// ダストの接続先になるか (V06 §4.1。BlockBehaviour.shouldRedstoneWireConnectTo)。
+    /// `dir` はダストから、この状態のブロックへ向かう方向。斜めの相手を調べる問い合わせは向き無し (`None`) で、
+    /// 真になるのはダストだけ。
+    ///
+    /// 表の値で、世界を読まない。既定の規則が見る信号源の印も表の値である。信号源の印が評価中だけ偽になる
+    /// ダスト (V05 §7.2) は「いつも真」の規則なので、評価中かどうかは答えに効かない。
+    #[inline]
+    pub fn connects_to_wire(self, dir: Option<Dir>) -> bool {
+        let bit = match dir {
+            Some(dir) => wire_connect::bit(dir),
+            None => wire_connect::NO_DIR,
+        };
+        STATE_WIRE[self.0 as usize] & bit != 0
     }
 
     #[inline]
@@ -481,17 +658,25 @@ mod tests {
     use alloc::string::ToString;
 
     #[test]
-    fn five_blocks_in_fixed_order() {
+    fn blocks_in_fixed_order() {
         let names: Vec<&str> = BLOCKS.iter().map(|b| b.name).collect();
         assert_eq!(
             names,
-            ["air", "stone", "lever", "redstone_wire", "redstone_lamp"]
+            [
+                "air",
+                "stone",
+                "lever",
+                "redstone_wire",
+                "redstone_lamp",
+                "repeater"
+            ]
         );
         assert_eq!(block::AIR.name(), "air");
         assert_eq!(block::STONE.name(), "stone");
         assert_eq!(block::LEVER.name(), "lever");
         assert_eq!(block::REDSTONE_WIRE.name(), "redstone_wire");
         assert_eq!(block::REDSTONE_LAMP.name(), "redstone_lamp");
+        assert_eq!(block::REPEATER.name(), "repeater");
         assert_eq!(StateId::AIR, block::AIR.default_state());
     }
 
@@ -503,7 +688,8 @@ mod tests {
         assert_eq!(block::LEVER.state_count(), 24);
         assert_eq!(block::REDSTONE_WIRE.state_count(), 1296);
         assert_eq!(block::REDSTONE_LAMP.state_count(), 2);
-        assert_eq!(STATE_COUNT, 1 + 1 + 24 + 1296 + 2);
+        assert_eq!(block::REPEATER.state_count(), 64);
+        assert_eq!(STATE_COUNT, 1 + 1 + 24 + 1296 + 2 + 64);
     }
 
     // 表の書き方の決まり: プロパティは名前の辞書順で、既定の値は範囲の内 (V05 §3.3 の 1)。
@@ -575,6 +761,39 @@ mod tests {
         assert_eq!(StateId::AIR.to_string(), "air");
     }
 
+    // リピーターの行 (V07 §3.1・V05 §3.4): プロパティは名前順に delay・facing・locked・powered で 64 状態。
+    // 既定は delay 1・north・false・false。添字は 0×16 + 0×4 + 1×2 + 1 = 3。
+    #[test]
+    fn repeater_row_matches_notes() {
+        let repeater = block::REPEATER;
+        let props: Vec<&str> = repeater.def().props.iter().map(|p| p.name).collect();
+        assert_eq!(props, ["delay", "facing", "locked", "powered"]);
+        assert_eq!(
+            repeater.default_state().to_string(),
+            "repeater[delay=1,facing=north,locked=false,powered=false]"
+        );
+        assert_eq!(repeater.default_state().index_in_block(), 3);
+        assert_eq!(
+            repeater.first_state().to_string(),
+            "repeater[delay=1,facing=north,locked=true,powered=true]"
+        );
+        // 末尾の状態は、どのプロパティも最後の値。水平の向きの値の並びは北・南・西・東 (V05 §3.2)。
+        assert_eq!(
+            StateId(repeater.first_state().0 + 63).to_string(),
+            "repeater[delay=4,facing=east,locked=false,powered=false]"
+        );
+        // 遅延の切り替えは 1 → 2 → 3 → 4 → 1 (V05 §3.2 の cycle)。
+        let delay = repeater.prop("delay").unwrap();
+        let mut state = repeater.default_state();
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            seen.push(state.value_name(delay));
+            state = state.cycle(delay);
+        }
+        assert_eq!(seen, ["1", "2", "3", "4", "1"]);
+        assert_eq!(repeater.behavior(), Behavior::Repeater);
+    }
+
     // 全状態で、値を読む → 同じ値で作り直す、が元に戻る。差し替えはその桁だけを変える。
     #[test]
     fn digits_round_trip_for_every_state() {
@@ -626,7 +845,7 @@ mod tests {
 
     #[test]
     fn parse_rejects_unknown() {
-        assert_eq!(StateId::parse("repeater"), Err(ParseError::UnknownBlock));
+        assert_eq!(StateId::parse("comparator"), Err(ParseError::UnknownBlock));
         assert_eq!(
             StateId::parse("redstone_lamp[power=1]"),
             Err(ParseError::UnknownProperty)
@@ -660,7 +879,7 @@ mod tests {
 
     // 性質のビット (V05 §4.3・§4.4・§4.7)。
     #[test]
-    fn flags_of_five_blocks() {
+    fn flags_of_blocks() {
         let air = StateId::AIR;
         let stone = block::STONE.default_state();
         let lever = block::LEVER.default_state();
@@ -678,6 +897,13 @@ mod tests {
         assert_eq!(wire.behavior(), Behavior::Wire);
         assert_eq!(lamp.behavior(), Behavior::Lamp);
         assert_eq!(stone.behavior(), Behavior::Inert);
+        // リピーターの 64 状態: 信号源 (powered によらない。V07 §4.1)。当たり判定は薄い板なので非導体で、
+        // legacy solid も偽 (V05 §4.4.1・§4.7.2)。BE もアナログ出力も持たない。置き換えられない。
+        let repeater = block::REPEATER;
+        for i in 0..repeater.state_count() {
+            let state = StateId(repeater.first_state().0 + i);
+            assert_eq!(state.flags(), flag::SIGNAL_SOURCE, "{state}");
+        }
     }
 
     // 一覧は 1 ビットずつで、番号の順に隙間なく並ぶ。表のどの状態の性質も、一覧のビットだけでできている。
@@ -693,12 +919,18 @@ mod tests {
 
     // 面の支え (V05 §4.7.5 の「縦切りの 5 種の値」)。
     // 石とランプは 6 面 × 3 種とも真。空気・レバー (24 状態)・ダスト (1296 状態) は 18 個とも偽。
+    // リピーター (64 状態) は、下面の 3 種だけが真 (table.rs の UNVERIFIED の仮の値)。
     #[test]
-    fn face_support_of_five_blocks() {
+    fn face_support_of_blocks() {
         for s in 0..STATE_COUNT as u16 {
             let state = StateId(s);
-            let expect = matches!(state.block(), block::STONE | block::REDSTONE_LAMP);
+            let block = state.block();
             for dir in Dir::ALL {
+                let expect = match block {
+                    block::STONE | block::REDSTONE_LAMP => true,
+                    block::REPEATER => dir == Dir::Down,
+                    _ => false,
+                };
                 for kind in [SupportType::Full, SupportType::Center, SupportType::Rigid] {
                     assert_eq!(state.is_face_sturdy(dir, kind), expect, "{state} {dir:?}");
                 }
@@ -715,9 +947,167 @@ mod tests {
         assert_eq!(seen, support::ALL);
     }
 
+    // 接続先の規則からビットを作る (V06 §4.1 の表の 4 行)。
+    #[test]
+    fn wire_connect_bits_follow_the_rules() {
+        use wire_connect::{ALL_DIRS, NO_DIR, bit, bits};
+        // 既定: 信号源なら 6 方向。向き無しは偽。facing は見ない。
+        for facing in [None, Some(Dir::North)] {
+            assert_eq!(bits(WireConnect::Source, true, facing), ALL_DIRS);
+            assert_eq!(bits(WireConnect::Source, false, facing), 0);
+        }
+        // ダスト: 信号源の印によらず、向き無しも真。
+        for source in [true, false] {
+            assert_eq!(bits(WireConnect::Always, source, None), ALL_DIRS | NO_DIR);
+        }
+        for facing in Dir::ALL {
+            // リピーター: facing とその逆だけ。信号源の印は見ない。
+            assert_eq!(
+                bits(WireConnect::FacingAxis, true, Some(facing)),
+                bit(facing) | bit(facing.opposite())
+            );
+            assert_eq!(
+                bits(WireConnect::FacingAxis, false, Some(facing)),
+                bits(WireConnect::FacingAxis, true, Some(facing))
+            );
+            // オブザーバー: facing だけ。
+            assert_eq!(bits(WireConnect::Facing, true, Some(facing)), bit(facing));
+        }
+        // ビットは 7 個で、重ならない。
+        let dirs = Dir::ALL.iter().fold(0, |acc, d| {
+            assert_eq!(acc & bit(*d), 0);
+            acc | bit(*d)
+        });
+        assert_eq!(dirs, ALL_DIRS);
+        assert_eq!(ALL_DIRS & NO_DIR, 0);
+    }
+
+    // 行の規則は、振る舞いの種類から決まる (V06 §4.1 の表): ダストは「いつも」、リピーターは「前後の軸」、
+    // オブザーバーは「facing だけ」、ほかは既定。行を足す時に、規則を付け忘れた・付け違えた表を落とす。
+    #[test]
+    fn wire_rule_follows_the_behavior() {
+        for def in &BLOCKS {
+            let expect = match def.behavior {
+                Behavior::Wire => WireConnect::Always,
+                Behavior::Repeater => WireConnect::FacingAxis,
+                Behavior::Observer => WireConnect::Facing,
+                _ => WireConnect::Source,
+            };
+            assert_eq!(def.wire, expect, "{}", def.name);
+        }
+    }
+
+    // facing の桁: 値の名前から引いた方向が、名前のとおりである。リピーターの全状態で、状態の文字列の facing と比べる
+    // (前後の軸のビットは北と南を入れ替えても同じなので、列の試験では名前と方向の対応が固まらない)。
+    #[test]
+    fn facing_digit_maps_names_to_directions() {
+        let repeater = block::REPEATER;
+        let facing = repeater.prop("facing").unwrap();
+        let digit = FacingDigit::of(repeater.def()).unwrap();
+        assert_eq!((digit.weight, digit.count), (4, 4));
+        for i in 0..repeater.state_count() {
+            let state = StateId(repeater.first_state().0 + i);
+            let expect = match state.value_name(facing) {
+                "north" => Dir::North,
+                "south" => Dir::South,
+                "west" => Dir::West,
+                "east" => Dir::East,
+                other => panic!("{other}"),
+            };
+            assert_eq!(digit.dir(i as usize), expect, "{state}");
+        }
+        // 名前の表は、方向の宣言順と同じ並び。
+        assert_eq!(DIR_NAMES.len(), Dir::ALL.len());
+        for (name, dir) in DIR_NAMES.iter().zip(Dir::ALL) {
+            assert_eq!(*name, format!("{dir:?}").to_lowercase());
+        }
+        // レバーの facing も水平の 4 値。facing を持たないブロックには桁が無い。
+        assert!(FacingDigit::of(block::LEVER.def()).is_some());
+        assert!(FacingDigit::of(block::STONE.def()).is_none());
+        assert!(FacingDigit::of(block::REDSTONE_WIRE.def()).is_none());
+    }
+
+    // 規則が既定か「いつも」の行 (縦切りの 5 種) の接続先は、列にする前の式のまま (V06 §4.1): ダストはいつも真。
+    // ほかは、信号源の印を持ち、向きがある時だけ真。レバーは 6 方向とも真で、空気・石・ランプはどれも偽。
+    // 向きを見る規則の行 (リピーター・オブザーバー) は、この式に当たらないので外す。
+    #[test]
+    fn wire_connections_of_five_blocks_are_unchanged() {
+        let dirs = || Dir::ALL.into_iter().map(Some).chain([None]);
+        let mut blocks = Vec::new();
+        for s in 0..STATE_COUNT as u16 {
+            let state = StateId(s);
+            if !matches!(
+                state.block().def().wire,
+                WireConnect::Source | WireConnect::Always
+            ) {
+                continue;
+            }
+            if !blocks.contains(&state.block()) {
+                blocks.push(state.block());
+            }
+            for dir in dirs() {
+                let expect = state.block() == block::REDSTONE_WIRE
+                    || (dir.is_some() && state.has(flag::SIGNAL_SOURCE));
+                assert_eq!(state.connects_to_wire(dir), expect, "{state} {dir:?}");
+            }
+        }
+        assert!(block::LEVER.default_state().connects_to_wire(Some(Dir::Up)));
+        assert_eq!(
+            blocks,
+            [
+                block::AIR,
+                block::STONE,
+                block::LEVER,
+                block::REDSTONE_WIRE,
+                block::REDSTONE_LAMP
+            ]
+        );
+        assert!(!block::LEVER.default_state().connects_to_wire(None));
+        assert!(
+            !block::STONE
+                .default_state()
+                .connects_to_wire(Some(Dir::East))
+        );
+    }
+
+    // リピーターの 64 状態のどれでも、接続するのは facing の軸の 2 方向だけ (V06 §4.1・V07 §4.16)。
+    // 上下と向き無しは偽。delay・locked・powered は効かない。
+    #[test]
+    fn repeater_connects_to_wire_on_its_facing_axis_only() {
+        let repeater = block::REPEATER;
+        let facing = repeater.prop("facing").unwrap();
+        let mut seen = 0;
+        for i in 0..repeater.state_count() {
+            let state = StateId(repeater.first_state().0 + i);
+            let axis = match state.value_name(facing) {
+                "north" | "south" => [Dir::North, Dir::South],
+                "west" | "east" => [Dir::West, Dir::East],
+                other => panic!("{other}"),
+            };
+            for dir in Dir::ALL {
+                assert_eq!(
+                    state.connects_to_wire(Some(dir)),
+                    axis.contains(&dir),
+                    "{state} {dir:?}"
+                );
+            }
+            assert!(!state.connects_to_wire(None), "{state}");
+            seen += 1;
+        }
+        assert_eq!(seen, 64);
+    }
+
     #[test]
     fn rail_kinds() {
         assert!(Behavior::Rail.is_rail() && Behavior::DetectorRail.is_rail());
         assert!(!Behavior::Wire.is_rail() && !Behavior::Inert.is_rail());
+    }
+
+    // ダイオードはリピーターとコンパレーターだけ (V05 §4.1)。
+    #[test]
+    fn diode_kinds() {
+        assert!(Behavior::Repeater.is_diode() && Behavior::Comparator.is_diode());
+        assert!(!Behavior::Wire.is_diode() && !Behavior::Observer.is_diode());
+        assert!(!Behavior::Torch.is_diode() && !Behavior::RedstoneBlock.is_diode());
     }
 }

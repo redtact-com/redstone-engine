@@ -246,7 +246,7 @@ describe('wasm の読み込み', () => {
 describe('状態表', () => {
   it('全部の StateId が、名前を通して往復する (表でも wasm でも)', () => {
     const t = engine.states
-    expect(t.size).toBe(1 + 1 + 24 + 1296 + 2)
+    expect(t.size).toBe(1 + 1 + 24 + 1296 + 2 + 64)
     for (let id = 0; id < t.size; id++) {
       const name = t.name(id)
       expect(t.id(name)).toBe(id)
@@ -293,11 +293,11 @@ describe('名前の解決', () => {
       const got = engine.tryResolve(name)
       return got.ok ? 'ok' : statusNames(got.status)
     }
-    expect(why('repeater')).toEqual(['UNKNOWN_BLOCK'])
+    expect(why('comparator')).toEqual(['UNKNOWN_BLOCK'])
     expect(why('redstone_lamp[on=true]')).toEqual(['UNKNOWN_PROPERTY'])
     expect(why('redstone_lamp[lit=yes]')).toEqual(['UNKNOWN_VALUE'])
     expect(why('redstone_lamp[lit=true')).toEqual(['SYNTAX'])
-    expect(thrownStatus(() => engine.resolve('repeater'))).toBe(STATUS.UNKNOWN_BLOCK)
+    expect(thrownStatus(() => engine.resolve('comparator'))).toBe(STATUS.UNKNOWN_BLOCK)
     // 長い名前でも作業領域を広げて渡す。
     expect(why(`stone${'x'.repeat(100_000)}`)).toEqual(['UNKNOWN_BLOCK'])
   })

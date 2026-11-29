@@ -7,7 +7,7 @@
 //!
 //! | モジュール | 中身 | 典拠 |
 //! |---|---|---|
-//! | [`state`]・[`table`] | StateId・BlockId・性質のビット・混合基数・縦切りの 5 種の表 | V05・19 §3.1 |
+//! | [`state`]・[`table`] | StateId・BlockId・性質のビット・混合基数・ダストの接続先の列・手で書いた表 (縦切りの 5 種とリピーター) | V05・19 §3.1 |
 //! | [`world`] | セクションと格子・読み書き・変化の記録 | 19 §3.2・§3.8 |
 //! | [`level`] | 世界 1 つ分の状態 (`Level<R: Rules>`) | docs/architecture.md §3 |
 //! | [`rules`] | 振る舞いの振り分けの口 | 19 §2.4 |
@@ -16,8 +16,8 @@
 //! | [`ticks`] | 予約 tick (2 層・予約順・重複の抑止) | V02・19 §3.4 |
 //! | [`events`] | ブロックイベント (挿入順の列) | V03・19 §3.5 |
 //! | [`phases`] | 相の表と 1 tick・凍結 | V01 §2.3・§7.1・19 §4.1 |
-//! | [`input`] | tick の外の入力と区間の印。使う・置く・壊す | V01 §2.4・§4.10・19 §4.1・V04 §4.13・§4.14・§4.10・V06 §4.14 |
-//! | [`signal`] | 信号の問い合わせ (弱い・強い・導体) | V05 §2.3・§4.1 |
+//! | [`input`] | tick の外の入力と区間の印。使う・置く (置いた後のフックまで)・壊す | V01 §2.4・§4.10・19 §4.1・V04 §4.13・§4.14・§4.10・V06 §4.14 |
+//! | [`signal`] | 信号の問い合わせ (弱い・強い・導体・ダイオードの側面の入力) | V05 §2.3・§4.1・V07 §4.3 |
 //! | [`status`] | 状態コード | 19 §2.5 |
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
@@ -49,7 +49,7 @@ pub use phases::{PHASES, Phase};
 pub use rse_java::{Dir, JavaHashSet, Pos};
 pub use rules::{Placement, Rules};
 pub use set_block::UpdateFlags;
-pub use state::{Behavior, BlockId, StateId, SupportType};
+pub use state::{Behavior, BlockId, StateId, SupportType, WireConnect};
 pub use status::Status;
 pub use ticks::TickPriority;
 pub use update::Orientation;

@@ -125,6 +125,9 @@ impl Rules for Bench {
         }
     }
 
+    // 族の 3 素子と石は、置いた後のフックを持たない (V04 §4.13 の表)。
+    fn set_placed_by(_lv: &mut Level<Self>, _pos: Pos, _state: StateId) {}
+
     fn signal(lv: &Level<Self>, pos: Pos, state: StateId, dir: Dir) -> i32 {
         match state.behavior() {
             Behavior::Wire => wire::signal(lv, pos, state, dir),
