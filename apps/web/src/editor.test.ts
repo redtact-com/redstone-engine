@@ -25,7 +25,7 @@ interface FixtureJson {
 const readFixture = (name: string) => JSON.parse(readFileSync(new URL(`${name}.json`, FIXTURES), 'utf-8')) as FixtureJson
 
 /** fixture のブロックの名前 → 置く道具 */
-const TOOL_OF: Record<string, Tool> = { lever: 'lever', redstone_wire: 'dust', redstone_lamp: 'lamp' }
+const TOOL_OF: Record<string, Tool> = { lever: 'lever', stone_button: 'button', redstone_wire: 'dust', redstone_lamp: 'lamp' }
 
 /** 入力の種類の番号 (engine-js の INPUT_KIND) */
 const KIND_PLACE = 2
@@ -117,7 +117,7 @@ describe('編集の流れ (editor.ts)', () => {
     editor.dispose()
   })
 
-  for (const name of ['lever-wire-lamp', 'lamp-off-delay']) {
+  for (const name of ['lever-wire-lamp', 'lamp-off-delay', 'stone-button']) {
     it(`道具で置いた盤面が ${name} の初めの盤面を region の中で文字列まで再現する (並べる順を逆にしても)`, async () => {
       const f = readFixture(name)
       for (const reverse of [false, true]) {

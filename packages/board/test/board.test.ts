@@ -8,6 +8,7 @@ import {
 
 const LEVER_OFF = 'lever[face=floor,facing=north,powered=false]'
 const LEVER_ON = 'lever[face=floor,facing=north,powered=true]'
+const BUTTON = (name: string, powered: boolean) => `${name}[face=floor,facing=north,powered=${powered}]`
 const DUST_DOT = 'redstone_wire[east=none,north=none,power=0,south=none,west=none]'
 const DUST_LINE = (power: number) => `redstone_wire[east=side,north=none,power=${power},south=none,west=side]`
 const LAMP = (lit: boolean) => `redstone_lamp[lit=${lit}]`
@@ -48,7 +49,7 @@ describe('範囲と床', () => {
   })
 
   it('原点は fixture と同じ: fixture の回路は盤面の範囲に収まり、床の段は石・素子の段は y=1', () => {
-    for (const name of ['lever-wire-lamp', 'lamp-off-delay']) {
+    for (const name of ['lever-wire-lamp', 'lamp-off-delay', 'stone-button']) {
       const fx = fixture(name)
       expect(fx.region.from).toEqual([0, 0, 0])
       for (const { pos: [x, y, z], block } of fx.blocks) {
@@ -220,16 +221,18 @@ describe('エンジンへ読み込む列 (cellsToLoad)', () => {
 })
 
 describe('道具ごとの置きたい状態', () => {
-  it('道具はレバー・ダスト・ランプ・消しゴムの順で、置く道具は状態の文字列を持つ', () => {
-    expect(TOOLS).toEqual(['lever', 'dust', 'lamp', 'eraser'])
-    expect(PLACE_STATES).toEqual({ lever: LEVER_OFF, dust: DUST_DOT, lamp: LAMP(false) })
+  it('道具はレバー・ボタン・ダスト・ランプ・消しゴムの順で、置く道具は状態の文字列を持つ', () => {
+    expect(TOOLS).toEqual(['lever', 'button', 'dust', 'lamp', 'eraser'])
+    expect(PLACE_STATES).toEqual({ lever: LEVER_OFF, button: BUTTON('stone_button', false), dust: DUST_DOT, lamp: LAMP(false) })
     expect(Object.isFrozen(TOOLS) && Object.isFrozen(PLACE_STATES)).toBe(true)
   })
 
-  it('レバーの文字列は fixture と同じ', () => {
+  it('レバーとボタンの文字列は fixture と同じ', () => {
     for (const name of ['lever-wire-lamp', 'lamp-off-delay']) {
       expect(fixture(name).blocks.filter(b => b.block.startsWith('lever')).map(b => b.block)).toEqual([PLACE_STATES.lever])
     }
+    expect(fixture('stone-button').blocks.filter(b => b.block.startsWith('stone_button')).map(b => b.block))
+      .toEqual([PLACE_STATES.button])
   })
 
   it('どれもプロパティを名前順で全部書き、minecraft: を付けない (StateTable.name の形)', () => {
@@ -264,8 +267,9 @@ describe('道具ごとの置きたい状態', () => {
     }
     expect(defaultOf('redstone_wire')).toBe(PLACE_STATES.dust)
     expect(defaultOf('redstone_lamp')).toBe(PLACE_STATES.lamp)
-    // レバーの既定は壁置き (V09 §3.1)。床置きを書いているので既定とは違う
+    // レバーとボタンの既定は壁置き (V09 §3.1)。床置きを書いているので既定とは違う
     expect(defaultOf('lever')).not.toBe(PLACE_STATES.lever)
+    expect(defaultOf('stone_button')).not.toBe(PLACE_STATES.button)
   })
 })
 
@@ -305,8 +309,12 @@ describe('見る (名前の一覧・全部切れか)', () => {
     expect(isAllOff(boardWith({ '0,1,0': LEVER_OFF, '1,1,0': DUST_LINE(0), '2,1,0': DUST_DOT, '3,1,0': LAMP(false) }))).toBe(true)
   })
 
-  it('1 つでも点いていれば false (レバーの powered=true・ダストの power が 0 でない・ランプの lit=true)', () => {
+  it('1 つでも点いていれば false (レバーとボタンの powered=true・ダストの power が 0 でない・ランプの lit=true)', () => {
     expect(isAllOff(boardWith({ '0,1,0': LEVER_ON }))).toBe(false)
+    for (const name of ['stone_button', 'oak_button']) {
+      expect(isAllOff(boardWith({ '0,1,0': BUTTON(name, true) })), name).toBe(false)
+      expect(isAllOff(boardWith({ '0,1,0': BUTTON(name, false) })), name).toBe(true)
+    }
     expect(isAllOff(boardWith({ '1,1,0': DUST_LINE(1) }))).toBe(false)
     expect(isAllOff(boardWith({ '1,1,0': DUST_LINE(15) }))).toBe(false)
     expect(isAllOff(boardWith({ '2,1,0': LAMP(true) }))).toBe(false)
@@ -319,7 +327,7 @@ describe('見る (名前の一覧・全部切れか)', () => {
   })
 
   it('ほかのブロックの powered・lit は見ない', () => {
-    expect(isAllOff(boardWith({ '0,1,0': 'stone_button[face=floor,facing=north,powered=true]', '1,1,0': 'furnace[facing=north,lit=true]' })))
+    expect(isAllOff(boardWith({ '0,1,0': 'note_block[instrument=harp,note=0,powered=true]', '1,1,0': 'furnace[facing=north,lit=true]' })))
       .toBe(true)
   })
 })

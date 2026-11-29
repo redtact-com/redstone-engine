@@ -60,7 +60,7 @@ export interface EditorSnapshot {
 export type EditResult = 'changed' | 'unchanged' | 'same' | 'refused'
 
 /** 道具の名前 (画面の道具の棚と状態の行で使う。ここ 1 か所だけに置く) */
-export const TOOL_LABELS: Readonly<Record<Tool, string>> = Object.freeze({ lever: 'レバー', dust: 'ダスト', lamp: 'ランプ', eraser: '消しゴム' })
+export const TOOL_LABELS: Readonly<Record<Tool, string>> = Object.freeze({ lever: 'レバー', button: 'ボタン', dust: 'ダスト', lamp: 'ランプ', eraser: '消しゴム' })
 
 export class Editor {
   readonly #source: EngineSource

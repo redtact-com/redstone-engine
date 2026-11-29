@@ -13,11 +13,17 @@
 // - **テクスチャの取れる手元で撮る**。描く側の取り出しが終わってから撮り始め、data-viewer-assets が full でなければ止める
 //   (簡易表示では、ランプの点灯もダストの強さも絵に出ない)。e2e と違い、手元の外を塞がない
 // - 台本の中で、盤面を窓口で確かめ、外れたら止める (絵だけ撮って中身が違う GIF を作らない)
-// - 消えるまでの tick の数は、fixture lamp-off-delay の inputs と expect から作る (レバーを戻した tick からランプが消える tick まで)
+// - 台本は `--scenario` で選ぶ (下の SCENARIOS。#34)。待つ tick の数は、どれも fixture の inputs と expect から作る
+//   - lamp-off-delay (既定): レバー → ダスト 6 → ランプ。入れて点く → 戻す → +1 tick ずつ消えるまで。
+//     消えるまでの tick の数は、fixture lamp-off-delay の、レバーを戻した tick からランプが消える tick まで
+//   - stone-button: 石のボタン → ダスト 6 → ランプ。押して点く → 押されている間にもう一度押す (延びない) → +1 tick ずつ、
+//     ボタンが戻るまで → ランプが消えるまで。ボタンが戻るまでの tick の数は、fixture stone-button の、押した tick からボタンが
+//     戻る tick まで。ランプが消えるまでは lamp-off-delay と同じ
 // - tick は +1 tick で進め、連続は使わない (同じ機械で撮り直すと、同じ GIF になる)
 // - CI では回さない (テクスチャを外から取るため)。GIF は PR の本文に raw の URL で貼る物で、README には載せない
 //
 // options:
+//   --scenario <名前> 台本 (既定 lamp-off-delay)。名前は SCENARIOS の鍵
 //   --out <path>     出力先 (既定 .github/pr-assets/<ブランチ名>/app-flow.gif。HEAD が detached の時は渡さないと止める)
 //   --port <n>       vite preview のポート (既定 4331。e2e の 4330 と別)。もう何かが答えるポートなら止める (別の束を撮らない)
 //   --no-build       今ある apps/web/dist を使う (撮り直しを速くする)。dist が無ければ止める
@@ -41,23 +47,37 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const WIDTH = 900
 const HEIGHT = 720
 
-/** 回路: レバー → ダスト 6 → ランプ を、盤面の真ん中の列 (z=7) に置く */
+/** 回路: レバー (ボタンの台本ではボタン) → ダスト 6 → ランプ を、盤面の真ん中の列 (z=7) に置く */
 const Z = 7
 const LEVER_X = 3
 const LAMP_X = 10
+/**
+ * ボタンの台本の回路は、レバーの台本より 2 マス東 (x=5〜12) に置く。3D で 2 回寄ると、手前の西の端が画面の外へ寄っていくので、
+ * 東へずらして収める (床の石の上の石のボタンは小さく、色も床と同じなので、2 回寄らないと見えない)
+ */
+const BUTTON_X = LEVER_X + 2
+const BUTTON_LAMP_X = LAMP_X + 2
+/** ボタンの台本の、棚の「ボタン」が置く状態 (packages/board の PLACE_STATES.button と同じ。床置き・north) */
+const BUTTON_OFF = 'stone_button[face=floor,facing=north,powered=false]'
+/** ボタンの台本で、押されている間にもう一度押す tick (押した後の tick の数) */
+const PRESS_AGAIN_AT = 10
 
 function parseArgs(argv) {
-  const opts = { out: null, port: 4331, build: true, frames: null }
+  const opts = { scenario: 'lamp-off-delay', out: null, port: 4331, build: true, frames: null }
   const rest = argv.slice(2)
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]
-    if (a === '--out') opts.out = rest[++i]
+    if (a === '--scenario') opts.scenario = rest[++i]
+    else if (a === '--out') opts.out = rest[++i]
     else if (a === '--port') opts.port = Number.parseInt(rest[++i], 10)
     else if (a === '--no-build') opts.build = false
     else if (a === '--frames') opts.frames = rest[++i]
     else throw new Error(`知らない引数: ${a}`)
   }
   if (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535) throw new Error('--port はポートの番号')
+  if (!Object.hasOwn(SCENARIOS, opts.scenario)) {
+    throw new Error(`知らない台本: ${opts.scenario} (${Object.keys(SCENARIOS).join('・')} のどれか)`)
+  }
   return opts
 }
 
@@ -68,13 +88,25 @@ function branchName() {
   return name.replace(/[^\w.\-/]+/g, '_')
 }
 
+/** conformance/fixtures の fixture を読む */
+const readFixture = name => JSON.parse(readFileSync(join(REPO_ROOT, 'conformance', 'fixtures', `${name}.json`), 'utf-8'))
+
 /** ランプが消えるまでの tick の数 (fixture lamp-off-delay の、最後の入力の tick から、ランプが消える expect の tick まで) */
 function lampOffDelay() {
-  const f = JSON.parse(readFileSync(join(REPO_ROOT, 'conformance', 'fixtures', 'lamp-off-delay.json'), 'utf-8'))
+  const f = readFixture('lamp-off-delay')
   const off = Math.max(...f.inputs.map(i => i.tick))
   const lampOff = f.expect.find(e => e.changes.some(c => c.block === 'redstone_lamp[lit=false]'))
   if (lampOff === undefined) throw new Error('lamp-off-delay にランプが消える expect が無い')
   return lampOff.tick - off
+}
+
+/** ボタンが押されたままでいる tick の数 (fixture stone-button の、押した tick から、ボタンが戻る expect の tick まで) */
+function buttonStay() {
+  const f = readFixture('stone-button')
+  const pressed = f.inputs[0].tick
+  const released = f.expect.find(e => e.tick > pressed && e.changes.some(c => c.block === BUTTON_OFF))
+  if (f.inputs.length !== 1 || released === undefined) throw new Error('stone-button に、押す入力 1 つと、ボタンが戻る expect が無い')
+  return released.tick - pressed
 }
 
 // ── GIF (redstone-sim の tools/demo/lib.mjs の encodeGif。redstone-sim#326) ──
@@ -245,6 +277,32 @@ async function clickCell(page, pos) {
   await page.mouse.click(p.x, p.y)
 }
 
+/**
+ * 回路のマス (cells) に寄る。マスの点の真ん中にマウスを置き、wheel を 1 回ずつ回す。`share` を渡せば、マスの点の幅が canvas の幅の
+ * share を超えるまで回し (2D。寄りの中心がマウスの所なので、回路は画面の中に残る)、`steps` を渡せば、その回数だけ回す
+ * (3D。盤面の真ん中へ寄り、手前の西の端の回路が外へ寄っていくので、回数で決める)。
+ * 寄った後に、全部のマスが canvas の中 (縁から `margin` px の内) に描かれていなければ止める (回路の切れた GIF を作らない)
+ */
+async function zoomTo(page, cells, { deltaY, share = null, steps = 30, margin = 24 }) {
+  const box = await page.locator('canvas').boundingBox()
+  if (box === null) throw new Error('canvas が無い')
+  const points = () => Promise.all(cells.map(c => pointOf(page, c)))
+  const spanOf = ps => Math.max(...ps.map(p => p.x)) - Math.min(...ps.map(p => p.x))
+  const short = ps => share !== null && spanOf(ps) < box.width * share
+  let ps = await points()
+  await page.mouse.move(ps.reduce((n, p) => n + p.x, 0) / ps.length, ps.reduce((n, p) => n + p.y, 0) / ps.length)
+  for (let i = 0; i < steps && (share === null || short(ps)); i++) {
+    await page.mouse.wheel(0, deltaY)
+    ps = await points()
+  }
+  if (short(ps)) throw new Error(`寄り切れない (幅 ${spanOf(ps).toFixed(0)} px)`)
+  const out = cells.filter((_, i) => {
+    const p = ps[i]
+    return p.x < box.x + margin || p.x > box.x + box.width - margin || p.y < box.y + margin || p.y > box.y + box.height - margin
+  })
+  if (out.length > 0) throw new Error(`寄ると canvas からはみ出る: ${out.map(c => `(${c.join(',')})`).join(' ')}`)
+}
+
 /** 最初の画面 → 2D で置く → 開始 (3D) → レバーを入れて点く → 戻す → +1 tick ずつ消えるまで */
 async function scenario({ page, shot, delay }) {
   const lever = [LEVER_X, 1, Z]
@@ -299,10 +357,98 @@ async function scenario({ page, shot, delay }) {
   }
 }
 
+/**
+ * 最初の画面 → 2D を回路の範囲に寄せる → 石のボタン・ダスト・ランプを置く → 開始 (3D) → 寄る → ボタンを押して点く →
+ * 押されている間にもう一度押す (延びない) →
+ * +1 tick ずつ、ボタンが戻るまで → ランプが消えるまで (#34)
+ */
+async function buttonScenario({ page, shot, delay, stay }) {
+  const button = [BUTTON_X, 1, Z]
+  const lamp = [BUTTON_LAMP_X, 1, Z]
+  const dusts = []
+  for (let x = BUTTON_X + 1; x < BUTTON_LAMP_X; x++) dusts.push([x, 1, Z])
+  const pressedText = BUTTON_OFF.replace('powered=false', 'powered=true')
+
+  await shot('最初の画面', 1000)
+  // 2D を回路の範囲 (ボタン・ダスト 6・ランプ。x=5〜12) に寄せる。wheel の 1 回は寄りが 0.9 倍 (#31 の台本と同じ寄せ方)
+  await zoomTo(page, [button, ...dusts, lamp], { deltaY: -100, share: 0.4 })
+
+  await page.getByTestId('tool-button').click()
+  await clickCell(page, button)
+  await check(page, 'ボタンを置く', 'designAt', button, s => s === BUTTON_OFF)
+  await shot('ボタン', 600)
+  await page.getByTestId('tool-dust').click()
+  for (const pos of dusts) {
+    await clickCell(page, pos)
+    await check(page, 'ダストを置く', 'designAt', pos, s => s?.startsWith('redstone_wire[') === true && s?.includes('power=0') === true)
+    await shot(`ダスト ${pos[0]}`, 180)
+  }
+  await page.getByTestId('tool-lamp').click()
+  await clickCell(page, lamp)
+  await check(page, 'ランプを置く', 'designAt', lamp, s => s === 'redstone_lamp[lit=false]')
+  for (const pos of dusts) await check(page, 'ダストの形', 'designAt', pos, s => s?.includes('east=side') === true && s?.includes('west=side') === true)
+  await shot('ランプ', 1000)
+
+  await page.getByTestId('btn-start').click()
+  await page.locator('[data-mode="run"]').waitFor()
+  await page.getByTestId('tick-counter').filter({ hasText: /^tick 0$/ }).waitFor()
+  await check(page, '開始', 'runAt', lamp, s => s === 'redstone_lamp[lit=false]')
+  await shot('開始 (3D)', 800)
+  // 3D も寄る (wheel の deltaY -30 の 1 回で、距離が 1.5 縮む。開始の 3D は 2D の距離を引き継ぐ)
+  await zoomTo(page, [button, ...dusts, lamp], { deltaY: -30, steps: 2 })
+  await shot('寄る (3D)', 900)
+
+  await clickCell(page, button)
+  await check(page, 'ボタンを押す', 'runAt', button, s => s === pressedText)
+  await check(page, 'ランプが点く', 'runAt', lamp, s => s === 'redstone_lamp[lit=true]')
+  await check(page, 'ランプが点く (描く側)', 'drawnAt', lamp, s => s === 'redstone_lamp[lit=true]')
+  await check(page, 'ボタンの隣のダスト', 'runAt', dusts[0], s => s?.includes('power=15') === true)
+  await shot('ボタンを押す → ランプが点く', 1600)
+
+  for (let t = 1; t <= stay; t++) {
+    await page.getByTestId('btn-step').click()
+    await page.getByTestId('tick-counter').filter({ hasText: new RegExp(`^tick ${t}$`) }).waitFor()
+    if (t === PRESS_AGAIN_AT) {
+      await clickCell(page, button)
+      await check(page, `押されている間に押す (${t})`, 'runAt', button, s => s === pressedText)
+    }
+    const back = t === stay
+    await check(page, `+1 tick (${t}・ボタン)`, 'runAt', button, s => s === (back ? BUTTON_OFF : pressedText))
+    await check(page, `+1 tick (${t}・ダスト)`, 'runAt', dusts[0], s => s?.includes(back ? 'power=0' : 'power=15') === true)
+    await check(page, `+1 tick (${t}・ランプ)`, 'drawnAt', lamp, s => s === 'redstone_lamp[lit=true]')
+    const label = back ? `+1 tick (${t}) → ボタンが戻る` : t === PRESS_AGAIN_AT ? `+1 tick (${t})・もう一度押す (延びない)` : `+1 tick (${t})`
+    await shot(label, back ? 1800 : t === PRESS_AGAIN_AT ? 1200 : 250)
+  }
+  for (let t = 1; t <= delay; t++) {
+    await page.getByTestId('btn-step').click()
+    await page.getByTestId('tick-counter').filter({ hasText: new RegExp(`^tick ${stay + t}$`) }).waitFor()
+    const lit = t < delay
+    await check(page, `+1 tick (${stay + t})`, 'runAt', lamp, s => s === `redstone_lamp[lit=${lit}]`)
+    await check(page, `+1 tick (${stay + t}・描く側)`, 'drawnAt', lamp, s => s === `redstone_lamp[lit=${lit}]`)
+    await shot(`+1 tick (${stay + t})`, t === delay ? 2000 : 500)
+  }
+}
+
+/**
+ * 台本の一覧 (`--scenario` の名前 → 撮る関数と、撮り終わりの報告)。どれも fixture から待つ tick の数を作り、
+ * 撮る関数は `{ page, shot, delay, stay }` を受ける (delay はランプが消えるまで・stay はボタンが戻るまで)
+ */
+const SCENARIOS = {
+  'lamp-off-delay': {
+    run: scenario,
+    done: ({ delay }) => `ランプは ${delay} tick 後に消えた`,
+  },
+  'stone-button': {
+    run: buttonScenario,
+    done: ({ delay, stay }) => `ボタンは ${stay} tick 後に戻り、ランプはその ${delay} tick 後に消えた`,
+  },
+}
+
 async function main() {
   const opts = parseArgs(process.argv)
   const outPath = opts.out ? resolve(REPO_ROOT, opts.out) : join(REPO_ROOT, '.github', 'pr-assets', branchName(), 'app-flow.gif')
-  const delay = lampOffDelay()
+  const plan = SCENARIOS[opts.scenario]
+  const timing = { delay: lampOffDelay(), stay: buttonStay() }
 
   if (opts.build) {
     console.log('[demo-gif] npm run build:web ...')
@@ -341,7 +487,7 @@ async function main() {
       await twoFrames(page)
       frames.push({ png: await page.screenshot({ type: 'png' }), ms, label })
     }
-    await scenario({ page, shot, delay })
+    await plan.run({ page, shot, ...timing })
     if (errors.length > 0) throw new Error(`ページの誤り: ${errors.join(' / ')}`)
 
     if (opts.frames) {
@@ -353,7 +499,7 @@ async function main() {
     mkdirSync(dirname(outPath), { recursive: true })
     writeFileSync(outPath, bytes)
     const seconds = (frames.reduce((n, f) => n + f.ms, 0) / 1000).toFixed(1)
-    console.log(`[demo-gif] ${outPath} (${WIDTH}x${HEIGHT}・${frames.length} コマ・${seconds} 秒・${bytes.length} バイト・ランプは ${delay} tick 後に消えた)`)
+    console.log(`[demo-gif] ${outPath} (${opts.scenario}・${WIDTH}x${HEIGHT}・${frames.length} コマ・${seconds} 秒・${bytes.length} バイト・${plan.done(timing)})`)
   } finally {
     if (browser) await browser.close()
     shutdown()

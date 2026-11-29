@@ -31,7 +31,7 @@ interface FixtureJson {
 }
 
 const readFixture = (name: string) => JSON.parse(readFileSync(new URL(`${name}.json`, FIXTURES), 'utf-8')) as FixtureJson
-const TOOL_OF: Record<string, Tool> = { lever: 'lever', redstone_wire: 'dust', redstone_lamp: 'lamp' }
+const TOOL_OF: Record<string, Tool> = { lever: 'lever', stone_button: 'button', redstone_wire: 'dust', redstone_lamp: 'lamp' }
 
 let engine: Engine
 beforeAll(async () => {
@@ -121,7 +121,7 @@ function thrownStatus(f: () => unknown): number {
 }
 
 describe('再生器 (player.ts)', () => {
-  for (const name of ['lever-wire-lamp', 'lamp-off-delay']) {
+  for (const name of ['lever-wire-lamp', 'lamp-off-delay', 'stone-button']) {
     it(`${name} を回すと毎 tick expect と一致し、tick (gameTime) が fixture の t と同じ`, async () => {
       const f = readFixture(name)
       const design = await designOf(f)
