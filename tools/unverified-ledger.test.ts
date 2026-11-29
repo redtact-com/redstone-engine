@@ -9,23 +9,31 @@ import { trackedUnder } from './git-helpers'
  *
  * 印は 2 つの形がある。
  * - `UNVERIFIED(V01-§2.4)`: メモ (redstone-sim の docs/vanilla) の [要実機] を、読みで最もありそうな側に倒して仮に置いた所。
- *   台帳に 1 行を持つ。行と印は、節 (memo) と印の場所 (at。ファイルの道筋) で引き合う
+ *   台帳に 1 行を持つ。印と行は、鍵 (節 (memo) と、印の場所 (at。ファイルの道筋)) で引き合う
  * - `UNVERIFIED:`: メモの [要実機] でない仮置き (手元で測る前の見積もりほか)。台帳に入れず、PR の本文に書く。
- *   メモの [要実機] をこの形で書かない (同じ行に [要実機] があれば落とす)
+ *   メモの [要実機] をこの形で書かない (注の塊に `[要実機]` があれば落とす)
  *
- * 台帳が持つのは、コードに印がある [要実機] だけ (#28 の決め事 6。メモの 211 件の消し込みは redstone-sim の側で数える)。
- * 答えが出たら、answer に答えの fixture の道筋を書き、印を消す (行は残す。19 §7.6)。
+ * 印の鍵と、答えの出ていない行 (answer が null) は 1 対 1。答えが出たら、answer に答えの fixture の道筋を書いて印を消し、
+ * 行は消さない (19 §7.6)。台帳に新しく足すのは、コードに印を付ける [要実機] だけ (#28 の決め事 6。メモの 211 件の
+ * 消し込みは redstone-sim の側で数える)。
  *
  * 見る物:
- * 1. 台帳の形: JSON の配列で、1 件 1 行。欄は FIELDS の 7 つだけで、型が合う。(節, 場所) の重なりが無い
- * 2. 節の書き方: `V01-§2.4` の形 (V01〜V19 が docs/vanilla/01〜19。節の番号は数を . で繋ぎ、頭に 0 を付けない)。
- *    印の中と、台帳の memo の両方
- * 3. 印の形: UNVERIFIED の直後に括弧か、V・§ が来たら印のつもりとみなし、`UNVERIFIED(V01-§2.4)` の形でなければ落とす。
- *    ほかの字が続く物 (「UNVERIFIED の印」ほか) は、言葉を挙げただけとみなす
- * 4. 1 対 1: 答えの出ていない行 (answer が null) と印が 1 対 1。答えの出た行は印を持たず、答えの fixture を追跡している。
- *    1 つのファイルに同じ節の印を 2 つ置かない (同じ節の [要実機] が 1 つのファイルに 2 つあれば、1 つの印と行にまとめる)
+ * 1. 台帳の形: JSON の配列で、1 件 1 行。欄は FIELDS の 7 つだけで、型が合う。鍵の重なりが無い
+ * 2. 節の書き方 (MEMO): `V01-§2.4` の形。印の中と、台帳の memo の両方
+ *    - V01〜V19 が docs/vanilla/01〜19。節の番号は数を . で繋ぎ、頭に 0 を付けない
+ *    - 付録は見出しの番号のまま、大文字 1 字から始める (`V09-§A.7`・`V17-§A.1.5`・`V05-§D`)
+ *    - 同じ節の別の [要実機] は枝番で分ける (枝番の無い物が 1 つ目で、2 つ目から `V09-§5#2`・`V09-§5#3`)
+ * 3. 印の形: UNVERIFIED のすぐ後 (空白・コロン (全角も)・ハイフンを挟んでも) に開き括弧の類 (`(`・`（`・`[`・`「`・`【`) か、
+ *    ハイフンでつないだ節の形 (`V01-§`。小文字の v も) が来たら印のつもりとみなし、`UNVERIFIED(<節>)` でなければ落とす。
+ *    空白の典拠 (「V07 §3.3」) やほかの字が続く物 (「UNVERIFIED の印」ほか) は、仮置きか、言葉を挙げただけとみなす
+ * 4. 前の形: 印でない UNVERIFIED がある注の塊 (空の行か、注でない行の手前まで) に `[要実機]` (括弧つき) があれば落とす。
+ *    区切りの字 (コロン・空白・句点ほか) は問わない。印のある塊と、「[要実機] でない」と書いた物は除く
+ * 5. 1 対 1: 答えの出ていない行は、印の場所を追跡していて、同じ鍵の印がある (1 つのファイルに同じ鍵の印が何個あってもよい)。
+ *    答えの出た行は、同じ鍵の印を持たず、答えの fixture を追跡している (印の場所の追跡は求めない。ファイルを割る・名前を
+ *    変えると、昔の行の場所は無くなる)
  *
- * 印を探すのは追跡しているコードのファイル (CODE_EXT) だけ。docs と .md は、形の説明に印の字面を書くので見ない。
+ * 印を探すのは、追跡しているコードのファイル (CODE_EXT) の注 (`//`・`///`・`//!`・`/*`・`*`・toml の `#`。行の後ろの注も) だけ。
+ * 文字列や識別子の中の字は見ない。docs と .md は、形の説明に印の字面を書くので見ない。
  * この試験は、わざと崩した印を字面に持つので、自分を見ない。
  */
 
@@ -33,7 +41,7 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const SELF = 'tools/unverified-ledger.test.ts'
 const LEDGER = 'conformance/pending-probes.json'
 
-/** 印を探すファイルの拡張子 */
+/** 印を探すファイルの拡張子 (台帳の at もこのどれか) */
 const CODE_EXT = ['.rs', '.toml', '.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs']
 
 /** 台帳の欄 (19 §7.6 の 5 つに、印の場所 (at) と写した時の redstone-sim の commit (simCommit) を足した) */
@@ -41,24 +49,27 @@ const FIELDS = ['memo', 'at', 'item', 'interim', 'probes', 'answer', 'simCommit'
 
 /** 台帳の 1 行 */
 interface Row {
-  /** メモの節 (`V01-§2.4`) */
+  /** メモの節 (`V01-§2.4`。付録は `V09-§A.7`、同じ節の 2 つ目からは枝番 `V09-§5#2`) */
   memo: string
-  /** 印の場所 (追跡しているコードのファイルの道筋) */
+  /** 印の場所 (コードのファイルの道筋) */
   at: string
   /** 内容 (メモの [要実機] を自分の言葉で) */
   item: string
   /** 仮の実装 (読みで最もありそうな側に倒した、今のコードの振る舞い) */
   interim: string
-  /** プローブ名 (同じメモの §8 の表の番号。P14 ほか。表に無ければ空) */
+  /** プローブ名 (メモのプローブの表の名前のまま。付録の物は付録の表。P14・P-3・V-1・F1-P1・stone-button-arrow-ignored ほか。表に無ければ空) */
   probes: string[]
-  /** 答えの fixture の道筋 (conformance/ の下)。答えが出るまで null */
+  /** 答えの fixture の道筋 (conformance/fixtures/ の下の .json)。答えが出るまで null */
   answer: string | null
   /** 写した時の redstone-sim の commit (develop の 7〜40 桁) */
   simCommit: string
 }
 
 /** 節の書き方 */
-const MEMO = /^V(0[1-9]|1[0-9])-§(0|[1-9]\d*)(\.(0|[1-9]\d*))*$/
+const MEMO = /^V(0[1-9]|1[0-9])-§(0|[1-9]\d*|[A-Z])(\.(0|[1-9]\d*))*(#([2-9]|[1-9]\d+))?$/
+
+/** 答えの fixture の置き場 */
+const ANSWER = /^conformance\/fixtures\/.+\.json$/
 
 /** 見つけた印 */
 interface Mark {
@@ -67,28 +78,68 @@ interface Mark {
   line: number
 }
 
-/** コードのファイルの中の印。形の崩れた印・節の書き方の誤り・[要実機] を書いた `UNVERIFIED:` は当たりに出す */
+const isCode = (f: string) => CODE_EXT.some(e => f.endsWith(e))
+
+/**
+ * 行の注の部分 (無ければ null)。full は、行の全部が注か (注の塊はこの行だけで作る)。
+ * 行の後ろの注は、空白の後の `//`・`/*` (toml は `#`) から後ろとする
+ */
+function commentOf(path: string, line: string): { text: string; full: boolean } | null {
+  const t = line.trimStart()
+  const toml = path.endsWith('.toml')
+  if (toml ? t.startsWith('#') : /^(\/\/|\/\*|\*)/.test(t)) return { text: line, full: true }
+  const m = (toml ? /(^|\s)#/ : /(^|\s)(\/\/|\/\*)/).exec(line)
+  return m === null ? null : { text: line.slice(m.index), full: false }
+}
+
+/** 注の塊の中に、メモの [要実機] を挙げた所があるか (「[要実機] でない」は挙げたとみなさない) */
+const citesProbe = (text: string) => /\[要実機\](?!\s*でない)/.test(text)
+
+/** コードのファイルの注の中の印。形の崩れた印・節の書き方の誤り・[要実機] のある塊の `UNVERIFIED:` は当たりに出す */
 function scanMarks(files: readonly { path: string; text: string }[]): { marks: Mark[]; hits: string[] } {
   const marks: Mark[] = []
   const hits: string[] = []
   for (const { path, text } of files) {
-    text.split('\n').forEach((line, i) => {
-      const where = `${path}:${i + 1}`
-      const shown = line.trim().slice(0, 120)
-      for (const m of line.matchAll(/UNVERIFIED/g)) {
-        const rest = line.slice((m.index ?? 0) + m[0].length)
-        if (rest.startsWith('(')) {
-          const inner = /^\(([^()\n]*)\)/.exec(rest)
-          if (inner === null) hits.push(`${where} [印の形が崩れている (括弧が閉じていない)] ${shown}`)
-          else if (!MEMO.test(inner[1])) hits.push(`${where} [節の書き方が違う (V01-§2.4 の形): ${inner[1]}] ${shown}`)
-          else marks.push({ memo: inner[1], at: path, line: i + 1 })
-        } else if (/^\s*[(（]|^[\s_-]*(V\d|§)/.test(rest)) {
-          hits.push(`${where} [印の形が崩れている (UNVERIFIED(V01-§2.4) の形)] ${shown}`)
-        } else if (rest.startsWith(':') && line.includes('要実機')) {
-          hits.push(`${where} [メモの [要実機] の仮置きは UNVERIFIED(V01-§2.4) の形にし、台帳に載せる] ${shown}`)
+    const lines = text.split('\n')
+    const notes = lines.map(l => commentOf(path, l))
+    // 注の塊: 行の全部が注の行が続く所 (空の行か、注でない行の手前まで)。行の後ろの注は 1 行で 1 つの塊
+    for (let from = 0; from < lines.length; ) {
+      const head = notes[from]
+      if (head === null) {
+        from++
+        continue
+      }
+      let to = from + 1
+      if (head.full) while (to < lines.length && notes[to]?.full === true && lines[to].trim() !== '') to++
+      let marked = false
+      const plain: number[] = []
+      for (let i = from; i < to; i++) {
+        const note = notes[i] as { text: string }
+        const where = `${path}:${i + 1}`
+        const shown = lines[i].trim().slice(0, 120)
+        for (const m of note.text.matchAll(/(?<!\w)UNVERIFIED(?!\w)/g)) {
+          const rest = note.text.slice((m.index ?? 0) + m[0].length)
+          if (rest.startsWith('(')) {
+            const inner = /^\(([^()\n]*)\)/.exec(rest)
+            if (inner === null) hits.push(`${where} [印の形が崩れている (括弧が閉じていない)] ${shown}`)
+            else if (!MEMO.test(inner[1])) hits.push(`${where} [節の書き方が違う (V01-§2.4 の形): ${inner[1]}] ${shown}`)
+            else {
+              marks.push({ memo: inner[1], at: path, line: i + 1 })
+              marked = true
+            }
+          } else if (/^[\s:：-]*([(（[「【]|[Vv]\d{1,2}-§)/.test(rest)) {
+            hits.push(`${where} [印の形が崩れている (UNVERIFIED(V01-§2.4) の形)] ${shown}`)
+          } else {
+            plain.push(i)
+          }
         }
       }
-    })
+      const block = notes.slice(from, to).map(n => (n as { text: string }).text).join('\n')
+      if (plain.length > 0 && !marked && citesProbe(block)) {
+        hits.push(`${path}:${plain[0] + 1} [メモの [要実機] の仮置きは UNVERIFIED(V01-§2.4) の形にし、台帳に載せる] ${lines[plain[0]].trim().slice(0, 120)}`)
+      }
+      from = to
+    }
   }
   return { marks, hits }
 }
@@ -115,9 +166,8 @@ function parseLedger(text: string): { rows: { row: Row; line: number }[]; hits: 
     return { rows: [], hits }
   }
   if (lines[0].trim() !== '[' || lines[lines.length - 1].trim() !== ']') at(1, '1 行目を [、最後の行を ] だけにする (1 件 1 行)')
-  const body = lines.slice(1, -1)
   // 1 行が 1 つの JSON の値として読めるか (1 件の形は rowProblems が見る)。全部の行が読めれば、行の数と件数は合う
-  body.forEach((l, i) => {
+  lines.slice(1, -1).forEach((l, i) => {
     try {
       JSON.parse(l.trim().replace(/,$/, ''))
     } catch {
@@ -136,7 +186,7 @@ function parseLedger(text: string): { rows: { row: Row; line: number }[]; hits: 
     const row = r as Row
     const key = `${row.memo}\0${row.at}`
     const first = seen.get(key)
-    if (first !== undefined) at(line, `${first} 行目と同じ節と場所 (${row.memo}・${row.at})`)
+    if (first !== undefined) at(line, `${first} 行目と同じ鍵 (${row.memo}・${row.at})`)
     else seen.set(key, line)
     rows.push({ row, line })
   })
@@ -154,16 +204,19 @@ function rowProblems(r: unknown): string[] {
   if (extra.length > 0) out.push(`決めていない欄: ${extra.join('・')}`)
   const text = (k: string) => typeof o[k] === 'string' && (o[k] as string).trim() !== ''
   if ('memo' in o && !(typeof o.memo === 'string' && MEMO.test(o.memo))) out.push(`節の書き方が違う (V01-§2.4 の形): ${JSON.stringify(o.memo)}`)
-  for (const k of ['at', 'item', 'interim'] as const) {
+  if ('at' in o && !(text('at') && isCode(o.at as string))) out.push(`at はコードのファイル (${CODE_EXT.join('・')}) の道筋`)
+  for (const k of ['item', 'interim'] as const) {
     if (k in o && !text(k)) out.push(`${k} は空でない文字列`)
   }
   if ('probes' in o) {
     const p = o.probes
-    if (!Array.isArray(p) || !p.every(x => typeof x === 'string' && /^P[1-9]\d*$/.test(x)) || new Set(p).size !== p.length) {
-      out.push('probes はプローブの番号 (P14 ほか) の重ならない配列 (無ければ [])')
+    if (!Array.isArray(p) || !p.every(x => typeof x === 'string' && x !== '' && !/\s/.test(x)) || new Set(p).size !== p.length) {
+      out.push('probes はメモのプローブの表の名前 (空でなく、空白を含まない) の重ならない配列 (無ければ [])')
     }
   }
-  if ('answer' in o && o.answer !== null && !text('answer')) out.push('answer は null か、答えの fixture の道筋')
+  if ('answer' in o && o.answer !== null && !(typeof o.answer === 'string' && ANSWER.test(o.answer))) {
+    out.push('answer は null か、答えの fixture (conformance/fixtures/ の下の .json) の道筋')
+  }
   if ('simCommit' in o && !(typeof o.simCommit === 'string' && /^[0-9a-f]{7,40}$/.test(o.simCommit))) {
     out.push('simCommit は写した時の redstone-sim の commit (16 進の 7〜40 桁)')
   }
@@ -180,25 +233,18 @@ function ledgerHits(ledgerText: string, files: readonly { path: string; text: st
     const key = `${m.memo}\0${m.at}`
     marks.set(key, [...(marks.get(key) ?? []), m])
   }
-  for (const list of marks.values()) {
-    if (list.length > 1) {
-      hits.push(`${list[0].at}:${list.map(m => m.line).join('・')} [同じ節の印 (${list[0].memo}) が 1 つのファイルに ${list.length} つある。1 つにまとめる]`)
-    }
-  }
   const keys = new Set<string>()
   for (const { row, line } of rows) {
     const key = `${row.memo}\0${row.at}`
     keys.add(key)
     const where = `${LEDGER}:${line}`
-    if (!tracked.has(row.at)) hits.push(`${where} [印の場所 (at) を追跡していない: ${row.at}]`)
     const found = marks.get(key) ?? []
     if (row.answer === null) {
-      if (found.length === 0) hits.push(`${where} [印の無い仮の実装の行: ${row.at} に UNVERIFIED(${row.memo}) が無い]`)
+      if (!tracked.has(row.at)) hits.push(`${where} [印の場所 (at) を追跡していない: ${row.at}]`)
+      else if (found.length === 0) hits.push(`${where} [印の無い仮の実装の行: ${row.at} に UNVERIFIED(${row.memo}) が無い]`)
     } else {
-      if (found.length > 0) hits.push(`${where} [答えの出た行の印が残っている: ${row.at}:${found[0].line} の印を消す]`)
-      if (!row.answer.startsWith('conformance/') || !tracked.has(row.answer)) {
-        hits.push(`${where} [答えの fixture (conformance/ の下) を追跡していない: ${row.answer}]`)
-      }
+      if (found.length > 0) hits.push(`${where} [答えの出た行の印が残っている: ${row.at}:${found.map(m => m.line).join('・')} の印を消す]`)
+      if (!tracked.has(row.answer)) hits.push(`${where} [答えの fixture を追跡していない: ${row.answer}]`)
     }
   }
   for (const m of scanned.marks) {
@@ -219,13 +265,13 @@ function readText(f: string, unreadable: string[]): string | null {
 }
 
 describe('[要実機] の台帳と UNVERIFIED の印 (19 §7.6)', () => {
-  it('台帳と印が 1 対 1 で、台帳の形・節の書き方・印の形が合う', () => {
+  it('印の鍵と答えの出ていない行が 1 対 1 で、台帳の形・節の書き方・印の形が合う', () => {
     const tracked = new Set(trackedUnder(repoRoot, '.'))
     expect(tracked.has(LEDGER), `${LEDGER} を追跡すること`).toBe(true)
     const unreadable: string[] = []
     const ledger = readText(LEDGER, unreadable) ?? ''
     const files = [...tracked]
-      .filter(f => f !== SELF && CODE_EXT.some(e => f.endsWith(e)))
+      .filter(f => f !== SELF && isCode(f))
       .map(path => ({ path, text: readText(path, unreadable) ?? '' }))
     const hits = [...ledgerHits(ledger, files, tracked), ...unreadable]
     expect(hits, `メモの [要実機] の仮置きは UNVERIFIED(V01-§2.4) の印と台帳の 1 行を持つ (docs/architecture.md §5)\n${hits.join('\n')}`)
@@ -246,21 +292,49 @@ describe('台帳の見張りは、わざと入れた違反を落とす', () => {
   const code = (text: string, path = FILE) => [{ path, text }]
   const MARKED = code('/// UNVERIFIED(V01-§2.4): 仮に C を先にする。\nfn f() {}\n')
 
-  it('違反の無い形は通る (答えの出ていない行と印・答えの出た行・UNVERIFIED: の仮置き・言葉を挙げただけの物)', () => {
+  it('違反の無い形は通る (行と印・答えの出た行・UNVERIFIED: の仮置き・言葉を挙げただけの物・注の外の字)', () => {
     expect(ledgerHits(ledgerOf(ROW), MARKED, TRACKED)).toEqual([])
     expect(scanMarks(MARKED).marks).toEqual([{ memo: 'V01-§2.4', at: FILE, line: 1 }])
-    // 答えの出た行は印を持たない
+    // 同じ鍵の印は、1 つのファイルにいくつあってもよい (1 行と引き合う)。行の後ろの注の印も数える
+    const twice = code('// UNVERIFIED(V01-§2.4): 仮\nfn f() {}\nfn g() {} // UNVERIFIED(V01-§2.4): 同じ仮置き\n')
+    expect(scanMarks(twice).marks.map(m => m.line)).toEqual([1, 3])
+    expect(ledgerHits(ledgerOf(ROW), twice, TRACKED)).toEqual([])
+    // 枝番で、同じ節の別の [要実機] を分ける
+    const branched = code('// UNVERIFIED(V01-§2.4): 1 つ目\n// UNVERIFIED(V01-§2.4#2): 2 つ目\n')
+    expect(ledgerHits(ledgerOf(ROW, { ...ROW, memo: 'V01-§2.4#2' }), branched, TRACKED)).toEqual([])
+    // 答えの出た行は印を持たない。印の場所はもう無くてもよい (ファイルを割った・名前を変えた)
     expect(ledgerHits(ledgerOf({ ...ROW, answer: FIXTURE }), code('fn f() {}\n'), TRACKED)).toEqual([])
+    expect(ledgerHits(ledgerOf({ ...ROW, answer: FIXTURE, at: 'crates/x/src/old.rs' }), code(''), TRACKED)).toEqual([])
+    // プローブ名は、メモの表の名前のまま
+    const names = ['P14', 'P-3', 'V-1', 'F1-P1', 'G1', 'PG1', 'stone-button-arrow-ignored']
+    expect(ledgerHits(ledgerOf({ ...ROW, probes: names }), MARKED, TRACKED)).toEqual([])
+    expect(ledgerHits(ledgerOf({ ...ROW, probes: [] }), MARKED, TRACKED)).toEqual([])
     // メモの [要実機] でない仮置きと、言葉を挙げただけの物は、印として数えない
     const other = code([
-      '// UNVERIFIED: 手元の計測ではなく見積もり (大きい盤面で測って決め直す)。',
+      '// UNVERIFIED: 手元の計測ではなく見積もり (V07 §3.3 の値から。大きい盤面で測って決め直す)。',
+      '// UNVERIFIED V07 §3.3 の値を元にした見積もり。',
+      '// UNVERIFIED: メモの [要実機] でない仮置き。要実機 の字だけは挙げてよい。',
+      '',
       '// 仮に置いた所は UNVERIFIED の印を付ける。PR の本文の UNVERIFIED に書く。',
-      'const UNVERIFIED_LIMIT = 64;',
+      'const UNVERIFIED_LIMIT = 64; // NOT_UNVERIFIED(V01-§2.4) は識別子',
+      'const s = "UNVERIFIED(V01-§2.4)"; const t = `UNVERIFIED (x) [要実機]`;',
+      'let u = UNVERIFIED(V01 §2.4);',
     ].join('\n'))
     expect(scanMarks(other)).toEqual({ marks: [], hits: [] })
     expect(ledgerHits('[]\n', other, TRACKED)).toEqual([])
-    // 節の番号は 0 と、2 段より深い物も書ける
-    expect(scanMarks(code('// UNVERIFIED(V19-§0) UNVERIFIED(V06-§4.14.1)')).marks.map(m => m.memo)).toEqual(['V19-§0', 'V06-§4.14.1'])
+    // 注の塊の外の [要実機] は数えない (空の行・注でない行で切れる)。印のある塊の [要実機] は、その印の物
+    for (const text of [
+      '// UNVERIFIED: 見積もり\n\n// [要実機] の話\n',
+      '// UNVERIFIED: 見積もり\nconst x = 1\n// [要実機] の話\n',
+      '/// UNVERIFIED(V01-§2.4): [要実機] のまま。\n/// 答えが出たら UNVERIFIED の印を消す。\n',
+    ]) {
+      expect(scanMarks(code(text)).hits, text).toEqual([])
+    }
+    // 節の書き方: 0 の節・3 段の節・付録・枝番
+    const memos = ['V19-§0', 'V06-§4.14.1', 'V09-§A.7', 'V17-§A.1.5', 'V05-§D', 'V09-§5#2', 'V09-§A.7#12']
+    expect(scanMarks(code(memos.map(m => `// UNVERIFIED(${m})`).join('\n'))).marks.map(m => m.memo)).toEqual(memos)
+    // toml の注も見る
+    expect(scanMarks(code('# UNVERIFIED(V01-§2.4): 仮\nx = 1\n', 'crates/x/Cargo.toml')).marks).toHaveLength(1)
   })
 
   it('台帳に無い印を落とす', () => {
@@ -268,46 +342,62 @@ describe('台帳の見張りは、わざと入れた違反を落とす', () => {
     expect(hits).toEqual([`${FILE}:1 [台帳に無い印: UNVERIFIED(V01-§2.4)。${LEDGER} に 1 行足す]`])
     // 行と違うファイルにある印も、台帳に無い印 (行のほうは印の無い行)
     const moved = ledgerHits(ledgerOf(ROW), code('// UNVERIFIED(V01-§2.4)\n', 'crates/x/src/b.rs'), new Set([...TRACKED, 'crates/x/src/b.rs']))
-    expect(moved).toHaveLength(2)
-    expect(moved[1].startsWith('crates/x/src/b.rs:1 [台帳に無い印')).toBe(true)
-    // 同じ節の印が 1 つのファイルに 2 つ
-    const twice = ledgerHits(ledgerOf(ROW), code('// UNVERIFIED(V01-§2.4)\n// UNVERIFIED(V01-§2.4)\n'), TRACKED)
-    expect(twice).toEqual([`${FILE}:1・2 [同じ節の印 (V01-§2.4) が 1 つのファイルに 2 つある。1 つにまとめる]`])
+    expect(moved).toEqual([
+      `${LEDGER}:2 [印の無い仮の実装の行: ${FILE} に UNVERIFIED(V01-§2.4) が無い]`,
+      `crates/x/src/b.rs:1 [台帳に無い印: UNVERIFIED(V01-§2.4)。${LEDGER} に 1 行足す]`,
+    ])
+    // 枝番の印は、枝番の行が要る
+    const branched = ledgerHits(ledgerOf(ROW), code('// UNVERIFIED(V01-§2.4): 1 つ目\n// UNVERIFIED(V01-§2.4#2): 2 つ目\n'), TRACKED)
+    expect(branched).toEqual([`${FILE}:2 [台帳に無い印: UNVERIFIED(V01-§2.4#2)。${LEDGER} に 1 行足す]`])
   })
 
   it('印の無い仮の実装の行を落とす (答えの出た行に印が残る・答えの fixture が無い・場所を追跡していない、も)', () => {
     expect(ledgerHits(ledgerOf(ROW), code('fn f() {}\n'), TRACKED))
       .toEqual([`${LEDGER}:2 [印の無い仮の実装の行: ${FILE} に UNVERIFIED(V01-§2.4) が無い]`])
-    expect(ledgerHits(ledgerOf({ ...ROW, answer: FIXTURE }), MARKED, TRACKED))
-      .toEqual([`${LEDGER}:2 [答えの出た行の印が残っている: ${FILE}:1 の印を消す]`])
-    for (const answer of ['conformance/fixtures/none.json', 'packages/x/answer.json']) {
-      expect(ledgerHits(ledgerOf({ ...ROW, answer }), code(''), new Set([...TRACKED, 'packages/x/answer.json'])), answer)
-        .toEqual([`${LEDGER}:2 [答えの fixture (conformance/ の下) を追跡していない: ${answer}]`])
-    }
+    expect(ledgerHits(ledgerOf({ ...ROW, answer: FIXTURE }), code('// UNVERIFIED(V01-§2.4)\nfn f() {} // UNVERIFIED(V01-§2.4)\n'), TRACKED))
+      .toEqual([`${LEDGER}:2 [答えの出た行の印が残っている: ${FILE}:1・2 の印を消す]`])
+    expect(ledgerHits(ledgerOf({ ...ROW, answer: 'conformance/fixtures/none.json' }), code(''), TRACKED))
+      .toEqual([`${LEDGER}:2 [答えの fixture を追跡していない: conformance/fixtures/none.json]`])
     expect(ledgerHits(ledgerOf(ROW), MARKED, new Set([FIXTURE])))
       .toEqual([`${LEDGER}:2 [印の場所 (at) を追跡していない: ${FILE}]`])
   })
 
-  it('形の崩れた印を落とす (前の形の UNVERIFIED: に [要実機] を書いた物も)', () => {
-    for (const line of [
+  it('形の崩れた印を落とす (前の形の UNVERIFIED: に [要実機] を書いた物も。注の塊の 2 行目・全角のコロン・ほかの区切り)', () => {
+    for (const text of [
       '/// UNVERIFIED (V01-§2.4): 仮',
       '/// UNVERIFIED V01-§2.4: 仮',
+      '/// UNVERIFIED v01-§2.4: 仮',
       '/// UNVERIFIED-V01-§2.4: 仮',
-      '/// UNVERIFIED §2.4: 仮',
       '/// UNVERIFIED(V01-§2.4: 仮',
       '/// UNVERIFIED（V01-§2.4）: 仮',
+      '/// UNVERIFIED[V01-§2.4]: 仮',
+      '/// UNVERIFIED「V01-§2.4」: 仮',
+      '/// UNVERIFIED【V01-§2.4】: 仮',
+      '/// UNVERIFIED:(V01-§2.4) 仮',
+      '/// UNVERIFIED：(V01-§2.4) 仮',
+      '/// UNVERIFIED: V01-§2.4 の仮置き',
+      '/// UNVERIFIED：V01-§2.4 の仮置き',
       '/// UNVERIFIED: コマンドと操作の前後は [要実機] のまま (19 §4.1)。',
+      '/// UNVERIFIED：コマンドと操作の前後は [要実機] のまま。',
+      '/// UNVERIFIED コマンドと操作の前後は [要実機] のまま。',
+      '/// UNVERIFIED。コマンドと操作の前後は [要実機] のまま。',
+      '/// UNVERIFIED: コマンドと操作の前後は\n/// [要実機] のまま (19 §4.1)。\nfn f() {}',
+      ' * UNVERIFIED: 前後は\n *\n * [要実機] のまま。',
+      'fn f() {} // UNVERIFIED: [要実機] のまま',
     ]) {
-      const hits = ledgerHits('[]\n', code(line), TRACKED)
-      expect(hits, line).toHaveLength(1)
-      expect(hits[0], line).toMatch(/^crates\/x\/src\/a\.rs:1 \[(印の形が崩れている|メモの \[要実機\] の仮置きは)/)
+      const hits = ledgerHits('[]\n', code(text), TRACKED)
+      expect(hits, text).toHaveLength(1)
+      expect(hits[0], text).toMatch(/^crates\/x\/src\/a\.rs:1 \[(印の形が崩れている|メモの \[要実機\] の仮置きは)/)
     }
+    // toml の注でも
+    expect(ledgerHits('[]\n', code('# UNVERIFIED: 前後は\n# [要実機] のまま\n', 'crates/x/Cargo.toml'), TRACKED)).toHaveLength(1)
   })
 
   it('節の書き方の誤りを落とす (印の中と、台帳の memo)', () => {
     for (const memo of [
       'V1-§2.4', 'V01-2.4', 'V01 §2.4', 'V01§2.4', 'v01-§2.4', 'V20-§1', 'V00-§1', 'V01-§2.04', 'V01-§02.4',
       'V01-§2.4.', 'V01-§', '19 §4.1', 'V01-§2.4・V01-§4.10', 'V01-§2.4 の P14',
+      'V09-§a.7', 'V09-§AB.1', 'V09-§A7', 'V09-§付録A.7', 'V01-§2.4#1', 'V01-§2.4#', 'V01-§2.4#02', 'V01-§#2', 'V01-§2.4#2#3',
     ]) {
       const hits = ledgerHits('[]\n', code(`// UNVERIFIED(${memo}): 仮`), TRACKED)
       expect(hits, memo).toEqual([`${FILE}:1 [節の書き方が違う (V01-§2.4 の形): ${memo}] // UNVERIFIED(${memo}): 仮`])
@@ -338,12 +428,17 @@ describe('台帳の見張りは、わざと入れた違反を落とす', () => {
       [noAnswer, '欄が無い: answer'],
       [{ ...ROW, line: 119 }, '決めていない欄: line'],
       [{ ...ROW, item: '' }, 'item は空でない文字列'],
-      [{ ...ROW, at: 3 }, 'at は空でない文字列'],
+      [{ ...ROW, at: 3 }, 'at はコードのファイル'],
+      [{ ...ROW, at: 'docs/x.md' }, 'at はコードのファイル'],
       [{ ...ROW, probes: 'P14' }, 'probes は'],
       [{ ...ROW, probes: ['P14', 'P14'] }, 'probes は'],
-      [{ ...ROW, probes: ['14'] }, 'probes は'],
+      [{ ...ROW, probes: ['P 14'] }, 'probes は'],
+      [{ ...ROW, probes: [''] }, 'probes は'],
+      [{ ...ROW, probes: [14] }, 'probes は'],
       [{ ...ROW, answer: '' }, 'answer は null か'],
       [{ ...ROW, answer: 1 }, 'answer は null か'],
+      [{ ...ROW, answer: 'packages/x/answer.json' }, 'answer は null か'],
+      [{ ...ROW, answer: 'conformance/fixtures/answer.txt' }, 'answer は null か'],
       [{ ...ROW, simCommit: 'develop' }, 'simCommit は'],
       [{ ...ROW, simCommit: '90454E' }, 'simCommit は'],
       ['V01-§2.4', '1 件は JSON のオブジェクト'],
@@ -353,7 +448,7 @@ describe('台帳の見張りは、わざと入れた違反を落とす', () => {
       expect(hits[0], what).toContain(`${LEDGER}:2 [${what}`)
       expect(hits[1], what).toContain('台帳に無い印')
     }
-    // 同じ節と場所の行が 2 つ
-    expect(one(ledgerOf(ROW, { ...ROW, item: '別の内容' }))).toEqual([`${LEDGER}:3 [2 行目と同じ節と場所 (V01-§2.4・${FILE})]`])
+    // 同じ鍵の行が 2 つ
+    expect(one(ledgerOf(ROW, { ...ROW, item: '別の内容' }))).toEqual([`${LEDGER}:3 [2 行目と同じ鍵 (V01-§2.4・${FILE})]`])
   })
 })
