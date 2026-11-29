@@ -12,12 +12,13 @@
 | crates/rse-blocks-* | 素子の族。1 つ目は rse-blocks-redstone (レバー・ダスト・ランプ) | rse-core |
 | crates/rse-engine | 組み立て。族を feature で選び、振る舞いの振り分けを持つ | rse-core・rse-blocks-* |
 | crates/rse-wasm | wasm の窓口 (C ABI)。unsafe はここだけ | rse-engine |
-| crates/rse-cli | native の道具 (fixture の実行器・状態表の書き出し)。serde はここだけ | rse-engine |
+| crates/rse-cli | native の道具 (fixture の実行器・状態表の書き出し・golden の確かめと書き直し・事象の列の JSON (trace の feature))。serde はここだけ | rse-engine |
 | packages/engine-js | wasm の読み込み・世界のハンドル・変化の窓・状態表 (TS)。窓口の決まりは docs/wasm-abi.md | rse-wasm の出力 (wasm)・rse-cli の出力 (状態表の JSON) |
 | packages/board | 盤面の型と、盤面の値の操作 (範囲・床・道具ごとの置きたい状態・変化の当て方・鍵・名前の一覧)。エンジンに依らない。置く・消すの結果 (ダストの形ほか) はエンジンの入力が決める。エンジンを呼ぶ編集の流れはアプリが持つ。「選ぶ」は今は無い (使う画面が入る時に足す) | なし |
 | packages/view-3d | 3D の描画と、押した座標の判定 (redstone-sim の packages/viewer を移した。#11)。窓口は blockstate の文字列の盤面 (`board`) と変化の列 (`applyChanges`) で、押せるかはアプリが `pickRole` で渡す。窓口の型 (盤面・変化・押した時の扱い) は board にあり (#14)、view-3d が書き出す型は描く側の物 (`ApplyResult` ほか) だけ | board の型・deepslate。engine-js には依らない |
 | apps/web | アプリ (React + Vite。#15)。機能のパッケージを組み立てる。編集の流れ (src/editor.ts) と再生器 (src/player.ts) も、使い手が apps/web の 1 つの間はここに置く (React を知らない形にし、`subscribe` と `getSnapshot` で画面へ見せる。依存は engine-js と board だけ)。Vite に依る書き方 (`?url`・コードでないファイルの import・`import.meta.env` ほか) は src/engine.ts だけ (packages は Vite に依らない。19 §2.6。tools/browser-typecheck.test.ts が repo の全部の TS で見張る)。e2e が読むテスト用の窓口 (src/testHook.ts の `window.__rseTest`。#19) は読む関数 4 つだけ (描く側の画面の点・設計図・動かす盤面の写し・描く側の盤面) で、置く・壊す・数える口を持たず、時計を読まない。本番の束にも入る。下の「19 から外した所」 | packages/* |
 | conformance/fixtures | 正解の fixture。出どころを SOURCES.md に書く | — |
+| conformance/golden.tsv | 順序の指紋 (golden。#33)。全 fixture の毎 tick の指紋と状態の要約を 1 つのファイルに持つ (§6)。rse-cli の golden write が書く | — |
 
 - 名前に minecraft・redsim・mc-tick を入れない (docs/ip-policy.md §3)。
 - 生成物 (wasm・状態表の JSON) は追跡しない。ビルドの時に作る。
@@ -59,7 +60,8 @@ rse-java → rse-core → rse-blocks-*  ┐
 - `Behavior` の種類は rse-core の状態表に全部置く (席)。rse-engine の feature で外した族の素子は、19 §2.5 の状態コード UNIMPLEMENTED を返す。黙って動かない形にはしない。
 - feature は開発で族を切り離すために使う。**配る版は既定の feature (実装済みの族の全部) だけで組む** (19 §2.8 の「配る版の組み合わせを増やさない」)。
 - trace (実行した操作の列と順序の指紋。19 §4.4) も feature で、既定にも配る版にも入れない (#33)。
-  - 記録を持つのは rse-core の trace だけ。rse-engine の trace と rse-cli の trace は、下の crate の trace を入れるだけで、rse-wasm には作らない。
+  - 記録を持つのは rse-core の trace だけ。rse-engine の trace は rse-core の trace を入れるだけ。rse-cli の trace は、下の trace に加えて、
+    golden の全部の字の確かめ・golden write・events を組む。rse-wasm には作らない。
   - trace なしで組むと、記録を取る所 (各所の 1 行) は全部消える。配る wasm のコード部は、trace を足す前とバイトまで同じだった (#33)。
   - cargo の feature の合流に気を付ける。1 回のコマンドで組む crate の間では、1 つが入れた feature が全部に効く。
     trace ありは、使う 3 つの crate (rse-core・rse-engine・rse-cli) だけを `-p` で選んで組む。rse-wasm は、組む時に rse-core の trace が
@@ -84,7 +86,7 @@ rse-java → rse-core → rse-blocks-*  ┐
      持たない素子は、空の腕を足す。
    - ダストとの接続 (V06 §4.1) は、腕ではなく状態表の欄 (`BlockDef` の `wire`) で決める。既定 (信号源なら接続) と違う
      素子だけ、規則を選ぶ。ダストの族は相手の種類を見ない (§2)。
-4. 族の fixture を conformance/fixtures に足し、出どころを SOURCES.md に書く。
+4. 族の fixture を conformance/fixtures に足し、出どころを SOURCES.md に書く。golden write で golden の行を足す (§6)。
 5. 典拠のメモの節を、コメントと PR の本文に書く。
 
 画面の機能 (3D の操作・回路ファイルの読み書き・状態の書き出し・埋め込みなど):
@@ -111,7 +113,7 @@ rse-java → rse-core → rse-blocks-*  ┐
 | アプリ (apps/web) | `npm run build:web` (束を作る。CI でも回す。配らない)・`npm run dev` (手元で開く)。どちらも先に `npm run build:engine` を回す |
 | 大きさの報告 | `npm run size` (`npm run build:web` の後なら、アプリの束も載る) |
 | trace ありのテスト (#33) | `cargo test -p rse-core -p rse-engine -p rse-cli --features rse-core/trace,rse-engine/trace,rse-cli/trace` (lint も同じ選び方) |
-| 順序の指紋 (golden。#33) | `cargo run -p rse-cli --features trace -- golden check conformance/golden.tsv conformance/fixtures/*.json` (全部の字)。`--features trace` を外すと、状態の要約の列だけを比べる。書き直しは `golden write` (同じ引数)。事象の列の JSON は `events <fixture>` |
+| 順序の指紋 (golden。#33) | `cargo run -p rse-cli --features trace -- golden check conformance/golden.tsv conformance/fixtures/*.json` (全部の字)。`--features trace` を外すと、状態の要約の列だけを比べる。書き直しは `golden write` (同じ引数)。事象の列の JSON は `events conformance/fixtures/<名前>.json` |
 | e2e (e2e/。#19) | `npm run e2e` (playwright.config.ts。本番の束を vite preview で立て、chromium の headless shell で回す。CI の e2e の job でも回す)。初めての時と @playwright/test の版を上げた時は `npx playwright install --only-shell chromium`。ポートが使われていたら `E2E_PORT=<番号>` |
 | 動作 GIF (tools/demo-gif.mjs。#19) | `npm run demo-gif` (手元だけ。テクスチャが取れてから撮り、`.github/pr-assets/<ブランチ名>/app-flow.gif` に書く。PR の本文に貼る) |
 
@@ -125,7 +127,8 @@ rse-java → rse-core → rse-blocks-*  ┐
 - vite はルートの 1 つにまとめ、vitest と apps/web が同じ物を使う (試験の変換と束の vite を食い違わせない。#23)。
   ルートと apps/web の devDependencies の両方に同じ版を書くので、上げる時は一緒に上げる。分かれても `npm ls --all` は通り、tools/browser-typecheck.test.ts の (a) が落とす。
 - fixture は毎 tick、領域の全ブロックの blockstate の文字列を期待と比べる。fixture の expect をエンジンに合わせて書き換えない。
-- golden (conformance/golden.tsv) は、全 fixture の毎 tick の順序の指紋 (事象の列のハッシュと種類ごとの件数) と状態の要約を、1 つのファイルに持つ
+- golden (conformance/golden.tsv) は、全 fixture の毎 tick の順序の指紋 (事象の列のハッシュと種類ごとの件数) と状態の要約 (全状態。マス・時刻と予約順のカウンター・
+  設定・予約 tick の中身・ブロックイベントの列。中身と並びは crates/rse-cli/src/golden.rs の冒頭) を、1 つのファイルに持つ
   (fixture ごとに分けない。1 本 30 ファイルの決まりのため)。事象の選び方・区間の印・ハッシュの作り方は crates/rse-core/src/trace.rs の冒頭にある。
   - **golden を変える PR は挙動の変更として扱い、典拠のメモの節を本文に書く** (19 §4.4)。最適化の PR は golden を変えない。
   - golden は自分の実装の記録で、正しさは保証しない。正しさは fixture の expect で決める。fixture を足した時は、golden も書き直す。
