@@ -110,7 +110,19 @@ impl<R: Rules> Level<R> {
             delivered += 1;
             let state = self.world.get(event.pos);
             if state.block() == event.block {
-                R::block_event(self, event.pos, state, event.a, event.b);
+                // 処理の関数の戻り値は trace だけが読む (V03 §7.2 の 3)。記録は呼ぶ直前で、戻り値は後から書き足す。
+                #[cfg(feature = "trace")]
+                let at = self.trace.record(crate::trace::Event::BlockEvent {
+                    pos: event.pos,
+                    state,
+                    a: event.a,
+                    b: event.b,
+                    handled: false,
+                });
+                let handled = R::block_event(self, event.pos, state, event.a, event.b);
+                #[cfg(feature = "trace")]
+                self.trace.set_handled(at, handled);
+                let _ = handled;
             }
         }
     }

@@ -305,6 +305,12 @@ impl<R: Rules> Level<R> {
         while let Some(tick) = self.block_ticks.pop_run_now() {
             let state = self.world.get(tick.pos);
             if state.block() == tick.kind {
+                #[cfg(feature = "trace")]
+                self.trace.record(crate::trace::Event::Tick {
+                    pos: tick.pos,
+                    state,
+                    priority: tick.priority,
+                });
                 R::scheduled_tick(self, tick.pos, state);
             }
         }
