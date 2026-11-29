@@ -108,9 +108,9 @@ rse-java → rse-core → rse-blocks-*  ┐
 - 大きさ (wasm と JS とアプリの束) は CI で報告する。合否にしない (19 §11 の 3。サイズより正確さと実装量を優先する)。
 - アプリは wasm と状態表の JSON を `@redstone-engine/engine-js/generated/…?url` で取る (engine-js の exports の `./generated/*`)。
   どちらも URL の資産として束の外のファイルに出し、最初の JS に入れない (19 §2.8)。
-- Node は 22 の 22.12 以上・24・26 以上が要る (ルートの engines。Vite 8 が 22.12 以上、vitest 5 が 23 と 25 を外す。#23)。
+- Node は 22 の 22.12 以上・24・26 以上が要る (ルートの engines。vitest 5 の engines と同じ範囲で、Vite 8 の `^20.19.0 || >=22.12.0` はこれを全部含む。#23)。
 - vite はルートの 1 つにまとめ、vitest と apps/web が同じ物を使う (試験の変換と束の vite を食い違わせない。#23)。
-  ルートと apps/web の devDependencies の両方に同じ版を書くので、上げる時は一緒に上げる。分かれると tools/browser-typecheck.test.ts が落ちる。
+  ルートと apps/web の devDependencies の両方に同じ版を書くので、上げる時は一緒に上げる。分かれても `npm ls --all` は通り、tools/browser-typecheck.test.ts の (a) が落とす。
 - fixture は毎 tick、領域の全ブロックの blockstate の文字列を期待と比べる。fixture の expect をエンジンに合わせて書き換えない。
 - e2e は手元の外への取得を起動の引数 (`--host-resolver-rules`) で全部塞ぎ、いつも簡易表示で描く。盤面の状態はテスト用の窓口から読み、
   画面の確かめは描けたかどうか (pngjs で画素を数える。基準画像は使わない) だけにする。期待は fixture の blocks と expect から作る。
