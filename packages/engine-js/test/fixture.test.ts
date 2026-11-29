@@ -168,45 +168,69 @@ describe('fixture を wasm で回す', () => {
     expect(run.stdout.trimEnd()).toBe(formatReport(report))
   })
 
-  // 断る時の文も native と同じ (置けないマス・オブジェクトでない入力・読まない欄・表に無いブロック・
-  // 整数の字面でない数・ticks を超える tick・文字列でない skipUntil)。native にはまとめて 1 回で渡す。
-  // 文を書いた行は、その文であることも見る (2 つが同じように間違っていても通らない)。
+  // 断る時の文も native と同じ (置けないマス・オブジェクトでない入力・読まない欄・表に無いブロック)。
   it('断る時の文が native と同じ', () => {
-    const edited = (edit: (j: Record<string, unknown[]>) => void) => {
-      const json = JSON.parse(LEVER_WIRE_LAMP)
+    const base = JSON.parse(LEVER_WIRE_LAMP)
+    const cases: [string, (j: Record<string, unknown[]>) => void][] = [
+      ['too-high', j => j.blocks.push({ pos: [0, 400, 0], block: 'stone' })],
+      ['too-far', j => j.blocks.push({ pos: [4096, 0, 0], block: 'stone' }, { pos: [9000, 0, 0], block: 'stone' })],
+      ['not-object', j => j.inputs.push(1)],
+      ['unknown-block', j => j.blocks.push({ pos: [0, 2, 0], block: 'repeater' })],
+      ['unread', j => j.inputs.push({ tick: 1, pos: [0, 1, 0], action: 'use', face: 'up' })],
+    ]
+    for (const [name, edit] of cases) {
+      const json = structuredClone(base)
       edit(json)
-      return JSON.stringify(json)
+      const text = JSON.stringify(json)
+      const run = nativeJson(name, text)
+      expect(run.status, name).toBe(1)
+      const message = run.stderr.trimEnd().replace(/^.*?\.json: /, '')
+      expect(() => runFixtureJson(text, engine), name).toThrow(message)
+      let thrown = ''
+      try {
+        runFixtureJson(text, engine)
+      } catch (e) {
+        thrown = (e as Error).message
+      }
+      expect(thrown, name).toBe(message)
     }
+  })
+
+  // 数の字面・ticks を超える tick・skip の欄で断る文も native と同じ。native にはまとめて 1 回で渡す。
+  // どの行も、その文であることも見る (2 つが同じように間違っていても通らない)。
+  it('数の字面・ticks を超える tick・skip の欄で断る文が native と同じ', () => {
     // 数の字面は JSON.stringify では書けない (8.0 は 8 になる) ので、文字列で替える。
     const replaced = (from: string, to: string) => {
       expect(LEVER_WIRE_LAMP).toContain(from)
       return LEVER_WIRE_LAMP.replace(from, to)
     }
     const NOT_TICK = '欄 ticks が 0 以上の整数でない'
-    const cases: [string, string, string?][] = [
-      ['too-high', edited(j => j.blocks.push({ pos: [0, 400, 0], block: 'stone' }))],
-      ['too-far', edited(j => j.blocks.push({ pos: [4096, 0, 0], block: 'stone' }, { pos: [9000, 0, 0], block: 'stone' }))],
-      ['not-object', edited(j => j.inputs.push(1))],
-      ['unknown-block', edited(j => j.blocks.push({ pos: [0, 2, 0], block: 'repeater' }))],
-      ['unread', edited(j => j.inputs.push({ tick: 1, pos: [0, 1, 0], action: 'use', face: 'up' }))],
-      ['trust-authored', replaced('"ticks": 8,', '"ticks": 8, "skipReason": "x", "trustAuthored": true,'), 'fixture に読まない欄がある: trustAuthored'],
-      ['skip-until-number', replaced('"ticks": 8,', '"ticks": 8, "skipUntil": 146,'), '欄 skipUntil が文字列でない'],
+    const NOT_INPUT_TICK = '欄 tick が 0 以上の整数でない'
+    const cases: [string, string, string][] = [
       ['ticks-8.0', replaced('"ticks": 8,', '"ticks": 8.0,'), NOT_TICK],
       ['ticks-minus-0', replaced('"ticks": 8,', '"ticks": -0,'), NOT_TICK],
       ['ticks-8e0', replaced('"ticks": 8,', '"ticks": 8e0,'), NOT_TICK],
-      ['input-tick-2.0', replaced('"tick": 2,', '"tick": 2.0,'), '欄 tick が 0 以上の整数でない'],
-      ['expect-tick-1e0', small({ EXPECT: '[{"tick":1e0,"changes":[]}]' }), '欄 tick が 0 以上の整数でない'],
+      ['input-tick-2.0', replaced('"tick": 2,', '"tick": 2.0,'), NOT_INPUT_TICK],
+      ['expect-tick-1e0', small({ EXPECT: '[{"tick":1e0,"changes":[]}]' }), NOT_INPUT_TICK],
       ['pos-minus-0', small({ POS: '[0,-0,0]' }), '欄 pos が整数 3 つの配列でない'],
       ['from-0.0', small({ FROM: '[0.0,0,0]' }), '欄 from が整数 3 つの配列でない'],
-      ['input-over-ticks', edited(j => j.inputs.push({ tick: 9, pos: [0, 1, 0], action: 'use' })), 'inputs の tick 9 が ticks (8) を超える'],
+      [
+        'input-over-ticks',
+        replaced('"inputs": [', '"inputs": [{"tick": 9, "pos": [0, 1, 0], "action": "use"},'),
+        'inputs の tick 9 が ticks (8) を超える',
+      ],
       ['expect-over-ticks', small({ EXPECT: '[{"tick":3,"changes":[]}]' }), 'expect の tick 3 が ticks (2) を超える'],
+      ['skip-until-number', replaced('"ticks": 8,', '"ticks": 8, "skipUntil": 146,'), '欄 skipUntil が文字列でない'],
+      [
+        'trust-authored',
+        replaced('"ticks": 8,', '"ticks": 8, "skipReason": "x", "trustAuthored": true,'),
+        'fixture に読まない欄がある: trustAuthored',
+      ],
     ]
     const fromNative = nativeRefusals(cases.map(([name, json]) => [name, json]))
     for (const [name, json, message] of cases) {
-      const thrown = refusal(json)
-      expect(thrown, name).not.toBe('')
-      expect(thrown, name).toBe(fromNative.get(name))
-      if (message !== undefined) expect(thrown, name).toBe(message)
+      expect(refusal(json), name).toBe(message)
+      expect(fromNative.get(name), name).toBe(message)
     }
   })
 
