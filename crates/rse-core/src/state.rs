@@ -337,44 +337,80 @@ const fn str_eq(a: &str, b: &str) -> bool {
 /// 方向の名前 (blockstate の値)。並びは宣言順 ([`Dir::ALL`])。
 const DIR_NAMES: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
 
-/// ブロックの中の添字 `index` の状態の、facing の値。facing を持たないブロックは `None`。
-/// 値の並びはプロパティごとに違う (V05 §3.2) ので、値の名前から方向を引く。
-const fn facing_of(def: &BlockDef, index: usize) -> Option<Dir> {
-    // 末尾のプロパティが最下位の桁 (V05 §3.3 の 2)。
-    let mut weight = 1;
-    let mut p = def.props.len();
-    while p > 0 {
-        p -= 1;
-        let prop = &def.props[p];
-        if str_eq(prop.name, "facing") {
-            let name = prop.values[index / weight % prop.values.len()];
-            let mut d = 0;
-            while d < DIR_NAMES.len() {
-                if str_eq(name, DIR_NAMES[d]) {
-                    return Some(Dir::ALL[d]);
+/// ブロックの facing の桁。混合基数の中の重みと、値の添字ごとの方向。
+/// 値の並びはプロパティごとに違う (V05 §3.2) ので、方向は値の名前から引いて持つ。
+#[derive(Clone, Copy)]
+struct FacingDigit {
+    weight: usize,
+    count: usize,
+    /// 値の添字 → 方向。使うのは先頭の `count` 個。
+    dirs: [Dir; 6],
+}
+
+impl FacingDigit {
+    /// ブロックの facing の桁を求める。facing を持たないブロックは `None`。
+    /// 名前を文字で比べるのはここだけで、ブロックにつき 1 回で済む。
+    const fn of(def: &BlockDef) -> Option<FacingDigit> {
+        // 末尾のプロパティが最下位の桁 (V05 §3.3 の 2)。
+        let mut weight = 1;
+        let mut p = def.props.len();
+        while p > 0 {
+            p -= 1;
+            let prop = &def.props[p];
+            if str_eq(prop.name, "facing") {
+                let count = prop.values.len();
+                assert!(count <= 6, "facing の値が 6 個を超えた");
+                let mut dirs = [Dir::Down; 6];
+                let mut v = 0;
+                while v < count {
+                    let mut d = 0;
+                    while !str_eq(prop.values[v], DIR_NAMES[d]) {
+                        d += 1;
+                        assert!(d < DIR_NAMES.len(), "facing の値が方向の名前でない");
+                    }
+                    dirs[v] = Dir::ALL[d];
+                    v += 1;
                 }
-                d += 1;
+                return Some(FacingDigit {
+                    weight,
+                    count,
+                    dirs,
+                });
             }
-            panic!("facing の値が方向の名前でない");
+            weight *= prop.values.len();
         }
-        weight *= prop.values.len();
+        None
     }
-    None
+
+    /// ブロックの中の添字 `index` の状態の、facing の方向。割り算と表引きだけ。
+    const fn dir(&self, index: usize) -> Dir {
+        self.dirs[index / self.weight % self.count]
+    }
 }
 
 /// 状態 → ダストの接続先のビット。
+///
+/// ブロックごとに回す。facing の桁はブロックにつき 1 回だけ求め、状態ごとには割り算と表引きだけにする
+/// (表が大きくなっても、ビルドの時の計算が状態の数に比例するだけで済む)。
 static STATE_WIRE: [u8; STATE_COUNT] = {
     let mut out = [0u8; STATE_COUNT];
-    let mut s = 0;
-    while s < STATE_COUNT {
-        let b = STATE_BLOCK[s] as usize;
+    let mut b = 0;
+    while b < BLOCK_COUNT {
         let def = &BLOCKS[b];
-        out[s] = wire_connect::bits(
-            def.wire,
-            def.flags & flag::SIGNAL_SOURCE != 0,
-            facing_of(def, s - BASES[b] as usize),
-        );
-        s += 1;
+        let source = def.flags & flag::SIGNAL_SOURCE != 0;
+        let digit = FacingDigit::of(def);
+        let base = BASES[b] as usize;
+        let count = BASES[b + 1] as usize - base;
+        let mut i = 0;
+        while i < count {
+            let facing = match &digit {
+                Some(digit) => Some(digit.dir(i)),
+                None => None,
+            };
+            out[base + i] = wire_connect::bits(def.wire, source, facing);
+            i += 1;
+        }
+        b += 1;
     }
     out
 };
@@ -946,15 +982,68 @@ mod tests {
         assert_eq!(ALL_DIRS & NO_DIR, 0);
     }
 
-    // 縦切りの 5 種の接続先は、列にする前の式のまま (V06 §4.1): ダストはいつも真。ほかは、信号源の印を持ち、
-    // 向きがある時だけ真。レバーは 6 方向とも真で、空気・石・ランプはどれも偽。
+    // 行の規則は、振る舞いの種類から決まる (V06 §4.1 の表): ダストは「いつも」、リピーターは「前後の軸」、
+    // オブザーバーは「facing だけ」、ほかは既定。行を足す時に、規則を付け忘れた・付け違えた表を落とす。
+    #[test]
+    fn wire_rule_follows_the_behavior() {
+        for def in &BLOCKS {
+            let expect = match def.behavior {
+                Behavior::Wire => WireConnect::Always,
+                Behavior::Repeater => WireConnect::FacingAxis,
+                Behavior::Observer => WireConnect::Facing,
+                _ => WireConnect::Source,
+            };
+            assert_eq!(def.wire, expect, "{}", def.name);
+        }
+    }
+
+    // facing の桁: 値の名前から引いた方向が、名前のとおりである。リピーターの全状態で、状態の文字列の facing と比べる
+    // (前後の軸のビットは北と南を入れ替えても同じなので、列の試験では名前と方向の対応が固まらない)。
+    #[test]
+    fn facing_digit_maps_names_to_directions() {
+        let repeater = block::REPEATER;
+        let facing = repeater.prop("facing").unwrap();
+        let digit = FacingDigit::of(repeater.def()).unwrap();
+        assert_eq!((digit.weight, digit.count), (4, 4));
+        for i in 0..repeater.state_count() {
+            let state = StateId(repeater.first_state().0 + i);
+            let expect = match state.value_name(facing) {
+                "north" => Dir::North,
+                "south" => Dir::South,
+                "west" => Dir::West,
+                "east" => Dir::East,
+                other => panic!("{other}"),
+            };
+            assert_eq!(digit.dir(i as usize), expect, "{state}");
+        }
+        // 名前の表は、方向の宣言順と同じ並び。
+        assert_eq!(DIR_NAMES.len(), Dir::ALL.len());
+        for (name, dir) in DIR_NAMES.iter().zip(Dir::ALL) {
+            assert_eq!(*name, format!("{dir:?}").to_lowercase());
+        }
+        // レバーの facing も水平の 4 値。facing を持たないブロックには桁が無い。
+        assert!(FacingDigit::of(block::LEVER.def()).is_some());
+        assert!(FacingDigit::of(block::STONE.def()).is_none());
+        assert!(FacingDigit::of(block::REDSTONE_WIRE.def()).is_none());
+    }
+
+    // 規則が既定か「いつも」の行 (縦切りの 5 種) の接続先は、列にする前の式のまま (V06 §4.1): ダストはいつも真。
+    // ほかは、信号源の印を持ち、向きがある時だけ真。レバーは 6 方向とも真で、空気・石・ランプはどれも偽。
+    // 向きを見る規則の行 (リピーター・オブザーバー) は、この式に当たらないので外す。
     #[test]
     fn wire_connections_of_five_blocks_are_unchanged() {
         let dirs = || Dir::ALL.into_iter().map(Some).chain([None]);
+        let mut blocks = Vec::new();
         for s in 0..STATE_COUNT as u16 {
             let state = StateId(s);
-            if state.block() == block::REPEATER {
+            if !matches!(
+                state.block().def().wire,
+                WireConnect::Source | WireConnect::Always
+            ) {
                 continue;
+            }
+            if !blocks.contains(&state.block()) {
+                blocks.push(state.block());
             }
             for dir in dirs() {
                 let expect = state.block() == block::REDSTONE_WIRE
@@ -963,6 +1052,16 @@ mod tests {
             }
         }
         assert!(block::LEVER.default_state().connects_to_wire(Some(Dir::Up)));
+        assert_eq!(
+            blocks,
+            [
+                block::AIR,
+                block::STONE,
+                block::LEVER,
+                block::REDSTONE_WIRE,
+                block::REDSTONE_LAMP
+            ]
+        );
         assert!(!block::LEVER.default_state().connects_to_wire(None));
         assert!(
             !block::STONE
