@@ -23,17 +23,26 @@ import { trackedUnder } from './git-helpers'
  *    - V01〜V19 が docs/vanilla/01〜19。節の番号は数を . で繋ぎ、頭に 0 を付けない
  *    - 付録は見出しの番号のまま、大文字 1 字から始める (`V09-§A.7`・`V17-§A.1.5`・`V05-§D`)
  *    - 同じ節の別の [要実機] は枝番で分ける (枝番の無い物が 1 つ目で、2 つ目から `V09-§5#2`・`V09-§5#3`)
- * 3. 印の形: UNVERIFIED のすぐ後 (空白・コロン (全角も)・ハイフンを挟んでも) に開き括弧の類 (`(`・`（`・`[`・`「`・`【`) か、
- *    ハイフンでつないだ節の形 (`V01-§`。小文字の v も) が来たら印のつもりとみなし、`UNVERIFIED(<節>)` でなければ落とす。
+ * 3. 印の形: 次の物は印のつもりとみなし、`UNVERIFIED(<節>)` でなければ落とす
+ *    - UNVERIFIED のすぐ後 (空白・ハイフンを挟んでも) の開き括弧の類 (`(`・`（`・`[`・`「`・`【`)。ただし `[要実機` で始まる角括弧は
+ *      印のつもりとみなさず、4 の前の形で見る (「[要実機] でない」の除外が効くように)
+ *    - コロン (全角も) の後の開き括弧の類で、括弧の中がハイフンでつないだ節の形 (`V01-§`。小文字の v も) で始まる物。
+ *      コロンの後の括弧で典拠や言葉を書く物 (`UNVERIFIED: (V07 §3.3 の値から)`・`UNVERIFIED: 「速い」側`) は落とさない
+ *    - 括弧の無い、ハイフンでつないだ節の形 (空白・コロン・ハイフンを挟んでも)
  *    空白の典拠 (「V07 §3.3」) やほかの字が続く物 (「UNVERIFIED の印」ほか) は、仮置きか、言葉を挙げただけとみなす
- * 4. 前の形: 印でない UNVERIFIED がある注の塊 (空の行か、注でない行の手前まで) に `[要実機]` (括弧つき) があれば落とす。
- *    区切りの字 (コロン・空白・句点ほか) は問わない。印のある塊と、「[要実機] でない」と書いた物は除く
+ * 4. 前の形: メモの [要実機] (`[要実機]` と、メモの `[要実機: §8 P3]`・`[要実機 PG1]` の形。「[要実機] でない」は除く) を、
+ *    印でない UNVERIFIED の注に書いた物を落とす
+ *    - 印の無い注の塊 (空の行か、注でない行の手前まで): 印でない UNVERIFIED があり、塊のどこかに [要実機] があれば落とす。
+ *      区切りの字 (コロン・空白・句点ほか) は問わない
+ *    - 印のある塊: UNVERIFIED の後がコロン (全角も) で、その行に [要実機] がある物だけを落とす。ほかの字が続く言及
+ *      (「答えが出たら UNVERIFIED の印を消す」ほか) は、塊の [要実機] をその印の物とみなして落とさない
  * 5. 1 対 1: 答えの出ていない行は、印の場所を追跡していて、同じ鍵の印がある (1 つのファイルに同じ鍵の印が何個あってもよい)。
  *    答えの出た行は、同じ鍵の印を持たず、答えの fixture を追跡している (印の場所の追跡は求めない。ファイルを割る・名前を
  *    変えると、昔の行の場所は無くなる)
  *
- * 印を探すのは、追跡しているコードのファイル (CODE_EXT) の注 (`//`・`///`・`//!`・`/*`・`*`・toml の `#`。行の後ろの注も) だけ。
- * 文字列や識別子の中の字は見ない。docs と .md は、形の説明に印の字面を書くので見ない。
+ * 印を探すのは、追跡しているコードのファイル (CODE_EXT) の注 (`//`・`///`・`//!`・`/*` で開いて閉じるまで・toml の `#`。行の後ろの注も) だけ。
+ * `/*` の中にいるかは行をまたいで持つ (行の頭に `*` の無い行も注)。注の始まりは、行の頭か、空白・`;`・`,`・`=`・括弧の類の後
+ * (`f();//` と、.tsx の `{` のすぐ後の `/*` も)。文字列や識別子の中の字は見ない。docs と .md は、形の説明に印の字面を書くので見ない。
  * この試験は、わざと崩した印を字面に持つので、自分を見ない。
  */
 
@@ -81,19 +90,69 @@ interface Mark {
 const isCode = (f: string) => CODE_EXT.some(e => f.endsWith(e))
 
 /**
- * 行の注の部分 (無ければ null)。full は、行の全部が注か (注の塊はこの行だけで作る)。
- * 行の後ろの注は、空白の後の `//`・`/*` (toml は `#`) から後ろとする
+ * 行ごとの注の部分 (無ければ null)。full は、行に注の外の字が無いか (注の塊は、full の行が続く所で作る)。
+ * `/*` の中にいるかを行をまたいで持つ。toml は `#` から後ろ (行の頭か空白の後)
  */
-function commentOf(path: string, line: string): { text: string; full: boolean } | null {
-  const t = line.trimStart()
+function notesOf(path: string, lines: readonly string[]): ({ text: string; full: boolean } | null)[] {
   const toml = path.endsWith('.toml')
-  if (toml ? t.startsWith('#') : /^(\/\/|\/\*|\*)/.test(t)) return { text: line, full: true }
-  const m = (toml ? /(^|\s)#/ : /(^|\s)(\/\/|\/\*)/).exec(line)
-  return m === null ? null : { text: line.slice(m.index), full: false }
+  let open = false
+  return lines.map(line => {
+    if (toml) {
+      const m = /(^|\s)#/.exec(line)
+      return m === null ? null : { text: line.slice(m.index), full: line.slice(0, m.index).trim() === '' }
+    }
+    let text = ''
+    let code = ''
+    let i = 0
+    while (i < line.length) {
+      if (open) {
+        const end = line.indexOf('*/', i)
+        const stop = end < 0 ? line.length : end + 2
+        text += line.slice(i, stop)
+        i = stop
+        if (end >= 0) open = false
+        continue
+      }
+      // 注の始まり: 行の頭・閉じた注のすぐ後・空白と区切りの字の後の // か /*
+      let at = -1
+      for (let j = i; j < line.length - 1; j++) {
+        if (line[j] === '/' && (line[j + 1] === '/' || line[j + 1] === '*') && (j === 0 || j === i || /[\s;,=(){}[\]]/.test(line[j - 1]))) {
+          at = j
+          break
+        }
+      }
+      if (at < 0) {
+        code += line.slice(i)
+        break
+      }
+      code += line.slice(i, at)
+      if (line[at + 1] === '/') {
+        text += line.slice(at)
+        break
+      }
+      open = true
+      text += '/*'
+      i = at + 2
+    }
+    return text === '' ? null : { text, full: code.trim() === '' }
+  })
 }
 
-/** 注の塊の中に、メモの [要実機] を挙げた所があるか (「[要実機] でない」は挙げたとみなさない) */
-const citesProbe = (text: string) => /\[要実機\](?!\s*でない)/.test(text)
+/**
+ * メモの [要実機] を挙げた所があるか。`[要実機]` と、メモの `[要実機: §8 P3]`・`[要実機 PG1]` の形
+ * (「[要実機] でない」は挙げたとみなさない)
+ */
+const citesProbe = (text: string) => /\[要実機(?:[:：\s][^\]\n]*)?\](?!\s*でない)/.test(text)
+
+/** 印のつもりの崩れた形 (3 の見分け方。`(` で始まる物は、先に印として読む) */
+const BROKEN = [
+  // すぐ後 (空白・ハイフンを挟んでも) の開き括弧の類。[要実機 で始まる角括弧は除く
+  /^[\s-]*(?:[(（「【]|\[(?!要実機))/,
+  // コロンの後の開き括弧の類で、中が節の形で始まる物
+  /^[\s-]*[:：]\s*[(（[「【]\s*[Vv]\d{1,2}-§/,
+  // 括弧の無い節の形
+  /^[\s:：-]*[Vv]\d{1,2}-§/,
+]
 
 /** コードのファイルの注の中の印。形の崩れた印・節の書き方の誤り・[要実機] のある塊の `UNVERIFIED:` は当たりに出す */
 function scanMarks(files: readonly { path: string; text: string }[]): { marks: Mark[]; hits: string[] } {
@@ -101,7 +160,7 @@ function scanMarks(files: readonly { path: string; text: string }[]): { marks: M
   const hits: string[] = []
   for (const { path, text } of files) {
     const lines = text.split('\n')
-    const notes = lines.map(l => commentOf(path, l))
+    const notes = notesOf(path, lines)
     // 注の塊: 行の全部が注の行が続く所 (空の行か、注でない行の手前まで)。行の後ろの注は 1 行で 1 つの塊
     for (let from = 0; from < lines.length; ) {
       const head = notes[from]
@@ -113,6 +172,8 @@ function scanMarks(files: readonly { path: string; text: string }[]): { marks: M
       if (head.full) while (to < lines.length && notes[to]?.full === true && lines[to].trim() !== '') to++
       let marked = false
       const plain: number[] = []
+      // コロンで続く仮置きの、その行に [要実機] がある物 (印のある塊でも落とす)
+      const colon: number[] = []
       for (let i = from; i < to; i++) {
         const note = notes[i] as { text: string }
         const where = `${path}:${i + 1}`
@@ -127,16 +188,20 @@ function scanMarks(files: readonly { path: string; text: string }[]): { marks: M
               marks.push({ memo: inner[1], at: path, line: i + 1 })
               marked = true
             }
-          } else if (/^[\s:：-]*([(（[「【]|[Vv]\d{1,2}-§)/.test(rest)) {
+          } else if (BROKEN.some(re => re.test(rest))) {
             hits.push(`${where} [印の形が崩れている (UNVERIFIED(V01-§2.4) の形)] ${shown}`)
           } else {
             plain.push(i)
+            if (/^\s*[:：]/.test(rest) && citesProbe(note.text) && !colon.includes(i)) colon.push(i)
           }
         }
       }
       const block = notes.slice(from, to).map(n => (n as { text: string }).text).join('\n')
-      if (plain.length > 0 && !marked && citesProbe(block)) {
-        hits.push(`${path}:${plain[0] + 1} [メモの [要実機] の仮置きは UNVERIFIED(V01-§2.4) の形にし、台帳に載せる] ${lines[plain[0]].trim().slice(0, 120)}`)
+      const old = (i: number) => `${path}:${i + 1} [メモの [要実機] の仮置きは UNVERIFIED(V01-§2.4) の形にし、台帳に載せる] ${lines[i].trim().slice(0, 120)}`
+      if (!marked) {
+        if (plain.length > 0 && citesProbe(block)) hits.push(old(plain[0]))
+      } else {
+        for (const i of colon) hits.push(old(i))
       }
       from = to
     }
@@ -315,6 +380,10 @@ describe('台帳の見張りは、わざと入れた違反を落とす', () => {
       '// UNVERIFIED V07 §3.3 の値を元にした見積もり。',
       '// UNVERIFIED: メモの [要実機] でない仮置き。要実機 の字だけは挙げてよい。',
       '',
+      '// UNVERIFIED: (V07 §3.3 の値から) 見積もり。',
+      '// UNVERIFIED: 「速い」側に倒した見積もり。UNVERIFIED：（手元で測る前）',
+      '// UNVERIFIED [要実機] でない仮置き (すぐ後の角括弧でも、印のつもりとみなさない)。',
+      '',
       '// 仮に置いた所は UNVERIFIED の印を付ける。PR の本文の UNVERIFIED に書く。',
       'const UNVERIFIED_LIMIT = 64; // NOT_UNVERIFIED(V01-§2.4) は識別子',
       'const s = "UNVERIFIED(V01-§2.4)"; const t = `UNVERIFIED (x) [要実機]`;',
@@ -327,6 +396,7 @@ describe('台帳の見張りは、わざと入れた違反を落とす', () => {
       '// UNVERIFIED: 見積もり\n\n// [要実機] の話\n',
       '// UNVERIFIED: 見積もり\nconst x = 1\n// [要実機] の話\n',
       '/// UNVERIFIED(V01-§2.4): [要実機] のまま。\n/// 答えが出たら UNVERIFIED の印を消す。\n',
+      '/// UNVERIFIED(V01-§2.4): [要実機] のまま。\n/// UNVERIFIED: こちらは見積もり (メモの [要実機] でない)。\n',
     ]) {
       expect(scanMarks(code(text)).hits, text).toEqual([])
     }
@@ -349,6 +419,17 @@ describe('台帳の見張りは、わざと入れた違反を落とす', () => {
     // 枝番の印は、枝番の行が要る
     const branched = ledgerHits(ledgerOf(ROW), code('// UNVERIFIED(V01-§2.4): 1 つ目\n// UNVERIFIED(V01-§2.4#2): 2 つ目\n'), TRACKED)
     expect(branched).toEqual([`${FILE}:2 [台帳に無い印: UNVERIFIED(V01-§2.4#2)。${LEDGER} に 1 行足す]`])
+    // 注の見分け: /* の中の、行の頭に * の無い行・.tsx の {/* … */}・空白の無い f();//・閉じた注の後の注
+    for (const [text, line, path] of [
+      ['/*\n  説明。\n  UNVERIFIED(V01-§2.4): 仮\n*/\nfn f() {}\n', 3, FILE],
+      ['const v = (\n  <div>{/* UNVERIFIED(V01-§2.4): 仮 */}</div>\n)\n', 2, 'apps/x/src/a.tsx'],
+      ['f();// UNVERIFIED(V01-§2.4): 仮\n', 1, FILE],
+      ['let x = 1; /* a */// UNVERIFIED(V01-§2.4): 仮\n', 1, FILE],
+    ] as const) {
+      expect(ledgerHits('[]\n', code(text, path), TRACKED), text).toEqual([`${path}:${line} [台帳に無い印: UNVERIFIED(V01-§2.4)。${LEDGER} に 1 行足す]`])
+    }
+    // 閉じた /* の後と、文字列の中の // と /* は注にしない (URL・glob)
+    expect(scanMarks(code("/* a */ const u = 'https://x/UNVERIFIED(V01-§2.4)'\nconst g = 'src/**/*.ts UNVERIFIED(V01-§2.4)'\n")).marks).toEqual([])
   })
 
   it('印の無い仮の実装の行を落とす (答えの出た行に印が残る・答えの fixture が無い・場所を追跡していない、も)', () => {
@@ -367,6 +448,7 @@ describe('台帳の見張りは、わざと入れた違反を落とす', () => {
       '/// UNVERIFIED (V01-§2.4): 仮',
       '/// UNVERIFIED V01-§2.4: 仮',
       '/// UNVERIFIED v01-§2.4: 仮',
+      '/// UNVERIFIED v1-§2.4: 仮',
       '/// UNVERIFIED-V01-§2.4: 仮',
       '/// UNVERIFIED(V01-§2.4: 仮',
       '/// UNVERIFIED（V01-§2.4）: 仮',
@@ -382,7 +464,11 @@ describe('台帳の見張りは、わざと入れた違反を落とす', () => {
       '/// UNVERIFIED コマンドと操作の前後は [要実機] のまま。',
       '/// UNVERIFIED。コマンドと操作の前後は [要実機] のまま。',
       '/// UNVERIFIED: コマンドと操作の前後は\n/// [要実機] のまま (19 §4.1)。\nfn f() {}',
-      ' * UNVERIFIED: 前後は\n *\n * [要実機] のまま。',
+      '/// UNVERIFIED: 前後は [要実機: §8 P3] のまま。',
+      '/// UNVERIFIED: 前後は [要実機 PG1] のまま。',
+      '/// UNVERIFIED：前後は\n/// [要実機：§8 P-3] のまま。',
+      '/** UNVERIFIED: 前後は\n *\n * [要実機] のまま。\n */',
+      '/* UNVERIFIED: 前後は\n   [要実機] のまま。 */',
       'fn f() {} // UNVERIFIED: [要実機] のまま',
     ]) {
       const hits = ledgerHits('[]\n', code(text), TRACKED)
@@ -391,6 +477,10 @@ describe('台帳の見張りは、わざと入れた違反を落とす', () => {
     }
     // toml の注でも
     expect(ledgerHits('[]\n', code('# UNVERIFIED: 前後は\n# [要実機] のまま\n', 'crates/x/Cargo.toml'), TRACKED)).toHaveLength(1)
+    // 印のある塊でも、コロンで続く仮置きの行に [要実機] があれば落とす (1 つ目を印にし、2 つ目を前の形のまま書いた物)
+    const two = '/// UNVERIFIED(V01-§2.4): 1 つ目は [要実機] のまま。\n/// UNVERIFIED: 2 つ目も [要実機] のまま。\n/// UNVERIFIED：3 つ目は [要実機: §8 P3]。\nfn f() {}\n'
+    expect(ledgerHits(ledgerOf(ROW), code(two), TRACKED)).toEqual([2, 3].map(i =>
+      `${FILE}:${i} [メモの [要実機] の仮置きは UNVERIFIED(V01-§2.4) の形にし、台帳に載せる] ${two.split('\n')[i - 1]}`))
   })
 
   it('節の書き方の誤りを落とす (印の中と、台帳の memo)', () => {
@@ -439,6 +529,7 @@ describe('台帳の見張りは、わざと入れた違反を落とす', () => {
       [{ ...ROW, answer: 1 }, 'answer は null か'],
       [{ ...ROW, answer: 'packages/x/answer.json' }, 'answer は null か'],
       [{ ...ROW, answer: 'conformance/fixtures/answer.txt' }, 'answer は null か'],
+      [{ ...ROW, answer: 'conformance/pending-probes.json' }, 'answer は null か'],
       [{ ...ROW, simCommit: 'develop' }, 'simCommit は'],
       [{ ...ROW, simCommit: '90454E' }, 'simCommit は'],
       ['V01-§2.4', '1 件は JSON のオブジェクト'],
