@@ -88,8 +88,8 @@ export function isEmptyState(state: string): boolean {
   return EMPTY_NAMES.has(blockNameOf(state))
 }
 
-/** プロパティの値 (`name[k=v,…]` の k)。無ければ undefined */
-function propOf(state: string, key: string): string | undefined {
+/** プロパティの値 (`name[k=v,…]` の k)。無ければ undefined。窓口には出さない (道具の比べに使う) */
+export function propOf(state: string, key: string): string | undefined {
   const open = state.indexOf('[')
   if (open < 0 || !state.endsWith(']')) return undefined
   for (const kv of state.slice(open + 1, -1).split(',')) {

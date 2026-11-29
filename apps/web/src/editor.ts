@@ -2,8 +2,10 @@
  * 編集の流れ (React を知らない)。置く・消すのたびにエンジンの編集の世界へ入力し、設計図 (Board) は返った変化の列だけで直す。
  *
  * - 編集の世界は 1 つだけ持ち、作った時に床と設計図を settled で読み込む。step も use もしない (全部切れに保つ。#13 の性質の試験の前提)
- * - 置く: 空のマスは `place`。違うブロックがあるマスは `breakBlock` → `place` の 2 件で替える (実機の操作と同じ)。
- *   同じブロック (board の `isSameBlock`) なら呼ばない。消しゴムは `breakBlock`
+ * - 置く: 空のマスは `place`。違う置き方 (ブロックか向き) のマスは `breakBlock` → `place` の 2 件で替える (実機の操作と同じ)。
+ *   同じ置き方 (board の `isSamePlacement`) なら呼ばない。消しゴムは `breakBlock`
+ * - 向きのある道具 (レバー) は、呼び手 (画面の棚) が選んだ向きを要求に書く。支えがあるかはエンジンが確かめ、
+ *   支えの無い向きは置かれない (V09 §4.1)。その時は、選んだ向きの支えの側を状態の行に出す
  * - ダストの形と点灯を TS で書かない。置いた時の状態はエンジンの置く入力 (V04 §4.13・V06 §4.4) が決める
  * - 範囲の外と準備の前は断り、状態の行 (`message`) に出す。盤面 (床) は準備を待たずに描ける (`board` はいつもある)
  * - trap の後は Engine を読み直し、床と設計図を settled で読んで編集の世界を作り直す。全部切れの盤面は不動点なので、
@@ -20,15 +22,20 @@ import {
   type StateTable,
 } from '@redstone-engine/engine-js'
 import {
-  PLACE_STATES,
   applyChanges,
   cellKey,
   cellsToLoad,
   createBoard,
+  defaultOrientation,
   isEditable,
   isSameBlock,
+  isSamePlacement,
+  placeState,
+  supportSideOf,
   type Board,
   type CellChange,
+  type Facing,
+  type Orientation,
   type Tool,
 } from '@redstone-engine/board'
 import { readChanges, statusMessage, toEngineCells, type EngineSource } from './bridge'
@@ -53,14 +60,55 @@ export interface EditorSnapshot {
  * 置く・消すの結果。
  * - changed: 設計図が変わった。途中で trap でない例外が出た時も、それまでに入った入力で変わったなら changed
  *   (世界は生きていて、入った分はもう世界にあるので、設計図にも当てる。理由は状態の行)
- * - unchanged: 入力したが、何も変わらなかった (置けない所)
- * - same: 同じブロックなので、エンジンを呼ばずに済んだ
+ *   置き換えで、壊したが置けなかった (支えの無い向き) 時も changed (壊した分は世界にある。理由は状態の行)
+ * - unchanged: 入力したが、何も変わらなかった (置けない所。支えの無い向きほか)
+ * - same: 同じ置き方 (ブロックと向き) なので、エンジンを呼ばずに済んだ
  * - refused: 断った・入れられなかった。設計図は変わらない (範囲の外・準備の前・trap。trap では入れる前の設計図から作り直す)
  */
 export type EditResult = 'changed' | 'unchanged' | 'same' | 'refused'
 
 /** 道具の名前 (画面の道具の棚と状態の行で使う。ここ 1 か所だけに置く) */
-export const TOOL_LABELS: Readonly<Record<Tool, string>> = Object.freeze({ lever: 'レバー', dust: 'ダスト', lamp: 'ランプ', eraser: '消しゴム' })
+export const TOOL_LABELS: Readonly<Record<Tool, string>> = Object.freeze({
+  lever: 'レバー', dust: 'ダスト', lamp: 'ランプ', stone: '石', eraser: '消しゴム',
+})
+
+/** 水平の向きの名前 */
+export const FACING_LABELS: Readonly<Record<Facing, string>> = Object.freeze({ north: '北', east: '東', south: '南', west: '西' })
+
+/** 向きの名前 (棚と状態の行)。「床置き」「壁付き・北向き」(壁付きの facing は支えから離れる向き。V09 §3.1) */
+export function orientationLabel(o: Orientation): string {
+  return o.face === 'floor' ? '床置き' : `壁付き・${FACING_LABELS[o.facing]}向き`
+}
+
+/** 状態の行に出す、道具と向き (「壁付き・北向きのレバー」)。向きの無い道具は道具の名前だけ */
+function brushLabel(tool: Tool, o: Orientation | null): string {
+  return o === null ? TOOL_LABELS[tool] : `${orientationLabel(o)}の${TOOL_LABELS[tool]}`
+}
+
+/** 支えのある側の名前と、隣のマスへのずれ */
+const SIDES: Readonly<Record<'down' | Facing, { readonly label: string; readonly d: readonly [number, number, number] }>> = Object.freeze({
+  down: { label: '真下', d: [0, -1, 0] },
+  north: { label: '北の隣', d: [0, 0, -1] },
+  east: { label: '東の隣', d: [1, 0, 0] },
+  south: { label: '南の隣', d: [0, 0, 1] },
+  west: { label: '西の隣', d: [-1, 0, 0] },
+})
+
+/** 支えの無い向きを選んだ時の理由 (「: 支えにする南の隣 (3, 1, 5) に、こちらを向いた頑丈な面が無い」)。確かめはエンジンがした */
+function supportHint(o: Orientation, x: number, y: number, z: number): string {
+  const { label, d } = SIDES[supportSideOf(o)]
+  return `: 支えにする${label} (${x + d[0]}, ${y + d[1]}, ${z + d[2]}) に、こちらを向いた頑丈な面が無い`
+}
+
+/**
+ * 準備のできていない時に、置く・消すを断る理由 (文の頭。「…ので、」まで)。
+ * 読み込みの失敗と、読み込めた後に編集の世界を作れなかった失敗 (#attach) を分ける
+ */
+const NOT_READY: Readonly<Record<'loading' | 'load' | 'world', string>> = Object.freeze({
+  loading: 'エンジンの準備の前なので',
+  load: 'エンジンを読み込めなかったので',
+  world: '編集の世界を作れなかったので',
+})
 
 export class Editor {
   readonly #source: EngineSource
@@ -71,6 +119,8 @@ export class Editor {
   #ready: Promise<Engine>
   /** 読み込みの番号。古い読み込みの結果は捨てる */
   #generation = 0
+  /** failed の時、どこで失敗したか (読み込み・編集の世界を作る所)。置く・消すを断る文に使う */
+  #failure: 'load' | 'world' = 'load'
   #disposed = false
 
   /** 作った時に、エンジンの読み込みを始める (盤面は床だけで、待たずに描ける) */
@@ -109,11 +159,16 @@ export class Editor {
 
   /**
    * 道具で 1 マスを置く・消す。左クリックは選んだ道具、右クリックは消しゴム (`eraser`)。
-   * 変化の列は入力の直後に読み切り、設計図はその列だけで直す。置けなかった時 (状態コード 0 で変化なし) は設計図を変えない。
-   * 置き換え (壊す → 置く) の途中で投げた時の扱いは `EditResult` の注のとおり
+   * `orientation` は向きのある道具 (レバー) の向き (棚で選んだ物)。省けば候補の先頭 (床置き)。向きを持たない道具には渡さない
+   * (board の `placeState` が RangeError にする。呼び手の誤りなので、結果にせず投げる)。消しゴムでは読まない。
+   * 変化の列は入力の直後に読み切り、設計図はその列だけで直す。置けなかった時 (状態コード 0 で、置いたマスに道具のブロックが無い)
+   * は、選んだ向きの支えの側を状態の行に出す。置き換え (壊す → 置く) の途中で投げた時の扱いは `EditResult` の注のとおり
    */
-  edit(tool: Tool, x: number, y: number, z: number): EditResult {
+  edit(tool: Tool, x: number, y: number, z: number, orientation?: Orientation | null): EditResult {
     if (this.#disposed) return 'refused'
+    const o = tool === 'eraser' ? null : (orientation ?? defaultOrientation(tool))
+    const wanted = tool === 'eraser' ? undefined : placeState(tool, o)
+    const label = brushLabel(tool, o)
     if (!isEditable(x, y, z)) {
       this.#set({ message: `(${x}, ${y}, ${z}) は編集できない (盤面の外か床)` })
       return 'refused'
@@ -121,14 +176,14 @@ export class Editor {
     const engine = this.#engine
     const world = this.#world
     if (engine === null || world === null) {
-      const why = this.#snapshot.engine === 'failed' ? 'エンジンを読み込めなかった' : 'エンジンの準備の前'
-      this.#set({ message: `${why}なので、${TOOL_LABELS[tool]}を受けない` })
+      const why = this.#snapshot.engine === 'failed' ? NOT_READY[this.#failure] : NOT_READY.loading
+      this.#set({ message: `${why}、${label}を受けない` })
       return 'refused'
     }
     const board = this.#snapshot.board
-    const here = board.blocks.get(cellKey(x, y, z))
-    const wanted = tool === 'eraser' ? undefined : PLACE_STATES[tool]
-    if (isSameBlock(here, wanted)) return 'same'
+    const key = cellKey(x, y, z)
+    const here = board.blocks.get(key)
+    if (isSamePlacement(here, wanted)) return 'same'
 
     const changes: CellChange[] = []
     let status = 0
@@ -146,19 +201,28 @@ export class Editor {
     } catch (e) {
       if (e instanceof EngineStoppedError) {
         // この Engine はもう使えない。入れる前の設計図のまま、新しい Engine の編集の世界を作り直す (途中の変化は当てない)
-        this.#lost(e, `${TOOL_LABELS[tool]} (${x}, ${y}, ${z}) で wasm の中の trap が起きた。入れる前の設計図に戻し、エンジンを読み直す`)
+        this.#lost(e, `(${x}, ${y}, ${z}) の${label}で wasm の中の trap が起きた。入れる前の設計図に戻し、エンジンを読み直す`)
         return 'refused'
       }
       // 世界は生きているので、それまでに入った分 (置き換えの壊した分ほか) は設計図にも当てる (世界とずらさない)
       const next = applyChanges(board, changes)
       const kept = next === board ? '' : '。それまでに入った分は残した'
-      this.#set({ board: next, message: `${TOOL_LABELS[tool]} (${x}, ${y}, ${z}) を入れられなかった: ${(e as Error).message}${kept}` })
+      this.#set({ board: next, message: `(${x}, ${y}, ${z}) に${label}を入れられなかった: ${(e as Error).message}${kept}` })
       return next === board ? 'refused' : 'changed'
     }
     const next = applyChanges(board, changes)
-    const message = status !== 0
-      ? `${TOOL_LABELS[tool]} (${x}, ${y}, ${z}) で状態コード: ${statusMessage(status)}`
-      : next === board ? `(${x}, ${y}, ${z}) には${TOOL_LABELS[tool]}を置けなかった` : `${TOOL_LABELS[tool]} (${x}, ${y}, ${z})`
+    const placed = wanted !== undefined && isSameBlock(next.blocks.get(key), wanted)
+    let message: string
+    if (status !== 0) message = `(${x}, ${y}, ${z}) の${label}で状態コード: ${statusMessage(status)}`
+    else if (wanted === undefined) message = `(${x}, ${y}, ${z}) を消した`
+    else if (placed) message = `(${x}, ${y}, ${z}) に${label}を置いた`
+    else {
+      // エンジンは置かなかった。空のマスへの、規則のある要求が状態コード 0 で断られるのは、支えが居させない時だけ
+      // (rse-core の置く手順の 3。V04 §4.13 の手順 5)。向きのある道具なら、選んだ向きの支えの側を言う
+      const support = o === null ? '' : supportHint(o, x, y, z)
+      const broke = next === board ? `(${x}, ${y}, ${z}) には` : `(${x}, ${y}, ${z}) は壊したが、`
+      message = `${broke}${label}を置けなかった${support}`
+    }
     this.#set({ board: next, status, message })
     return next === board ? 'unchanged' : 'changed'
   }
@@ -198,6 +262,7 @@ export class Editor {
       },
       (e: unknown) => {
         if (generation !== this.#generation) return newer()
+        this.#failure = 'load'
         this.#set({ engine: 'failed', states: null, message: `エンジンを読み込めない: ${e instanceof Error ? e.message : String(e)}` })
         throw e
       },
@@ -222,6 +287,7 @@ export class Editor {
       readChanges(world, engine.states)
     } catch (e) {
       world?.dispose()
+      this.#failure = 'world'
       this.#set({ engine: 'failed', states: null, message: `編集の世界を作れない: ${(e as Error).message}` })
       throw e
     }
