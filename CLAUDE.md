@@ -26,12 +26,18 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build -p rse-wasm --target wasm32-unknown-unknown --release
+npm ls --all
 npm test
 npm run typecheck
 npm run build:web
 npm run e2e
 ```
 
+- `npm ls --all` は、node_modules に入っている版を package.json (ルートと各依存) の要求と比べ、要求に版が合わない invalid・要求された物が入っていない missing があれば exit 1 になる
+  (package-lock.json は読まない。extraneous は印が出るだけで exit 0)。CI の js の job でも `npm ci` の後に回す。
+  vite はルートの 1 つ (vitest と apps/web が同じ物を使う)。上げる時は、ルートと apps/web の devDependencies の vite を一緒に上げる (#23)。
+  片方だけ上げて 2 つに分かれても `npm ls --all` は通る。落とすのは tools/browser-typecheck.test.ts の (a)。
+- `npm test` (vitest 5) は、AI のエージェントの中では minimal の reporter になり、通った時は数の要約だけを出す (落ちた試験は中身まで出る)。ファイルごとの数を見る時は `npm test -- --reporter=default` (pretest で wasm と状態表の JSON を作ってから回る)。
 - `npm run build:web` はアプリ (apps/web) の束を作る (先に build:engine)。手元で開くのは `npm run dev`。
 - `npm run e2e` は本番の束 (vite preview) を立てて Playwright で回す。初めての時と、@playwright/test の版を上げた時は、`npx playwright install --only-shell chromium` でブラウザを入れる。
   ポート (既定 4330) が使われていたら `E2E_PORT=<番号> npm run e2e` で回す (前に立てたサーバは使わない。reuseExistingServer は true にしない)。

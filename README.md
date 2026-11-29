@@ -14,7 +14,7 @@ e2e (Playwright) が、本番の束で「置く → 開始 → レバー → ラ
 前提:
 
 - Rust 1.94.1 と wasm32 のターゲット (rust-toolchain.toml のとおり。rustup が入れる)
-- Node 22.12 以上
+- Node 22 の 22.12 以上・24・26 以上 (23 と 25 は外れる。ルートの engines のとおり)
 
 ```
 npm ci
@@ -59,6 +59,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build -p rse-wasm --target wasm32-unknown-unknown --release
 npm ci
+npm ls --all
 npm test
 npm run typecheck
 npm run build:web

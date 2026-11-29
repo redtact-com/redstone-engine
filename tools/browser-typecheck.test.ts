@@ -22,6 +22,9 @@ import ts from 'typescript'
  * vite/client の型は program 全体に効く (`*.png`・`*.css`・`*?raw` ほかの宣言)。そのため packages の src に画像や CSS の
  * import を書いても、2 つの型検査は通ってしまう。そこで、Vite に依る書き方 (問い付きの import・コードでないファイルの import・
  * vite の型の参照・import.meta.env / glob / hot) が engine.ts の外 (repo の全部の TS) に無いことを、この見張りで見る。
+ *
+ * (a) では、vitest が使う vite と、engine.ts が読む vite/client の置き場が同じ (ルートの 1 つ) であることも見る (#23)。
+ * vite が 2 つに分かれても `npm ls --all` は通るので、分かれた時に落とすのはここ。
  */
 
 const REPO_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -46,7 +49,7 @@ const VITE_ONLY_FILE = 'apps/web/src/engine.ts'
 
 /**
  * vite の型のうち、通してよい client の物 (engine.ts の `/// <reference types="vite/client" />` が読む物)。
- * 置き場は、engine.ts から vite/client を型検査器で解いた所 (apps/web が入れた vite。ルートの vitest の vite ではない)。
+ * 置き場は、engine.ts から vite/client を型検査器で解いた所 (ルートの vite。vitest が使う vite と同じ 1 つ。#23)。
  * client.d.ts と、その横の types/ の直下の .d.ts だけを通す
  */
 function viteClientFiles(options: ts.CompilerOptions): { dir: string; has: (f: string) => boolean } {
@@ -157,7 +160,7 @@ describe('ブラウザの入口の型検査 (tsconfig.browser.json)', () => {
     expect(pkg.scripts.typecheck).toContain('tsc -p tsconfig.browser.json')
   })
 
-  it('(a) 読むファイルに @types/node (と vite・vitest の型。vite の client の型のほか) が無く、lib は設定の lib から広がらない', () => {
+  it('(a) 読むファイルに @types/node (と vite・vitest の型。vite の client の型のほか) が無く、lib は設定の lib から広がらない。vitest の vite と vite/client の置き場が同じ (#23)', () => {
     const cfg = configOf('tsconfig.browser.json')
     const program = ts.createProgram(cfg.fileNames, cfg.options)
     const files = program.getSourceFiles().map(sf => repoPath(sf.fileName))
@@ -166,12 +169,9 @@ describe('ブラウザの入口の型検査 (tsconfig.browser.json)', () => {
     expect(files.filter(f => NODE_TYPES.test(f) && !client.has(f))).toEqual([])
     // 通すのは engine.ts が読む vite/client の物で、実際に読んでいる (見張りが空回りしていない)
     expect(files.filter(client.has).some(f => f.endsWith('/client.d.ts'))).toBe(true)
-    // vitest が使う vite の client の型は、置き場が違う時は通さない (vitest を上げて同じ vite になったら、同じ置き場なので通る)
-    const vitestVite = vitestViteDir()
-    if (vitestVite !== client.dir) {
-      expect(client.has(`${vitestVite}/client.d.ts`)).toBe(false)
-      expect(client.has(`${vitestVite}/types/importMeta.d.ts`)).toBe(false)
-    }
+    // vitest が使う vite と、engine.ts が読む vite/client は同じ置き場 (ルートの 1 つ。#23)。apps/web とルートの
+    // devDependencies の片方だけ vite を上げると 2 つに分かれ、試験の変換と束の vite が食い違うので、ここで落とす
+    expect(vitestViteDir(), 'vitest の vite と engine.ts の vite/client の置き場が分かれた (両方の vite を一緒に上げる)').toBe(client.dir)
     // lib は、何も書かない仮のファイル 1 つの program と同じ (どこかの `/// <reference lib=… />` で広がっていない)
     const libs = libsOf(probeProgram(cfg, 'export {}').program)
     expect(libs).toContain('lib.es2023.d.ts')
