@@ -201,9 +201,9 @@ describe('fixture を wasm で回す', () => {
     }
   })
 
-  // 数の字面・ticks を超える tick・skip の欄で断る文も native と同じ。native にはまとめて 1 回で渡す。
+  // 数の字面・ticks を超える tick・skip の欄・2 か所の崩れで断る文も native と同じ。native にはまとめて 1 回で渡す。
   // どの行も、その文であることも見る (2 つが同じように間違っていても通らない)。
-  it('数の字面・ticks を超える tick・skip の欄で断る文が native と同じ', () => {
+  it('数の字面・ticks を超える tick・skip の欄・2 か所の崩れで断る文が native と同じ', () => {
     // 数の字面は JSON.stringify では書けない (8.0 は 8 になる) ので、文字列で替える。
     const replaced = (from: string, to: string) => {
       expect(LEVER_WIRE_LAMP).toContain(from)
@@ -211,6 +211,7 @@ describe('fixture を wasm で回す', () => {
     }
     const NOT_TICK = '欄 ticks が 0 以上の整数でない'
     const NOT_INPUT_TICK = '欄 tick が 0 以上の整数でない'
+    const over = (tick: number) => `{"tick": ${tick}, "pos": [0, 1, 0], "action": "use"},`
     const cases: [string, string, string][] = [
       ['ticks-8.0', replaced('"ticks": 8,', '"ticks": 8.0,'), NOT_TICK],
       ['ticks-minus-0', replaced('"ticks": 8,', '"ticks": -0,'), NOT_TICK],
@@ -230,6 +231,20 @@ describe('fixture を wasm で回す', () => {
         'trust-authored',
         replaced('"ticks": 8,', '"ticks": 8, "skipReason": "x", "trustAuthored": true,'),
         'fixture に読まない欄がある: trustAuthored',
+      ],
+      // 2 か所が崩れた写しは、読む順で先に当たる方の文を出す (native の two_broken_spots_report_the_first_in_reading_order と同じ写し)。
+      ['two-skip-numbers', LEVER_WIRE_LAMP.replace('{', '{"skipUntil": 1, "skipReason": 2, '), '欄 skipUntil が文字列でない'],
+      ['ticks-2.0-and-skip-until', replaced('"ticks": 8,', '"ticks": 2.0, "skipUntil": 1,'), NOT_TICK],
+      [
+        'name-and-ticks',
+        replaced('"name": "lever-wire-lamp",', '"name": 1,').replace('"ticks": 8,', '"ticks": 8.0,'),
+        '欄 name が文字列でない',
+      ],
+      ['two-over-inputs', replaced('"inputs": [', `"inputs": [${over(10)}${over(9)}`), 'inputs の tick 10 が ticks (8) を超える'],
+      [
+        'over-input-and-too-high',
+        replaced('"inputs": [', `"inputs": [${over(9)}`).replace('"blocks": [', '"blocks": [{"pos": [0, 400, 0], "block": "stone"},'),
+        'inputs の tick 9 が ticks (8) を超える',
       ],
     ]
     const fromNative = nativeRefusals(cases.map(([name, json]) => [name, json]))
@@ -304,6 +319,27 @@ describe('wasm の実行器の数え方 (native と同じ)', () => {
     expect(report.mismatches.map(m => [m.tick, m.pos.x, m.pos.y, m.pos.z])).toEqual(
       [0, 1, 2, 3, 4].map(x => [2, x, 1, 0]),
     )
+  })
+
+  // tick 0 と、領域の端の面 (z の上端・y の下端) も比べる (native の tick_zero_and_region_edges_are_compared と同じ)。
+  // 比べたマスの数は比べる前に数えるので、数だけでは、端を比べ損ねても分からない。不一致が出る所を直に見る。
+  // - 入力を t0 に動かすと、期待 (t2 に変わる) と、tick 0・1 にレバー・ダスト 3 本・ランプの 5 マスが合わない。
+  // - 期待に z の上端 (2, 1, 1) を石に、y の下端 (2, 0, 0) を空気にする変化を t2 に足すと、t2 から最後まで、その 2 マスが合わない。
+  // x の両端・y の上端・z の下端は、上の「遅れた入力を見つける」と「合わない tick と座標を出す」が見る。
+  it('tick 0 と、領域の端の面 (z の上端・y の下端) も比べる', () => {
+    const at = (f: Parameters<typeof runFixture>[0]) => runFixture(f, engine).mismatches.map(m => [m.tick, m.pos.x, m.pos.y, m.pos.z])
+    const early = parseFixture(LEVER_WIRE_LAMP, engine)
+    early.inputs[0].tick = 0
+    expect(at(early)).toEqual([0, 1].flatMap(t => [0, 1, 2, 3, 4].map(x => [t, x, 1, 0])))
+    const edges = parseFixture(LEVER_WIRE_LAMP, engine)
+    edges.expect.push({
+      tick: 2,
+      changes: [
+        { pos: { x: 2, y: 1, z: 1 }, block: 'stone' },
+        { pos: { x: 2, y: 0, z: 0 }, block: 'air' },
+      ],
+    })
+    expect(at(edges)).toEqual([2, 3, 4, 5, 6, 7, 8].flatMap(t => [[t, 2, 0, 0], [t, 2, 1, 1]]))
   })
 
   // 初めの盤面は tick −1 の状態で、t = 0 では step を呼ばない。t0 に入れて ticks = 0 なら、1 回も進めずに比べる。

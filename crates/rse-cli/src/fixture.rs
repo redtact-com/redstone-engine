@@ -590,6 +590,87 @@ mod tests {
         ));
     }
 
+    // tick 0 と、領域の端の面 (z の上端・y の下端) も比べる。比べたマスの数 (compared) は比べる前に数えるので、
+    // 数だけでは、端を比べ損ねても分からない。不一致が出る所を直に見る (読んだ写しを変えるだけで、ファイルには触れない)。
+    // - 入力を t0 に動かすと、期待 (t2 に変わる) と、tick 0・1 にレバー・ダスト 3 本・ランプの 5 マスが合わない。
+    // - 期待に z の上端 (2, 1, 1) を石に、y の下端 (2, 0, 0) を空気にする変化を t2 に足すと、t2 から最後まで、その 2 マスが合わない。
+    // 領域は x 0〜4・y 0〜1・z 0〜1。x の両端・y の上端・z の下端は、下の late_input_is_caught と mismatch_reports_tick_and_position が見る。
+    #[test]
+    fn tick_zero_and_region_edges_are_compared() {
+        let at = |report: &Report| -> Vec<(u32, Pos)> {
+            report.mismatches.iter().map(|m| (m.tick, m.pos)).collect()
+        };
+        let mut early = Fixture::parse(&read_fixture("lever-wire-lamp")).unwrap();
+        early.inputs[0].0 = 0;
+        let want: Vec<(u32, Pos)> = [0, 1]
+            .into_iter()
+            .flat_map(|t| (0..=4).map(move |x| (t, Pos::new(x, 1, 0))))
+            .collect();
+        assert_eq!(at(&early.run().unwrap()), want);
+
+        let mut edges = Fixture::parse(&read_fixture("lever-wire-lamp")).unwrap();
+        edges.expect.push((
+            2,
+            vec![
+                (Pos::new(2, 1, 1), "stone".to_owned()),
+                (Pos::new(2, 0, 0), "air".to_owned()),
+            ],
+        ));
+        let want: Vec<(u32, Pos)> = (2..=8)
+            .flat_map(|t| [(t, Pos::new(2, 0, 0)), (t, Pos::new(2, 1, 1))])
+            .collect();
+        assert_eq!(at(&edges.run().unwrap()), want);
+    }
+
+    // 2 か所が崩れた写しは、読む順で先に当たる方の文を出す。読む順は、上の段の読まない欄 → region → blocks → inputs → expect →
+    // name → mcVersion → ticks → skipUntil → skipReason で、回す前に inputs → expect の ticks、その後に盤面を置く。
+    // ticks を超える入力が 2 つなら、書いてある並びの先の方 (小さい方ではない)。wasm の実行器の試験も同じ写しを見る。
+    #[test]
+    fn two_broken_spots_report_the_first_in_reading_order() {
+        let json = read_fixture("lever-wire-lamp");
+        let edit = |pairs: &[(&str, &str)]| {
+            let mut copy = json.clone();
+            for (from, to) in pairs {
+                assert!(copy.contains(from), "{from}");
+                copy = copy.replacen(from, to, 1);
+            }
+            run_json(&copy).unwrap_err()
+        };
+        let over = |tick: u32| format!(r#"{{"tick": {tick}, "pos": [0, 1, 0], "action": "use"}},"#);
+        assert_eq!(
+            edit(&[("{", r#"{"skipUntil": 1, "skipReason": 2, "#)]),
+            "欄 skipUntil が文字列でない"
+        );
+        assert_eq!(
+            edit(&[(r#""ticks": 8,"#, r#""ticks": 2.0, "skipUntil": 1,"#)]),
+            "欄 ticks が 0 以上の整数でない"
+        );
+        assert_eq!(
+            edit(&[
+                (r#""name": "lever-wire-lamp","#, r#""name": 1,"#),
+                (r#""ticks": 8,"#, r#""ticks": 8.0,"#)
+            ]),
+            "欄 name が文字列でない"
+        );
+        assert_eq!(
+            edit(&[(
+                r#""inputs": ["#,
+                &format!(r#""inputs": [{}{}"#, over(10), over(9))
+            )]),
+            "inputs の tick 10 が ticks (8) を超える"
+        );
+        assert_eq!(
+            edit(&[
+                (r#""inputs": ["#, &format!(r#""inputs": [{}"#, over(9))),
+                (
+                    r#""blocks": ["#,
+                    r#""blocks": [{"pos": [0, 400, 0], "block": "stone"},"#
+                )
+            ]),
+            "inputs の tick 9 が ticks (8) を超える"
+        );
+    }
+
     // 入力を 1 tick 遅らせると、その tick の全部の変化が合わなくなる (入力の位相を見ている)。
     #[test]
     fn late_input_is_caught() {
