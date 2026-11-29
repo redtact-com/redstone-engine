@@ -116,3 +116,12 @@ redstone-sim の docs/research/19 §9 の決まり。
 - アプリの public の、許可リストに無い物 (今は空なので、置いた物は全部)。Vite の設定で publicDir を替えること (見張る置き場が外れる)
 - アプリ (apps/web) のソースに、注の外で「非公式。Mojang / Microsoft とは無関係」の一文が無いこと (行の注・塊の注・HTML の注の中だけにある物は数えない)
 - 許可リストに無い crate (Cargo.lock)・エンジンの crate の外部の依存・決めたフォルダの外からの include_bytes / include_str
+
+追跡ファイルの一覧は `git ls-files -z` で読む。名前に ASCII の外の字 (日本語ほか) がある物も、git の設定 (core.quotePath) に依らずに、
+名前の見張りと中身の見張りの両方に掛かる (#22)。
+
+- 中身を見る追跡ファイルが読めなければ (作業ツリーで消したが index に残る物ほか)、黙って飛ばさずに、道筋と理由を出して落ちる。
+  消すなら git rm する。消すつもりでなければ戻す
+- バイナリ (NUL を含む物) の中身は見ない。submodule (gitlink) は中身を読まない (名前の見張りには掛かる)
+- 名前で決めて読む .gitmodules と Cargo.lock は、追跡していなければ空として読む (無くてもよい .gitmodules は通り、
+  Cargo.lock は「追跡すること」で落ちる)
