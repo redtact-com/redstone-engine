@@ -4,12 +4,13 @@
  * - (5) と (6) の失敗は、init script で包んだ wasm の書き出しが投げる**疑似の失敗**で、wasm の中の本物の trap や
  *   本物の読み込みの失敗ではない (PR の本文の UNVERIFIED に書く)
  * - wasm の取得は page.route で止める・塞ぐ (手元の外は、起動の引数で全部の test について塞いである)
+ * - (8) の寄りは、窓口の blockToClient の点から逆算する (support.ts の zoom2D・zoom3D。窓口に口は足さない)
  */
 
 import { test, expect, type Page } from '@playwright/test'
 import {
-  appRoot, armFault, callsOf, clickCell, expectTick, failWasm, holdWasm, openReady, pointOf, probeWasm, readCell,
-  twoFrames, viewer, wasmProbe, watchPage, type P3,
+  appRoot, armFault, callsOf, canvasOf, clickCell, diffPixels, expectTick, failWasm, holdWasm, openReady, pointOf,
+  probeWasm, readCell, readPng, twoFrames, viewer, wasmProbe, watchPage, zoom2D, zoom3D, type P3,
 } from './support'
 
 const DUST = 'redstone_wire'
@@ -271,5 +272,77 @@ test('(7) 連続を押す → tick が進む → 止める → それ以上進�
   // 時計を読んだのは、開始 1 と、進めた tick ごとに 1 回だけ
   expect(await callsOf(page, 'rse_step')).toBe(stopped)
   expect(await callsOf(page, 'rse_game_time')).toBe(1 + stopped)
+  expect(log.errors).toEqual([])
+})
+
+test('(8) wheel は 1 回で 1 回分だけ動く: 2D は寄りが 1.1 倍 (+100)・0.9 倍 (−100)。開始して 3D では +5・−5 (2 つの道で 2 回分動かない) で、絵も描き直す', async ({ page }) => {
+  const log = watchPage(page)
+  await openReady(page)
+  const root = appRoot(page)
+  // canvas に届いた wheel の deltaY を、ページの中で記録する (1 回の wheel で 1 つ届くこと)
+  await page.evaluate(() => {
+    const canvas = document.querySelector('[data-viewer-status] canvas')
+    if (canvas === null) throw new Error('canvas が無い')
+    const got: number[] = []
+    ;(window as unknown as { __wheels: number[] }).__wheels = got
+    canvas.addEventListener('wheel', e => { got.push((e as WheelEvent).deltaY) }, { capture: true, passive: true })
+  })
+  const takeWheels = () => page.evaluate(() => (window as unknown as { __wheels: number[] }).__wheels.splice(0))
+  /**
+   * canvas の中央にマウスを置いて wheel を 1 回回し、canvas に 1 つ届くまで待つ。毎回、中央へ置き直す
+   * (開始を押した後のマウスは上の帯のボタンの所に残り、そのまま回すと wheel は canvas に届かない)
+   */
+  const wheelOnce = async (dy: number) => {
+    const box = await canvasOf(page).boundingBox()
+    if (box === null) throw new Error('canvas が無い')
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.wheel(0, dy)
+    await expect.poll(takeWheels).toEqual([dy])
+    await twoFrames(page)
+  }
+  /** 素子の段の 4 隅。どの点 (2D は 2 点の組) から出しても同じ寄りになる (逆算の形が描く側と合っている) */
+  const corners: P3[] = [[0, 1, 0], [15, 1, 0], [0, 1, 15], [15, 1, 15]]
+  const settled = <Z extends { spread: number }>(z: Z, what: string): Z => {
+    expect(z.spread, `${what}: 点ごとの寄りがばらける`).toBeLessThan(1e-3)
+    return z
+  }
+  const shot = async () => readPng(await canvasOf(page).screenshot())
+
+  // ── 2D (編集) ──
+  const z0 = settled(await zoom2D(page, corners), '2D の初め')
+  await wheelOnce(100)
+  const z1 = settled(await zoom2D(page, corners), '2D の +100 の後')
+  expect(z1.distance / z0.distance).toBeCloseTo(1.1, 3)
+  await wheelOnce(-100)
+  const z2 = settled(await zoom2D(page, corners), '2D の −100 の後')
+  expect(z2.distance / z1.distance).toBeCloseTo(0.9, 3)
+
+  // ── 開始 (3D) ──
+  await page.getByTestId('btn-start').click()
+  await expect(root).toHaveAttribute('data-mode', 'run')
+  await expectTick(page, 0)
+  // 開始は寄りを引き継ぐ (2D の逆算と 3D の逆算が同じ値になる)
+  const z3 = settled(await zoom3D(page, corners), '3D の初め')
+  expect(z3.distance).toBeCloseTo(z2.distance, 2)
+
+  // 止まっている間は絵が変わらない (描く予約が無ければ描かない。frameLoop="demand")
+  const still = await shot()
+  await twoFrames(page)
+  const before = await shot()
+  expect(diffPixels(still, before)).toBe(0)
+  const pixels = before.width * before.height
+
+  await wheelOnce(100)
+  const z4 = settled(await zoom3D(page, corners), '3D の +100 の後')
+  expect(z4.distance - z3.distance).toBeCloseTo(5, 2)
+  // 1 回で描き直す (canvas の listener の requestDraw)。手元の 1280 × 618 では 6 % ほどの画素が変わる
+  const out = await shot()
+  expect(diffPixels(before, out)).toBeGreaterThan(pixels * 0.01)
+
+  await wheelOnce(-100)
+  const z5 = settled(await zoom3D(page, corners), '3D の −100 の後')
+  expect(z5.distance - z4.distance).toBeCloseTo(-5, 2)
+  const back = await shot()
+  expect(diffPixels(out, back)).toBeGreaterThan(pixels * 0.01)
   expect(log.errors).toEqual([])
 })

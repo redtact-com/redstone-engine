@@ -1,5 +1,6 @@
 /**
- * e2e の共通の手助け (#19)。外の取得の記録・画素の数え方・wasm の書き出しを包む init script・blockToClient で押す・fixture の期待。
+ * e2e の共通の手助け (#19)。外の取得の記録・画素の数え方・wasm の書き出しを包む init script・blockToClient で押す・fixture の期待・
+ * blockToClient の点からカメラの寄りを逆算する (#24)。
  *
  * - 盤面はテスト用の窓口 (`window.__rseTest`。apps/web/src/testHook.ts) から読む。型もそこから `import type` で読み、
  *   ここでは窓口の型を宣言し直さない (redstone-sim#205)
@@ -13,7 +14,9 @@
 import { expect, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { PNG } from 'pngjs'
+import { BOARD_BOUNDS } from '@redstone-engine/board'
 import type { RseTest } from '../apps/web/src/testHook'
+import { VIEWER_FOV_DEG } from '../packages/view-3d/src/camera'
 
 export type P3 = [number, number, number]
 
@@ -131,6 +134,90 @@ export async function pointOf(page: Page, pos: P3): Promise<{ x: number; y: numb
     return point !== null
   }, { message: `blockToClient(${keyOf(pos)}) が null でなく落ち着く` }).toBe(true)
   return point as unknown as { x: number; y: number }
+}
+
+// ── カメラの寄り (#24) ─────────────────────────────────────────────────────
+
+/** 描く側の縦の視野角 (deepslate の固定値) から出した係数。画面の点 = 中心 + 係数 × (横, 縦) / 深さ × canvas の高さ / 2 */
+const FOCAL = 1 / Math.tan((VIEWER_FOV_DEG * Math.PI) / 180 / 2)
+
+/** 描く側の構造の原点 (盤面の範囲の最小) と大きさ */
+const BOARD_MIN: P3 = [BOARD_BOUNDS.x[0], BOARD_BOUNDS.y[0], BOARD_BOUNDS.z[0]]
+const BOARD_SIZE: P3 = [
+  BOARD_BOUNDS.x[1] - BOARD_BOUNDS.x[0] + 1,
+  BOARD_BOUNDS.y[1] - BOARD_BOUNDS.y[0] + 1,
+  BOARD_BOUNDS.z[1] - BOARD_BOUNDS.z[0] + 1,
+]
+
+/** 窓口の点から逆算した寄り。`each` は点 (2D は 2 点の組) ごとの値で、`distance` はその平均・`spread` は最大と最小の差 */
+export interface Zoom {
+  readonly distance: number
+  readonly spread: number
+  readonly each: readonly number[]
+}
+
+const zoomOf = (each: number[]): Zoom => ({
+  distance: each.reduce((a, b) => a + b, 0) / each.length,
+  spread: Math.max(...each) - Math.min(...each),
+  each,
+})
+
+async function canvasBox(page: Page): Promise<{ x: number; y: number; width: number; height: number }> {
+  const box = await canvasOf(page).boundingBox()
+  if (box === null) throw new Error('canvas が無い')
+  return box
+}
+
+/**
+ * 真上の 2D の寄り (distance) を、窓口の `blockToClient` の点から逆算する。`cells` は同じ段のマス (2 つ以上)。
+ * 真上のカメラでは同じ段のマスの中心が同じ深さ (distance + 盤面の高さ / 2 − 中心の高さ) にあり、画面の上で縦横が同じ縮尺になる:
+ * 2 マスの中心の画面の上の距離 = 世界の距離 × FOCAL × canvas の高さ / (2 × 深さ)。
+ * 2 点の差で出すので、パン (wheel の zoom-to-cursor で動く) に依らない。組ごとに出した値を返す
+ */
+export async function zoom2D(page: Page, cells: readonly P3[]): Promise<Zoom> {
+  if (cells.length < 2 || cells.some(c => c[1] !== cells[0][1])) throw new Error('同じ段のマスを 2 つ以上')
+  const { height } = await canvasBox(page)
+  const points = []
+  for (const c of cells) points.push(await pointOf(page, c))
+  const centerY = cells[0][1] - BOARD_MIN[1] + 0.5
+  const each: number[] = []
+  for (let i = 0; i < cells.length; i++) {
+    for (let j = i + 1; j < cells.length; j++) {
+      const world = Math.hypot(cells[i][0] - cells[j][0], cells[i][2] - cells[j][2])
+      const screen = Math.hypot(points[i].x - points[j].x, points[i].y - points[j].y)
+      each.push((world * FOCAL * height) / (2 * screen) - BOARD_SIZE[1] / 2 + centerY)
+    }
+  }
+  return zoomOf(each)
+}
+
+/**
+ * 3D の寄り (distance) を、窓口の `blockToClient` の点から逆算する。向きは 45°/45°・パン 0 (開始で置き直したカメラ。
+ * useCamera の 3D の既定)。マスの中心から盤面の中心を引き、Y 軸の周りに 45°・X 軸の周りに 45° 回すと、
+ * カメラから見た位置 (qx, qy, qz) になる (描く側の viewMatrixOf の回し方)。画面の点は canvas の中心から
+ * (FOCAL × qx, −FOCAL × qy) / (distance − qz) × canvas の高さ / 2 ずれるので、ずれの大きい方の軸から distance を出す。
+ * 点ごとに出した値を返す (向きかパンが違えば、点ごとに値がばらける)
+ */
+export async function zoom3D(page: Page, cells: readonly P3[]): Promise<Zoom> {
+  const box = await canvasBox(page)
+  const cx = box.x + box.width / 2
+  const cy = box.y + box.height / 2
+  const s = Math.SQRT1_2   // sin 45° = cos 45°
+  const each: number[] = []
+  for (const c of cells) {
+    const p = await pointOf(page, c)
+    const [ux, uy, uz] = [0, 1, 2].map(i => c[i] - BOARD_MIN[i] + 0.5 - BOARD_SIZE[i] / 2)
+    // Y 軸の周り → X 軸の周り
+    const ax = s * ux + s * uz
+    const az = -s * ux + s * uz
+    const [qx, qy, qz] = [ax, s * uy - s * az, s * uy + s * az]
+    const dx = p.x - cx
+    const dy = p.y - cy
+    each.push(Math.abs(dx) >= Math.abs(dy)
+      ? qz + (FOCAL * qx * box.height) / (2 * dx)
+      : qz - (FOCAL * qy * box.height) / (2 * dy))
+  }
+  return zoomOf(each)
 }
 
 /** マスを本物のマウスで押す (押す点は `blockToClient`) */
