@@ -4,7 +4,8 @@ import { createServer, connect, type LookupFunction } from 'node:net'
 import { get as httpGet } from 'node:http'
 import { get as httpsGet } from 'node:https'
 import { BLOCKED, connectHost } from './no-network.setup'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
@@ -22,18 +23,62 @@ import ts from 'typescript'
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const SELF = 'tools/ip-hygiene.test.ts'
 
-function tracked(): string[] {
-  return execFileSync('git', ['ls-files'], { cwd: repoRoot, encoding: 'utf-8' })
-    .split('\n').filter(Boolean)
+/**
+ * 追跡しているファイルの道筋。`-z` で読み、`\0` で分ける (既定の出力は、ASCII の外の字がある道筋を引用符と
+ * エスケープで書くので、置き場や拡張子の絞りに掛からず、開けもしない。#22)。`env` を省くと、このプロセスの環境のまま
+ */
+function tracked(root = repoRoot, env?: NodeJS.ProcessEnv): string[] {
+  return execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf-8', env }).split('\0').filter(Boolean)
 }
 
-function readText(f: string): string | null {
+/**
+ * 中身を読む追跡ファイル。submodule (gitlink) の中身は親の repo の物でない (作業ツリーではフォルダ (取り出していれば中身もある) か、
+ * 無い) ので、読む前に除く
+ */
+function readable(root = repoRoot, env?: NodeJS.ProcessEnv): string[] {
+  const links = new Set(gitlinks(root, env))
+  return tracked(root, env).filter(f => !links.has(f))
+}
+
+/**
+ * 追跡ファイルの中身。バイナリ (NUL を含む物) は null で、見ない。読めない物も null だが、黙って飛ばさず、道筋と理由を
+ * 当たりの 1 行として `unreadable` に足す (見張りのほかの当たりを隠さず、一緒に 1 回で出す。#22)
+ */
+function readText(f: string, unreadable: string[], root = repoRoot): string | null {
+  let text: string
   try {
-    const text = readFileSync(join(repoRoot, f), 'utf-8')
-    return text.includes('\0') ? null : text   // バイナリは見ない
-  } catch {
+    text = readFileSync(join(root, f), 'utf-8')
+  } catch (e) {
+    unreadable.push(unreadableHit(f, e))
     return null
   }
+  return text.includes('\0') ? null : text   // バイナリは見ない
+}
+
+/**
+ * 読めない追跡ファイルの当たりの 1 行。作業ツリーで消したが index に残る物のほか、無い所かフォルダを指すシンボリックリンクと、
+ * UTF-8 でない名前 (`-z` の出力を UTF-8 として読むので U+FFFD に化け、開けない) も読めない
+ */
+function unreadableHit(f: string, e: unknown): string {
+  const why = (e as NodeJS.ErrnoException).code ?? String(e)
+  return `${f} [読めない (${why})。作業ツリーで消したなら git rm するか戻す。` +
+    '無い所かフォルダを指すシンボリックリンク・UTF-8 でない名前 (U+FFFD に化ける) なら、指す先か名前を直す]'
+}
+
+/**
+ * 名前で決めて読む追跡ファイル (.gitmodules・Cargo.lock)。作業ツリーにあっても、追跡していなければ空
+ * (追跡していて読めなければ、`unreadable` に当たりを足す)
+ */
+function readIfTracked(f: string, unreadable: string[], root = repoRoot, env?: NodeJS.ProcessEnv): string {
+  return tracked(root, env).includes(f) ? (readText(f, unreadable, root) ?? '') : ''
+}
+
+/**
+ * GIT_ で始まる環境変数を除いた環境。一時の repo に向ける git に渡す (`git rebase -x 'npm test'` の中や、GIT_DIR だけが
+ * 立っている時に、外の repo の index に効かないように。tools/repo-size.test.ts と同じ)
+ */
+function withoutGitEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')))
 }
 
 /** Java の**文そのもの**に見えるパターン (説明文には出ない形) */
@@ -59,12 +104,54 @@ function isCommentLine(f: string, t: string): boolean {
 const VERBATIM_EXT = ['.rs', '.toml', '.ts', '.tsx', '.mjs', '.md']
 const VERBATIM_SKIP = [SELF, 'docs/ip-policy.md']   // ip-policy は書き方の見本として ✗ 例を載せている
 
+/** 手元の絶対パスの字面 */
+const ABSOLUTE: { name: string; re: RegExp }[] = [
+  { name: 'エージェントの一時ディレクトリ', re: /\/tmp\/claude-\d+\// },
+  { name: 'WSL 経由の Windows パス', re: /\/mnt\/[a-z]\/Users\// },
+  { name: 'Windows パス', re: /[A-Za-z]:\\Users\\/ },
+  { name: 'ホームディレクトリ', re: /\/(home|Users)\/[A-Za-z0-9._-]+\// },
+]
+
+/**
+ * repo (`root`) の追跡ファイルの中の、手元の絶対パス (この試験と PR の画像は見ない)。読めない追跡ファイルも当たりに入る。
+ * `env` を省くと、このプロセスの環境のまま
+ */
+function absoluteHits(root = repoRoot, env?: NodeJS.ProcessEnv): string[] {
+  const hits: string[] = []
+  for (const f of readable(root, env)) {
+    if (f === SELF || f.startsWith('.github/pr-assets/')) continue
+    const text = readText(f, hits, root)
+    if (text === null) continue
+    text.split('\n').forEach((line, i) => {
+      for (const p of ABSOLUTE) {
+        if (p.re.test(line)) hits.push(`${f}:${i + 1} [${p.name}] ${line.trim().slice(0, 100)}`)
+      }
+    })
+  }
+  return hits
+}
+
+/** ゲーム由来のファイルの名前 (docs/ip-policy.md §1) */
+const GAME_FILES: { name: string; re: RegExp }[] = [
+  { name: 'jar', re: /\.jar$/ },
+  { name: 'class', re: /\.class$/ },
+  { name: 'Java のソース', re: /\.java$/ },
+  { name: 'mappings', re: /(\.tiny|\.srg|\.tsrg|\.proguard)$|(^|\/)mappings(\/|\.txt$)/ },
+  { name: 'データの書き出し (data report)', re: /(^|\/)(reports|generated)\/(blocks|registries)\.json$|(^|\/)blocks\.json$/ },
+  { name: 'デコンパイルの作業場所', re: /(^|\/)decompile\// },
+]
+
+/** repo (`root`) の追跡ファイルのうち、名前がゲーム由来のファイルに見える物。`env` を省くと、このプロセスの環境のまま */
+function gameFileHits(root = repoRoot, env?: NodeJS.ProcessEnv): string[] {
+  return tracked(root, env).flatMap(f => GAME_FILES.filter(b => b.re.test(f)).map(b => `${f} [${b.name}]`))
+}
+
 describe('著作権まわりの衛生 (docs/ip-policy.md)', () => {
   it('デコンパイルした Java の逐語引用が入っていない', () => {
     const hits: string[] = []
-    for (const f of tracked()) {
+    for (const f of readable()) {
       if (!VERBATIM_EXT.some(e => f.endsWith(e)) || VERBATIM_SKIP.includes(f)) continue
-      const text = readText(f)
+      const text = readText(f, hits)
       if (text === null) continue
       text.split('\n').forEach((line, i) => {
         const t = line.trim()
@@ -80,57 +167,39 @@ describe('著作権まわりの衛生 (docs/ip-policy.md)', () => {
 
   it('手元の絶対パスがコミットされていない', () => {
     // 公開の repo なので、手元のユーザ名が読める状態を作らない
-    const ABSOLUTE: { name: string; re: RegExp }[] = [
-      { name: 'エージェントの一時ディレクトリ', re: /\/tmp\/claude-\d+\// },
-      { name: 'WSL 経由の Windows パス', re: /\/mnt\/[a-z]\/Users\// },
-      { name: 'Windows パス', re: /[A-Za-z]:\\Users\\/ },
-      { name: 'ホームディレクトリ', re: /\/(home|Users)\/[A-Za-z0-9._-]+\// },
-    ]
-    const hits: string[] = []
-    for (const f of tracked()) {
-      if (f === SELF || f.startsWith('.github/pr-assets/')) continue
-      const text = readText(f)
-      if (text === null) continue
-      text.split('\n').forEach((line, i) => {
-        for (const p of ABSOLUTE) {
-          if (p.re.test(line)) hits.push(`${f}:${i + 1} [${p.name}] ${line.trim().slice(0, 100)}`)
-        }
-      })
-    }
+    const hits = absoluteHits()
     expect(hits, `絶対パスをコミットしないこと\n${hits.join('\n')}`).toEqual([])
   })
 
   it('ゲーム由来のファイル (jar・class・Java のソース・mappings・データの書き出し) を追跡していない', () => {
-    const BAD: { name: string; re: RegExp }[] = [
-      { name: 'jar', re: /\.jar$/ },
-      { name: 'class', re: /\.class$/ },
-      { name: 'Java のソース', re: /\.java$/ },
-      { name: 'mappings', re: /(\.tiny|\.srg|\.tsrg|\.proguard)$|(^|\/)mappings(\/|\.txt$)/ },
-      { name: 'データの書き出し (data report)', re: /(^|\/)(reports|generated)\/(blocks|registries)\.json$|(^|\/)blocks\.json$/ },
-      { name: 'デコンパイルの作業場所', re: /(^|\/)decompile\// },
-    ]
-    const hits = tracked().flatMap(f => BAD.filter(b => b.re.test(f)).map(b => `${f} [${b.name}]`))
+    const hits = gameFileHits()
     expect(hits, `ゲーム由来のファイルはコミットしない (docs/ip-policy.md §1)\n${hits.join('\n')}`).toEqual([])
   })
 
   it('テクスチャ・モデル・リソースパック・字体・音・ゲームのデータの抜き書きを追跡していない (docs/ip-policy.md §2)', () => {
-    const hits = [...assetHits(tracked()), ...submoduleHits(readText('.gitmodules') ?? '', gitlinks())]
+    const unreadable: string[] = []
+    const gitmodules = readIfTracked('.gitmodules', unreadable)
+    const hits = [...assetHits(tracked()), ...submoduleHits(gitmodules, gitlinks()), ...unreadable]
     expect(hits, `アセットは同梱しない。実行時に取得先から取る (docs/ip-policy.md §2)\n${hits.join('\n')}`).toEqual([])
   })
 
   it('アプリの public は許可リストの物だけ (#15。今は空)。Vite の設定は publicDir を替えない (見張る置き場を public のままにする)', () => {
     const hits = publicHits(tracked(), PUBLIC_ALLOW)
     expect(hits, `apps/*/public に置く物は、許可リスト (PUBLIC_ALLOW) に足してから (docs/ip-policy.md §2)\n${hits.join('\n')}`).toEqual([])
-    const configs = tracked().filter(f => /^apps\/[^/]+\/vite\.config\.[cm]?[jt]s$/.test(f))
+    const configs = readable().filter(f => /^apps\/[^/]+\/vite\.config\.[cm]?[jt]s$/.test(f))
     expect(configs).toContain('apps/web/vite.config.ts')
-    const changed = configs.filter(f => setsPublicDir(readText(f) ?? ''))
+    const unreadable: string[] = []
+    const changed = configs.filter(f => setsPublicDir(readText(f, unreadable) ?? ''))
+    changed.push(...unreadable)
     expect(changed, `Vite の publicDir を替えると、束へ写す置き場がこの見張りから外れる\n${changed.join('\n')}`).toEqual([])
   })
 
   it('アプリに非公式の一文がある (docs/ip-policy.md §3)', () => {
-    const files = tracked().filter(f => APP_SOURCE.test(f)).map(path => ({ path, text: readText(path) ?? '' }))
+    const unreadable: string[] = []
+    const files = readable().filter(f => APP_SOURCE.test(f)).map(path => ({ path, text: readText(path, unreadable) ?? '' }))
     expect(files.length).toBeGreaterThan(0)
-    expect(missingDisclaimer(files), `画面に「${DISCLAIMER}」を出すこと`).toEqual([])
+    const missing = [...missingDisclaimer(files), ...unreadable]
+    expect(missing, `画面に「${DISCLAIMER}」を出すこと\n${missing.join('\n')}`).toEqual([])
   })
 
   // 見張りそのものの確かめ: 置き場の形を拾い、自前の絵・PR の画像・取り方のコードは拾わない
@@ -244,6 +313,68 @@ describe('著作権まわりの衛生 (docs/ip-policy.md)', () => {
     expect(submoduleHits('', ['public/resourcepack', 'vendor/minecraft-data', 'tools/other'])).toHaveLength(2)
     expect(submoduleHits('', [])).toEqual([])
   })
+
+  it('追跡ファイルは -z で読むので、名前に ASCII の外の字がある物も見張る。読めない追跡ファイルは当たりに出し、submodule は読まない (#22)', () => {
+    // 一時のフォルダに小さな repo を作る。git には GIT_ で始まる環境変数を渡さないので、この repo にも、
+    // 環境の GIT_DIR が指す repo にも何も置かない (tools/repo-size.test.ts の 3 本目と同じ形)
+    const root = mkdtempSync(join(tmpdir(), 'ip-hygiene-'))
+    try {
+      const env = withoutGitEnv()
+      const git = (...args: string[]) => execFileSync('git', ['-c', 'core.quotePath=true', ...args], { cwd: root, encoding: 'utf-8', env })
+      const put = (path: string, text: string) => {
+        mkdirSync(join(root, dirname(path)), { recursive: true })
+        writeFileSync(join(root, path), text)
+      }
+      const memo = 'docs/手元のメモ.md'
+      const jar = 'vendor/ゲーム.jar'
+      const line = '写しは /home/someone/work/ に置いた'   // 架空の絶対パス
+      put(memo, `${line}\n`)
+      put(jar, 'PK\x03\x04\0')
+      put('.gitignore', '*.jar\n')
+      git('init', '-q')
+      // tracked() と gitlinks() は -c を付けないので、一時の repo の設定にも書く (local は global より強い)。
+      // 手元の ~/.gitconfig が core.quotePath=false でも、-z を外す形がここで落ちるように
+      git('config', 'core.quotePath', 'true')
+      git('add', '--', '.gitignore', memo)
+      git('add', '-f', '--', jar)   // .gitignore で外した jar も、-f で追跡できる
+      // 既定の出力は引用符とエスケープ付きで、拡張子の絞りに掛からない
+      const plain = git('ls-files').split('\n').filter(Boolean)
+      expect(plain.filter(f => f.startsWith('"'))).toHaveLength(2)
+      expect(plain.some(f => f.endsWith('.jar'))).toBe(false)
+      // -z なら字のまま返り、絶対パスと jar の見張りが拾う。名前も字のまま出る
+      expect(tracked(root, env)).toEqual(['.gitignore', memo, jar])
+      expect(absoluteHits(root, env)).toEqual([`${memo}:1 [ホームディレクトリ] ${line}`])
+      expect(gameFileHits(root, env)).toEqual([`${jar} [jar]`])
+      // submodule (gitlink) は、作業ツリーに無くても読まずに通る。名前に ASCII の外の字があっても除ける
+      const link = 'vendor/外の道具'
+      const decompiled = 'tools/decompile/外'
+      for (const l of [link, decompiled]) git('update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},${l}`)
+      expect(gitlinks(root, env)).toEqual([decompiled, link])
+      expect(absoluteHits(root, env)).toHaveLength(1)
+      // gitlink も名前の見張りには掛かり続ける
+      expect(gameFileHits(root, env)).toEqual([`${decompiled} [デコンパイルの作業場所]`, `${jar} [jar]`])
+      // 名前で決めて読む .gitmodules は、追跡しているかで分ける。無い間と、作業ツリーにあっても追跡していない間は空で、
+      // 追跡すれば読む
+      const unreadable: string[] = []
+      expect(readIfTracked('.gitmodules', unreadable, root, env)).toBe('')
+      put('.gitmodules', '[submodule "vendor/mcmeta"]\n\tpath = vendor/mcmeta\n\turl = https://github.com/misode/mcmeta.git\n')
+      expect(readIfTracked('.gitmodules', unreadable, root, env)).toBe('')
+      git('add', '--', '.gitmodules')
+      expect(readIfTracked('.gitmodules', unreadable, root, env)).toContain('mcmeta')
+      expect(unreadable).toEqual([])
+      // 作業ツリーで消した追跡ファイルは、黙って飛ばさずに当たりの 1 行として出す。ほかの当たりも隠れずに一緒に出る
+      const kept = 'docs/残すメモ.md'
+      put(kept, `${line}\n`)
+      git('add', '--', kept)
+      rmSync(join(root, memo))
+      const hits = absoluteHits(root, env)
+      expect(hits).toHaveLength(2)
+      expect(hits[0].startsWith(`${memo} [読めない (ENOENT)。作業ツリーで消したなら git rm するか戻す。`), hits[0]).toBe(true)
+      expect(hits[1]).toBe(`${kept}:1 [ホームディレクトリ] ${line}`)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })
 
 /**
@@ -322,10 +453,13 @@ function missingDisclaimer(files: { path: string; text: string }[]): string[] {
 /** submodule にしてはいけない物 (取得先のリポ・パック) */
 const SUBMODULE_BAD = /mcmeta|minecraft-assets|minecraft-data|resource-?packs?|deepslate|assets\/minecraft/i
 
-/** 追跡している submodule (gitlink。mode 160000) の道筋 */
-function gitlinks(): string[] {
-  return execFileSync('git', ['ls-files', '-s'], { cwd: repoRoot, encoding: 'utf-8' })
-    .split('\n').filter(l => l.startsWith('160000 ')).map(l => l.split('\t')[1])
+/**
+ * 追跡している submodule (gitlink。mode 160000) の道筋。tracked() と同じく `-z` で読む (名前を tracked() と合わせ、
+ * 中身を読む前に除けるように。#22)。`env` を省くと、このプロセスの環境のまま
+ */
+function gitlinks(root = repoRoot, env?: NodeJS.ProcessEnv): string[] {
+  return execFileSync('git', ['ls-files', '-s', '-z'], { cwd: root, encoding: 'utf-8', env })
+    .split('\0').filter(l => l.startsWith('160000 ')).map(l => l.slice(l.indexOf('\t') + 1))
 }
 
 /** .gitmodules の path と url、gitlink の道筋のうち、取得先のリポとパックに見える物 */
@@ -487,7 +621,10 @@ describe('Rust の依存の見張り (19 §9.3)', () => {
   const FORBIDDEN = /nucleation|mc-?tick|redsim/i
 
   it('Cargo.lock に許可していない crate が無い', () => {
-    const lock = readText('Cargo.lock') ?? ''
+    const unreadable: string[] = []
+    const lock = readIfTracked('Cargo.lock', unreadable)
+    // 追跡して消した時に、合わない「追跡すること」を出さないよう、先に見る
+    expect(unreadable, unreadable.join('\n')).toEqual([])
     const names = [...lock.matchAll(/^name = "([^"]+)"$/gm)].map(m => m[1])
     expect(names.length, 'Cargo.lock を追跡すること').toBeGreaterThan(0)
     const bad = names.filter(n => FORBIDDEN.test(n) || !(n.startsWith('rse-') || ALLOWED_EXTERNAL.includes(n)))
@@ -496,10 +633,10 @@ describe('Rust の依存の見張り (19 §9.3)', () => {
 
   it('エンジンの crate は外部の依存を持たない (path の依存だけ)', () => {
     // serde などの外部の依存は rse-cli だけで使う
-    const ENGINE = tracked().filter(f => /^crates\/rse-(?!cli\/)[^/]+\/Cargo\.toml$/.test(f))
+    const ENGINE = readable().filter(f => /^crates\/rse-(?!cli\/)[^/]+\/Cargo\.toml$/.test(f))
     const hits: string[] = []
     for (const f of ENGINE) {
-      const text = readText(f) ?? ''
+      const text = readText(f, hits) ?? ''
       const deps = text.split(/^\[/m).filter(s => /^(dev-|build-)?dependencies\]/.test(s))
       for (const sec of deps) {
         for (const line of sec.split('\n').slice(1)) {
@@ -517,10 +654,11 @@ describe('Rust の依存の見張り (19 §9.3)', () => {
   // unsafe_code を許す (allow・expect・warn) のもこの 2 つだけで、rse-wasm の lib.rs は crate 全体で deny する。
   // doctest の中の unsafe は crate の forbid が効かないので、doctest があれば落とす (doc(test(attr(…))) を付けるまで)
   it('unsafe は rse-wasm の決めたファイルだけで、ほかの crate は forbid(unsafe_code)', () => {
-    const files = tracked()
+    const unreadable: string[] = []
+    const files = readable()
       .filter(f => f.startsWith('crates/') && f.endsWith('.rs'))
-      .map(path => ({ path, text: readText(path) ?? '' }))
-    const hits = unsafeHits(files)
+      .map(path => ({ path, text: readText(path, unreadable) ?? '' }))
+    const hits = [...unsafeHits(files), ...unreadable]
     expect(hits, `unsafe の置き場は ${UNSAFE.scratch} (ブロック) と ${UNSAFE.exports} (no_mangle) だけ\n${hits.join('\n')}`).toEqual([])
   })
 
@@ -558,8 +696,8 @@ describe('Rust の依存の見張り (19 §9.3)', () => {
 
   it('include_bytes / include_str は決めたフォルダ (crates/*/data・conformance) の物だけ読む', () => {
     const hits: string[] = []
-    for (const f of tracked().filter(f => f.endsWith('.rs'))) {
-      const text = readText(f) ?? ''
+    for (const f of readable().filter(f => f.endsWith('.rs'))) {
+      const text = readText(f, hits) ?? ''
       for (const m of text.matchAll(/include_(bytes|str)!\(\s*"([^"]+)"/g)) {
         if (!/(^|\/)(data|conformance)\//.test(m[2])) hits.push(`${f}: ${m[0]}`)
       }
