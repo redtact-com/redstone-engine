@@ -254,14 +254,42 @@ async function clickCell(page, pos) {
   await page.mouse.click(p.x, p.y)
 }
 
-/** 最初の画面 → 2D で石を置き、向きを選んで壁付きのレバーを置く → ダスト・ランプ → 開始 (3D) → レバーを入れて点く → 戻す → +1 tick ずつ消えるまで */
+/**
+ * 回路のマス (cells) に寄る。マスの点の真ん中にマウスを置き、wheel を 1 回ずつ回す。`share` を渡せば、マスの点の幅が canvas の幅の
+ * share を超えるまで回し (2D。寄りの中心がマウスの所なので、回路は画面の中に残る)、`steps` を渡せば、その回数だけ回す
+ * (3D。盤面の真ん中へ寄り、手前の西の端の回路が外へ寄っていくので、回数で決める)。
+ * 寄った後に、全部のマスが canvas の中 (縁から `margin` px の内) に描かれていなければ止める (回路の切れた GIF を作らない)
+ */
+async function zoomTo(page, cells, { deltaY, share = null, steps = 30, margin = 24 }) {
+  const box = await page.locator('canvas').boundingBox()
+  if (box === null) throw new Error('canvas が無い')
+  const points = () => Promise.all(cells.map(c => pointOf(page, c)))
+  const spanOf = ps => Math.max(...ps.map(p => p.x)) - Math.min(...ps.map(p => p.x))
+  const short = ps => share !== null && spanOf(ps) < box.width * share
+  let ps = await points()
+  await page.mouse.move(ps.reduce((n, p) => n + p.x, 0) / ps.length, ps.reduce((n, p) => n + p.y, 0) / ps.length)
+  for (let i = 0; i < steps && (share === null || short(ps)); i++) {
+    await page.mouse.wheel(0, deltaY)
+    ps = await points()
+  }
+  if (short(ps)) throw new Error(`寄り切れない (幅 ${spanOf(ps).toFixed(0)} px)`)
+  const out = cells.filter((_, i) => {
+    const p = ps[i]
+    return p.x < box.x + margin || p.x > box.x + box.width - margin || p.y < box.y + margin || p.y > box.y + box.height - margin
+  })
+  if (out.length > 0) throw new Error(`寄ると canvas からはみ出る: ${out.map(c => `(${c.join(',')})`).join(' ')}`)
+}
+
+/** 最初の画面 → 2D を回路の範囲に寄せる → 石を置き、向きを選んで壁付きのレバーを置く → ダスト・ランプ → 開始 (3D) → 寄る → レバーを入れて点く → 戻す → +1 tick ずつ消えるまで */
 async function scenario({ page, shot, delay }) {
   const lever = [LEVER_X, 1, Z]
   const lamp = [LAMP_X, 1, Z]
   const dusts = []
   for (let x = LEVER_X + 1; x < LAMP_X; x++) dusts.push([x, 1, Z])
 
-  await shot('最初の画面', 1200)
+  await shot('最初の画面', 1000)
+  // 2D を回路の範囲 (支えの石・レバー・ダスト 6・ランプ。x=3〜10) に寄せる。wheel の 1 回は寄りが 0.9 倍
+  await zoomTo(page, [STONE, lever, ...dusts, lamp], { deltaY: -100, share: 0.4 })
 
   await page.getByTestId('tool-stone').click()
   await clickCell(page, STONE)
@@ -295,7 +323,11 @@ async function scenario({ page, shot, delay }) {
   await page.locator('[data-mode="run"]').waitFor()
   await page.getByTestId('tick-counter').filter({ hasText: /^tick 0$/ }).waitFor()
   await check(page, '開始', 'runAt', lamp, s => s === 'redstone_lamp[lit=false]')
-  await shot('開始 (3D)', 1200)
+  await shot('開始 (3D)', 800)
+  // 3D も少し寄る (wheel の deltaY -30 の 1 回で、距離が 1.5 縮む)。開始の 3D は 2D の距離を引き継ぐ (view-3d の useCamera) ので、
+  // 2D をもっと寄せると 3D も近くなり、手前の西の端 (石とレバー) が外に出る (zoomTo が止める)
+  await zoomTo(page, [STONE, lever, ...dusts, lamp], { deltaY: -30, steps: 1 })
+  await shot('寄る (3D)', 900)
 
   await clickCell(page, lever)
   await check(page, 'レバーを入れる', 'runAt', lever, s => s === LEVER_OFF.replace('powered=false', 'powered=true'))
