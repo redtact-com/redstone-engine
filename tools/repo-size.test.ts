@@ -16,9 +16,9 @@ import { trackedUnder, withoutGitEnv } from './git-helpers'
  *   redstone-sim の据え置きの一覧 (上限の前に撮った物) は持ち込まない (この repo には無い)
  * - `crates/` と `conformance/`: redstone-sim の docs/research/19 §9.3 の「大きさ」。生成物 (状態表の全部・データの書き出し・
  *   wasm ほか) を間違えて追跡した時に、ここで落とす (#30)。
- *   - crates/ は 128 KB まで。今の最大は rse-blocks-redstone の wire.rs (約 48 KB。ダストの族の全部と試験) で、2 倍を超える余地がある。
+ *   - crates/ は 128 KB まで。今の最大は rse-blocks-redstone の wire.rs (約 52 KB。ダストの族の全部と試験。a21bf38 で測った) で、2 倍を超える余地がある。
  *     手で書く 1 つの .rs がこれを超えたら、モジュールに割る合図にする
- *   - conformance/ は 512 KB まで。今の最大は 4 KB ほどだが、redstone-sim の fixture のうち 19 §5.3 が「そのまま使える」とした
+ *   - conformance/ は 512 KB まで。今の最大は attenuation-15-16.json の約 12 KB (a21bf38 で測った) だが、redstone-sim の fixture のうち 19 §5.3 が「そのまま使える」とした
  *     A1〜A8 の最大 (door-5x5-kurigohan-open。約 406 KB) が、写した時に入るようにした
  */
 
