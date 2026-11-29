@@ -11,6 +11,9 @@
 //!   状態コードは、その素子が NC・SU・設置・撤去・予約 tick・入力のどれかを受けた時に立つ。
 //! - 置く入力の 2 つの口 (置いた時の状態・支え) も世界を書き換えられない。未実装の種類は、置いた時の状態の口が
 //!   「規則が無い」を返し、骨格が状態コードを立てて何も書かない。
+//! - 置いた後のフック (V04 §4.13 の手順 9) は、置けた種類にだけ届く。未実装の種類は置けないので、届かない。
+//! - リピーターは、状態表に行があるが、族の crate がまだ無い。置く・使う・NC は「未実装」になる。
+//!   ダストとの接続は状態表の列で決まるので、もう効く (V07 §4.16)。
 #![no_std]
 #![forbid(unsafe_code)]
 // doctest には crate の forbid が効かないので、doctest にも付ける (docs/wasm-abi.md §5)。今は doctest が無い。
@@ -233,6 +236,19 @@ impl Rules for Engine {
         }
     }
 
+    fn set_placed_by(lv: &mut Level<Self>, pos: Pos, state: StateId) {
+        let _ = pos;
+        match state.behavior() {
+            // 材料は Block の既定 (空) のまま (V04 §4.13 の表)。
+            Behavior::Inert => {}
+            // レバー・ダスト・ランプも上書きしない (同じ表)。
+            #[cfg(feature = "redstone")]
+            Behavior::Wire | Behavior::Lever | Behavior::Lamp => {}
+            // 未実装の種類は置けないので、置く手順からはここへ来ない。来た時は黙って捨てない。
+            _ => lv.raise(Status::UNIMPLEMENTED),
+        }
+    }
+
     fn signal(lv: &Level<Self>, pos: Pos, state: StateId, dir: Dir) -> i32 {
         let _ = (lv, pos, dir);
         match state.behavior() {
@@ -431,6 +447,98 @@ mod tests {
         );
         assert_eq!(world.scheduled_tick_count(), 0);
         assert_eq!(world.game_time(), 0);
+    }
+
+    // リピーターは状態表に行があるが、振る舞いの腕がまだ無い (族の crate は後の PR)。どちらの組み立てでも、
+    // 置く・使う・NC は UNIMPLEMENTED を返す。置く時は何も書かず、フックも変化も予約も無い。信号は 0 で、信号源の印は真。
+    #[test]
+    fn repeater_is_unimplemented_until_its_family_lands() {
+        let mut world = new_world(Config::default());
+        let unimplemented = InputOutcome {
+            accepted: false,
+            status: Status::UNIMPLEMENTED,
+        };
+        let floor = Pos::new(0, 0, 0);
+        let spot = Pos::new(0, 1, 0);
+        world.set_state_raw(floor, block::STONE.default_state());
+        world.drain_changes();
+        // 置く: 既定の状態でも、向きと遅延を指定しても、書かない。
+        for text in [
+            "repeater",
+            "repeater[delay=3,facing=west,locked=false,powered=false]",
+        ] {
+            let place = Input::Place {
+                pos: spot,
+                state: parse(text),
+            };
+            assert_eq!(world.input(InputSection::A, place), unimplemented, "{text}");
+            assert_eq!(world.get_state(spot), StateId::AIR, "{text}");
+            assert!(world.drain_changes().is_empty(), "{text}");
+            assert_eq!(world.scheduled_tick_count(), 0, "{text}");
+        }
+        // 使う (遅延の切り替え。V07 §4.14): 状態は変わらない。
+        let repeater = block::REPEATER.default_state();
+        world.set_state_raw(spot, repeater);
+        world.drain_changes();
+        let used = world.input(InputSection::A, Input::Use { pos: spot });
+        assert_eq!(used, unimplemented);
+        assert_eq!(world.get_state(spot), repeater);
+        assert!(world.drain_changes().is_empty());
+        // NC。
+        world.neighbor_changed(spot, block::STONE, None);
+        assert_eq!(world.take_status(), Status::UNIMPLEMENTED);
+        assert_eq!(world.get_state(spot), repeater);
+        assert_eq!(world.scheduled_tick_count(), 0);
+        // 信号の問い合わせは世界を書き換えられないので、0 を返すだけ (冒頭の注)。入った状態でも 0。
+        world.set_state_raw(spot, parse("repeater[powered=true]"));
+        for dir in Dir::ALL {
+            assert_eq!(world.signal(spot, dir), 0);
+            assert_eq!(world.direct_signal(spot, dir), 0);
+            assert_eq!(world.control_input_signal(spot, dir, true), 0);
+        }
+        assert!(world.is_signal_source(world.get_state(spot)));
+        assert!(world.take_status().is_ok());
+    }
+
+    // ダストは、族の腕が無いリピーターにも、状態表の列で接続する (V06 §4.1・V07 §4.16)。前後の軸の 2 方向だけ。
+    // 置く入力でダストを置くと、置いた時の状態は直線になる。横に置いたダストは接続しない。
+    // どちらも、ダストの設置フックの NC がリピーターに届くので、状態コードは UNIMPLEMENTED になる。
+    #[cfg(feature = "redstone")]
+    #[test]
+    fn wire_connects_to_a_repeater_along_its_axis() {
+        use rse_blocks_redstone::wire::{Shape, connection_state};
+        let mut world = new_world(Config::default());
+        for x in 0..=4 {
+            for z in 0..=4 {
+                world.set_state_raw(Pos::new(x, 0, z), block::STONE.default_state());
+            }
+        }
+        let repeater = Pos::new(2, 1, 2);
+        // facing は入力の側 (V07 §2.1)。北向きなら、軸は南北。
+        world.set_state_raw(repeater, parse("repeater[facing=north]"));
+        for dir in Dir::HORIZONTAL {
+            let wire = repeater.offset(dir);
+            let on_axis = matches!(dir, Dir::North | Dir::South);
+            assert_eq!(
+                connection_state(&world, wire, Shape::DOT) != Shape::DOT,
+                on_axis,
+                "{dir:?}"
+            );
+            let place = Input::Place {
+                pos: wire,
+                state: block::REDSTONE_WIRE.default_state(),
+            };
+            let out = world.input(InputSection::A, place);
+            assert!(out.accepted, "{dir:?}");
+            assert_eq!(out.status, Status::UNIMPLEMENTED, "{dir:?}");
+            let expect = if on_axis {
+                "redstone_wire[east=none,north=side,power=0,south=side,west=none]"
+            } else {
+                "redstone_wire[east=side,north=side,power=0,south=side,west=side]"
+            };
+            assert_eq!(world.get_state(wire).to_string(), expect, "{dir:?}");
+            world.set_state_raw(wire, StateId::AIR);
+        }
     }
 
     // 材料 (石・空気) は、どちらの組み立てでも何も立てない。

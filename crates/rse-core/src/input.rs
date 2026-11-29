@@ -20,6 +20,8 @@
 //! 2. 置いた時の状態を決める (手順 4。[`Rules::placement_state`])。
 //! 3. その状態が置く先に居られるか (手順 5。[`Rules::can_survive`])。
 //! 4. フラグ 11 で書く (手順 7)。
+//! 5. 書き込みが真を返した時だけ、置いた位置を読み直す (手順 8)。読み直した状態が、置いた状態と同じ種類の
+//!    ブロックなら、その状態を渡して置いた後のフックを呼ぶ (手順 9。[`Rules::set_placed_by`])。
 //!
 //! - 手順 6 (当たり判定) は省く。エンティティを持たないエンジンでは、いつも通る。
 //! - 手順 1 (有効な機能)・3 (文脈の差し替え)・10 (音と GameEvent)・11 (アイテムの消費) は持たない。
@@ -33,10 +35,16 @@
 //!   だから、置いた時の状態は 2 の口だけで決まる。
 //! - /setblock の経路 (V04 §4.11) とは別物である。あちらは書く前に周りに合わせて直し、フラグ 2 + 256 で書き、
 //!   後から NC を配る。孤立したダストは、設置では十字に、/setblock では点になる (V06 §4.14.1)。
-//! - 置いた後の手順 8・9 (読み直し・BE の CU・Block.setPlacedBy) は、まだ無い。縦切りの 3 素子と石は
-//!   setPlacedBy も BE も持たない (V04 §4.13 の表)。足す時は 4 の後に置き、書き込みが真を返した時だけ、
-//!   置いた位置を読み直す。読み直した状態が置いたのと同じ種類のブロックなら、その状態を渡して呼ぶ
-//!   (違えば手順 9 を丸ごと飛ばす)。ダイオードの族 (V07 §4.13) と一緒に、Rules の口として足す。
+//! - 5 の読み直しは、4 の書き込みの連鎖が全部終わった後である (書き込みは最外で回し切ってから戻る)。
+//!   - 書き込みが偽を返した時 (高さの外・格子の枠の外) は、読み直しもフックも無い (V04 §4.13 の
+//!     「書き込みが偽を返した時」)。
+//!   - 連鎖の中で置いたブロックが別の種類になった・消えた時は、フックだけを飛ばす。入力の答え (書けた) は真のまま
+//!     (同じ節の末尾。実機では、TNT が設置フックで着火して空気になる時などに当たる)。
+//!   - 連鎖の中でプロパティだけが変わった時は、変わった後の状態を渡す (受電した所に置いたダストの power など)。
+//! - 手順 9 のうち、持つのは Block.setPlacedBy だけである。
+//!   - アイテムの状態の指定と BE のデータは、成分を付けたアイテムだけが持つので、持たない。
+//!   - BE を持つ素子の CU (BlockEntity.setChanged。setPlacedBy の前に 1 回出る。V04 §4.13・V07 §4.13 の手順 3) は、
+//!     まだ無い。BE が入る段で、5 のフックの前に足す。今の表に BE を持つブロックは無い。
 //!
 //! 範囲の外の扱い:
 //!
@@ -156,7 +164,7 @@ impl<R: Rules> Level<R> {
         }
     }
 
-    /// 置く (冒頭の注の 1〜4)。書けたら真。
+    /// 置く (冒頭の注の 1〜5)。書けたら真。
     fn place(&mut self, pos: Pos, requested: StateId) -> bool {
         // 2・3 の口には `&Level` だけを渡す。1〜3 の確かめの間に骨格が書くのは状態コード (UNIMPLEMENTED) だけで、
         // 断る時に、世界にもフックにも触れない。
@@ -164,8 +172,16 @@ impl<R: Rules> Level<R> {
             return false;
         };
         // 4. 高さの外は、ここで書き込みの手順 1 が断る (2・3 の口はもう呼んである。冒頭の「範囲の外の扱い」)。
-        // 格子の枠の外は SAFETY が立つ (実機なら書ける)。
-        self.set_block(pos, state, UpdateFlags::ALL_IMMEDIATE)
+        // 格子の枠の外は SAFETY が立つ (実機なら書ける)。どちらも、5 は通らない。
+        if !self.set_block(pos, state, UpdateFlags::ALL_IMMEDIATE) {
+            return false;
+        }
+        // 5. 連鎖が終わった後の世界を読み直す。同じ種類のブロックが残っている時だけ、読み直した状態で呼ぶ。
+        let now = self.world.get(pos);
+        if now.block() == state.block() {
+            R::set_placed_by(self, pos, now);
+        }
+        true
     }
 
     /// 置く前の確かめ。置く状態を返す。置かないなら `None`。
@@ -348,6 +364,7 @@ mod tests {
     }
 
     // 置く: 置いた時の状態 → 支えの順に聞いてから、1 回だけフラグ 11 で書く。聞く間は、フックも更新も 1 つも無い。
+    // 書き込みの連鎖が全部終わった後に、置いた後のフックが 1 回来る (V04 §4.13 の手順 8・9)。
     // 置いた時の状態の口には、要求の状態がプロパティごとそのまま渡る (既定でない状態を要求し、骨格が既定の状態に
     // 直して渡していないことを見る)。支えの口には、置いた時の状態の口が返した状態が渡る (要求の状態ではない)。
     // 書き込みはふつうの順 (V04 §7.2 の 1): 撤去フック (空気) → 設置フック → NC 6 件 (送り元は古いブロック = 空気。
@@ -424,8 +441,151 @@ mod tests {
             ]
         );
         assert_eq!(log.iter().filter(|e| matches!(e, Ev::Su { .. })).count(), 6);
-        // 2 + 6 + 1 + 6 + 1。書き込みは 1 回だけ。
-        assert_eq!(log.len(), 16);
+        // 2 + 6 + 1 + 6 + 1 と、置いた後のフック。書き込みは 1 回だけ。
+        assert_eq!(log.len(), 17);
+        assert_eq!(
+            log[16],
+            Ev::PlacedBy {
+                pos: SPOT,
+                state: lamp
+            }
+        );
+    }
+
+    fn placed_by(lv: &Level<crate::testing::Probe>) -> Vec<(usize, StateId)> {
+        lv.rules
+            .log
+            .iter()
+            .enumerate()
+            .filter_map(|(at, e)| match e {
+                Ev::PlacedBy { state, .. } => Some((at, *state)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // 置いた後のフックに渡るのは、読み直した状態である (V04 §4.13 の手順 8・9)。
+    // 設置フックの中で、同じ種類のまま状態が変わった時 (受電した所に置いたダストの power に当たる): 変わった後の状態が渡る。
+    // フックは、設置フックが頼んだ書き込みの連鎖も全部終わった後、記録の最後に来る。この時、外側の NC と SU は出ない
+    // (書き込みの手順 5 の読み直し。V04 §4.13 の「手順 7 の書き込みの中で起きること」)。
+    #[test]
+    fn placed_by_gets_the_reread_state_after_the_whole_chain() {
+        let mut lv = level();
+        let lamp = block::REDSTONE_LAMP.default_state();
+        lv.rules
+            .on_place
+            .insert(SPOT, vec![Act::Set(SPOT, lit_lamp(), UpdateFlags::ALL)]);
+        let out = lv.input(A, place(lamp));
+        assert_eq!(
+            out,
+            InputOutcome {
+                accepted: true,
+                status: Status::OK
+            }
+        );
+        assert_eq!(lv.get_state(SPOT), lit_lamp());
+        let last = lv.rules.log.len() - 1;
+        assert_eq!(placed_by(&lv), [(last, lit_lamp())]);
+        // 中の書き込み (フラグ 3) の NC 6 件と SU 6 件は、フックより前に全部走っている。
+        let before = &lv.rules.log[..last];
+        assert_eq!(
+            before.iter().filter(|e| matches!(e, Ev::Nc { .. })).count(),
+            6
+        );
+        assert_eq!(
+            before.iter().filter(|e| matches!(e, Ev::Su { .. })).count(),
+            6
+        );
+    }
+
+    // 連鎖の中で、置いたブロックが別の種類になった・消えた時は、置いた後のフックを呼ばない。
+    // 書き込みは真を返しているので、入力の答えは「書けた」のまま (V04 §4.13 の「書き込みが偽を返した時」の末尾)。
+    #[test]
+    fn placed_by_is_skipped_when_the_block_changed_kind() {
+        let lamp = block::REDSTONE_LAMP.default_state();
+        for after in [block::STONE.default_state(), StateId::AIR] {
+            let mut lv = level();
+            lv.rules
+                .on_place
+                .insert(SPOT, vec![Act::Set(SPOT, after, UpdateFlags::ALL)]);
+            let out = lv.input(A, place(lamp));
+            assert_eq!(
+                out,
+                InputOutcome {
+                    accepted: true,
+                    status: Status::OK
+                },
+                "{after}"
+            );
+            assert_eq!(lv.get_state(SPOT), after, "{after}");
+            assert_eq!(placed_by(&lv), [], "{after}");
+        }
+    }
+
+    // 書き込みが偽を返した時 (高さの外・格子の枠の外) は、読み直しもフックも無い (V04 §4.13)。
+    // 2 つの口は呼んである (読むと空気なので、置く状態と支えは決まる)。断る時 (置けない・支えが無い) も呼ばない。
+    #[test]
+    fn placed_by_is_skipped_when_nothing_was_written() {
+        let lamp = block::REDSTONE_LAMP.default_state();
+        for (pos, status) in [
+            (Pos::new(0, 320, 0), Status::OK),
+            (Pos::new(0, -65, 0), Status::OK),
+            (Pos::new(16 * 256, 0, 0), Status::SAFETY),
+        ] {
+            let mut lv = level();
+            // 格子の枠は、最初のブロックの周りに決まる。先に 1 つ置いて、遠い位置を枠の外にする。
+            lv.set_state_raw(SPOT, lamp);
+            let out = lv.input(A, Input::Place { pos, state: lamp });
+            assert_eq!(
+                out,
+                InputOutcome {
+                    accepted: false,
+                    status
+                },
+                "{pos:?}"
+            );
+            assert_eq!(lv.rules.asked.borrow().len(), 2, "{pos:?}");
+            assert_eq!(lv.rules.log, [], "{pos:?}");
+        }
+        let mut lv = level();
+        lv.rules.survive.insert(SPOT, false);
+        assert!(!lv.input(A, place(lamp)).accepted);
+        lv.rules.placement.insert(SPOT, Placement::Refused);
+        assert!(!lv.input(A, place(lamp)).accepted);
+        assert_eq!(lv.rules.log, []);
+    }
+
+    // 置いた後のフックは世界を書き換えてよい。積んだ予約は、入力の時刻が基準になる (V01 §2.4)。
+    // tick 1 の後に置いて遅延 1 なら、tick 2 に走る (ダイオードの設置の予約の形。V07 §4.13 の手順 4・5)。
+    // 置く入力のほか (書き込み・壊す・使う) は、このフックを呼ばない。
+    #[test]
+    fn placed_by_may_schedule_and_only_placing_calls_it() {
+        let mut lv = level();
+        let lamp = block::REDSTONE_LAMP;
+        lv.rules.on_placed_by.insert(
+            SPOT,
+            vec![Act::Schedule(SPOT, lamp, 1, TickPriority::Normal)],
+        );
+        lv.tick();
+        assert!(lv.input(A, place(lamp.default_state())).accepted);
+        lv.tick();
+        let fired: Vec<i64> = lv
+            .rules
+            .log
+            .iter()
+            .filter_map(|e| match e {
+                Ev::Tick { time, .. } => Some(*time),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fired, [2]);
+        assert_eq!(placed_by(&lv).len(), 1);
+        // 書き込み・使う・壊すでは増えない。
+        let other = Pos::new(4, 0, 0);
+        assert!(lv.set_block(other, lamp.default_state(), UpdateFlags::ALL_IMMEDIATE));
+        lv.input(A, Input::Use { pos: other });
+        assert!(lv.input(A, Input::Break { pos: other }).accepted);
+        assert_eq!(placed_by(&lv).len(), 1);
     }
 
     // 断る 4 通り: 置き換え可能でない・置けない・規則が無い・支えが無い。

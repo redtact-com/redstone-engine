@@ -105,7 +105,7 @@ describe('fixture を wasm で回す', () => {
       ['too-high', j => j.blocks.push({ pos: [0, 400, 0], block: 'stone' })],
       ['too-far', j => j.blocks.push({ pos: [4096, 0, 0], block: 'stone' }, { pos: [9000, 0, 0], block: 'stone' })],
       ['not-object', j => j.inputs.push(1)],
-      ['unknown-block', j => j.blocks.push({ pos: [0, 2, 0], block: 'repeater' })],
+      ['unknown-block', j => j.blocks.push({ pos: [0, 2, 0], block: 'comparator' })],
       ['unread', j => j.inputs.push({ tick: 1, pos: [0, 1, 0], action: 'use', face: 'up' })],
     ]
     for (const [name, edit] of cases) {
@@ -200,8 +200,8 @@ describe('wasm の実行器の数え方 (native と同じ)', () => {
     const base = (blocks: string, inputs: string) =>
       `{"name":"x","mcVersion":"26.3","ticks":1,"region":{"from":[0,0,0],"to":[0,0,0]},"blocks":${blocks},"inputs":${inputs},"expect":[]}`
     expect(() =>
-      runFixtureJson(base('[{"pos":[0,0,0],"block":"repeater"},{"pos":[0,1,0],"block":"piston"}]', '[]'), engine),
-    ).toThrow('状態表に無いブロック: repeater, piston')
+      runFixtureJson(base('[{"pos":[0,0,0],"block":"comparator"},{"pos":[0,1,0],"block":"piston"}]', '[]'), engine),
+    ).toThrow('状態表に無いブロック: comparator, piston')
     expect(() => runFixtureJson(base('[]', '[{"tick":0,"pos":[0,0,0],"action":"place"}]'), engine)).toThrow(
       '対応していない入力: place',
     )

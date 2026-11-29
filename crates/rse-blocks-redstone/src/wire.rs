@@ -124,19 +124,6 @@ pub fn can_survive<R: RedstoneRules>(lv: &Level<R>, pos: Pos) -> bool {
     can_survive_on(lv.get_state(pos.offset(Dir::Down)))
 }
 
-/// 接続先になるか (V06 §4.1。BlockBehaviour.shouldRedstoneWireConnectTo)。
-/// `dir` はダストから相手へ向かう方向。斜めの相手を調べる時は「向き無し」で、真になるのはダストだけ。
-///
-/// リピーターとオブザーバーは向きで答えが変わる (V06 §4.1 の表)。どちらもまだ状態表に無く、ここへは届かない。
-/// 族が入る PR で、向きごとの答えを状態表の性質の列にして引く (族どうしは依存しない)。それまでは偽を返す席である。
-fn connects_to<R: RedstoneRules>(lv: &Level<R>, state: StateId, dir: Option<Dir>) -> bool {
-    match state.behavior() {
-        Behavior::Wire => true,
-        Behavior::Repeater | Behavior::Observer => false,
-        _ => dir.is_some() && lv.is_signal_source(state),
-    }
-}
-
 /// 上へ接続できるか (V06 §4.2)。ダストの真上が導体でないこと。
 /// 実機は真上の状態の導体の判定に p の座標を渡すが、座標で変わる導体は今の表に無い (V06 §4.2 の落とし穴)。
 fn can_go_up<R: RedstoneRules>(lv: &Level<R>, pos: Pos) -> bool {
@@ -148,6 +135,10 @@ fn can_go_up<R: RedstoneRules>(lv: &Level<R>, pos: Pos) -> bool {
 /// 上りの判定が先。横のブロック n の上にダストを置けて、n の真上がダストなら、ここで決まる
 /// (n の、ダスト側の側面が支えるなら up、支えなければ side)。
 /// 決まらなければ、n が接続先か、n が導体でなく n の真下がダストなら side。どちらでもなければ none。
+///
+/// 接続先かどうか (V06 §4.1。BlockBehaviour.shouldRedstoneWireConnectTo) は、相手の種類を見ずに、状態表の列から引く
+/// ([`StateId::connects_to_wire`])。向きはダストから相手へ向かう方向で、斜めの相手 (n の真上・真下) は向き無しで問う。
+/// 向き無しで真になるのはダストだけ。向きで答えが変わる相手 (リピーターは前後の軸だけ。V07 §4.16) も、列が答える。
 fn connecting_side<R: RedstoneRules>(lv: &Level<R>, pos: Pos, dir: Dir, go_up: bool) -> Side {
     let near = pos.offset(dir);
     let near_state = lv.get_state(near);
@@ -155,7 +146,7 @@ fn connecting_side<R: RedstoneRules>(lv: &Level<R>, pos: Pos, dir: Dir, go_up: b
         let can_hold_wire = near_state.behavior() == Behavior::Trapdoor
             || near_state.is_face_sturdy(Dir::Up, SupportType::Full)
             || near_state.behavior() == Behavior::Hopper;
-        if can_hold_wire && connects_to(lv, lv.get_state(near.offset(Dir::Up)), None) {
+        if can_hold_wire && lv.get_state(near.offset(Dir::Up)).connects_to_wire(None) {
             return if near_state.is_face_sturdy(dir.opposite(), SupportType::Full) {
                 Side::Up
             } else {
@@ -164,8 +155,8 @@ fn connecting_side<R: RedstoneRules>(lv: &Level<R>, pos: Pos, dir: Dir, go_up: b
         }
     }
     let goes_down =
-        !near_state.is_conductor() && connects_to(lv, lv.get_state(near.offset(Dir::Down)), None);
-    if connects_to(lv, near_state, Some(dir)) || goes_down {
+        !near_state.is_conductor() && lv.get_state(near.offset(Dir::Down)).connects_to_wire(None);
+    if near_state.connects_to_wire(Some(dir)) || goes_down {
         Side::Side
     } else {
         Side::None
@@ -677,6 +668,108 @@ mod tests {
             connection_state(&lv, c, Shape::DOT),
             Shape([Side::Side, Side::None, Side::Side, Side::None])
         );
+    }
+
+    // リピーターの 64 状態のどれでも、接続するのは facing の軸の 2 方向だけ (V06 §4.1・V07 §4.16)。
+    // ダストの四方に 1 つずつ置いて、生の接続を見る。前 (出力の側) にあっても後ろ (入力の側) にあっても接続し、
+    // 横には接続しない。delay・locked・powered は効かない。
+    #[test]
+    fn repeater_connects_on_its_facing_axis_only() {
+        let repeater = block::REPEATER;
+        let facing = repeater.prop("facing").unwrap();
+        let c = p(2, 1, 2);
+        let mut seen = 0;
+        for i in 0..repeater.state_count() {
+            let state = StateId(repeater.first_state().0 + i);
+            let north_south = matches!(state.value_name(facing), "north" | "south");
+            for (slot, dir) in Dir::HORIZONTAL.into_iter().enumerate() {
+                let mut lv = level();
+                floor(&mut lv, 0..=4, 0..=4);
+                put(&mut lv, c.offset(dir), state);
+                let on_axis = matches!(dir, Dir::North | Dir::South) == north_south;
+                let expect = if on_axis { Side::Side } else { Side::None };
+                assert_eq!(
+                    connecting_side(&lv, c, dir, true),
+                    expect,
+                    "{state} {dir:?}"
+                );
+                // 4 方向の形: 接続すれば、その 1 本から直線になる。しなければ、点は点のまま。
+                let shape = connection_state(&lv, c, Shape::DOT);
+                if on_axis {
+                    let mut line = Shape::DOT;
+                    line.0[slot] = Side::Side;
+                    line.0[(slot + 2) % 4] = Side::Side;
+                    assert_eq!(shape, line, "{state} {dir:?}");
+                } else {
+                    assert_eq!(shape, Shape::DOT, "{state} {dir:?}");
+                }
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 64 * 4);
+    }
+
+    // リピーターは斜めには接続しない (向きの無い問い合わせに真なのはダストだけ。V06 §4.1)。
+    // 1 段下 (横は空気) にあっても、石の上の 1 段上にあっても、どの向きでも接続しない。
+    #[test]
+    fn repeater_never_connects_diagonally() {
+        for facing in ["north", "south", "west", "east"] {
+            let state = parse(&format!("repeater[facing={facing}]"));
+            for dir in Dir::HORIZONTAL {
+                let mut lv = level();
+                let c = p(2, 2, 2);
+                put(&mut lv, c.offset(Dir::Down), stone());
+                // 下り: 横は空気で、その真下にリピーター。
+                put(&mut lv, c.offset(dir).offset(Dir::Down), state);
+                assert_eq!(
+                    connecting_side(&lv, c, dir, true),
+                    Side::None,
+                    "{facing} {dir:?}"
+                );
+                // 上り: 横は石で、その真上にリピーター。
+                let mut lv = level();
+                put(&mut lv, c.offset(Dir::Down), stone());
+                put(&mut lv, c.offset(dir), stone());
+                put(&mut lv, c.offset(dir).offset(Dir::Up), state);
+                assert_eq!(
+                    connecting_side(&lv, c, dir, true),
+                    Side::None,
+                    "{facing} {dir:?}"
+                );
+            }
+        }
+    }
+
+    // ダイオードの側面の入力は、ダストの power を直に読む (V05 §4.1 の手順 3)。点のダストは水平へ信号を出さないが、
+    // 側面の入力としては power が読める。ダイオード限定 (リピーターのロック) では、ダストは読まれない (V07 §4.3)。
+    #[test]
+    fn control_input_reads_a_dot_wire() {
+        let mut lv = level();
+        floor(&mut lv, 0..=2, 0..=2);
+        let c = p(1, 1, 1);
+        let dot = block::REDSTONE_WIRE.default_state().with_value(POWER, 9);
+        assert!(Shape::of(dot).is_dot());
+        put(&mut lv, c, dot);
+        for dir in Dir::HORIZONTAL {
+            assert_eq!(lv.signal(c, dir), 0, "{dir:?}");
+            assert_eq!(lv.direct_signal(c, dir), 0, "{dir:?}");
+            assert_eq!(lv.control_input_signal(c, dir, false), 9, "{dir:?}");
+            assert_eq!(lv.control_input_signal(c, dir, true), 0, "{dir:?}");
+        }
+        // 横に置いた、入ったレバーは入力にならない (強い信号は取り付け先にだけ出る。V05 §4.1 の注)。
+        put(
+            &mut lv,
+            c,
+            parse("lever[face=floor,facing=north,powered=true]"),
+        );
+        for dir in Dir::HORIZONTAL {
+            assert_eq!(lv.signal(c, dir), 15, "{dir:?}");
+            assert_eq!(lv.control_input_signal(c, dir, false), 0, "{dir:?}");
+        }
+        // 強充電された導体 (足元の石) も、入力にならない。
+        let below = c.offset(Dir::Down);
+        assert_eq!(lv.signal(below, Dir::West), 15);
+        assert_eq!(lv.control_input_signal(below, Dir::West, false), 0);
     }
 
     // 段差: 石の上のダストへは up で、下のダストへは side で接続する。関係は対称 (V06 §4.2)。
