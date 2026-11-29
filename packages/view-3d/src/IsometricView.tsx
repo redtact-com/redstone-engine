@@ -376,7 +376,6 @@ export function IsometricView({
     cameraRef,
     onMouseDown, onMouseMove, onMouseUp,
     onRightMouseDown, onRightMouseMove, onRightMouseUp,
-    onWheel3D,
     getPanScale,
   } = useCamera(topDown)
 
@@ -826,6 +825,9 @@ export function IsometricView({
   )
 
   // ─── ホイール (zoom-to-cursor 対応) ───────────────────────────────────────
+  // wheel を受けるのは、この canvas の listener 1 つだけ (2D も 3D も。#24)。preventDefault・描く予約 (requestDraw)・
+  // 引ける上限 (zoomLimit) を持つのはここなので、JSX の onWheel や別の listener を足さない (view-3d の wheel.test.ts が見張る)。
+  // 移す元は React の onWheel (useCamera の 3D 用) も付けていて、3D の 1 回で寄りが 2 回分動き、上限も 200 で切られていた
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -1041,7 +1043,6 @@ export function IsometricView({
         onPointerUp={handlePointerUp}
         onPointerLeave={handlePointerUp}
         onPointerCancel={handlePointerUp}
-        onWheel={topDown || !interactive ? undefined : onWheel3D}
         onContextMenu={handleContextMenu}
       />
       {status === 'loading' && (

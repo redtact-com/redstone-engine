@@ -86,18 +86,11 @@ export function useCamera(topDown: boolean) {
 
   const onRightMouseUp = () => { panDragRef.current = null }
 
-  // ── 3D モード用ホイール（フォールバック） ──────────────────────
-  const onWheel3D = (e: React.WheelEvent) => {
-    if (topDown) return
-    const d = cameraRef.current.distance
-    cameraRef.current.distance = Math.max(3, Math.min(200, d + e.deltaY * 0.05))
-  }
-
+  // wheel (2D・3D とも) は IsometricView の canvas の listener 1 つだけが受ける (#24)。ここには置かない
   return {
     cameraRef,
     onMouseDown, onMouseMove, onMouseUp,
     onRightMouseDown, onRightMouseMove, onRightMouseUp,
-    onWheel3D,
     getPanScale,
   }
 }
