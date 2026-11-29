@@ -22,7 +22,7 @@ export interface EngineSource {
 
 /**
  * 盤面に出るブロックの名前 (描く側の資源を、エンジンを待たずに先に作る。view-3d の `preloadNames`)。
- * 状態表の blocks から air を除いた物と同じ (試験が見る)。族を足したら、ここも足す
+ * 状態表の blocks から air を除いた物と同じ (試験が見る)。状態表に行を足したら、ここも足す
  */
 export const PRELOAD_NAMES: readonly string[] = Object.freeze(['lever', 'redstone_lamp', 'redstone_wire', 'repeater', 'stone'])
 
