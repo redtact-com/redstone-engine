@@ -95,7 +95,7 @@ rse-java → rse-core → rse-blocks-*  ┐
 | Rust の整形・lint・テスト | `cargo fmt --all --check`・`cargo clippy --workspace --all-targets -- -D warnings`・`cargo test --workspace` |
 | wasm | `cargo build -p rse-wasm --target wasm32-unknown-unknown --release` |
 | wasm と状態表の JSON (engine-js が読む生成物) | `npm run build:engine`。`npm test` の前にも走る |
-| 依存の木 (#23) | `npm ls --all` (版の合わない peer の invalid・lock と合わない missing ほかで exit 1。CI の js の job で `npm ci` の後に回す) |
+| 依存の木 (#23) | `npm ls --all` (node_modules の版を package.json の要求と比べ、版が合わない invalid・入っていない missing で exit 1。package-lock.json は読まない。CI の js の job で `npm ci` の後に回す) |
 | JS のテスト・型 | `npm test`・`npm run typecheck` (ルートの tsconfig.json と、ブラウザの入口の tsconfig.browser.json) |
 | アプリ (apps/web) | `npm run build:web` (束を作る。CI でも回す。配らない)・`npm run dev` (手元で開く)。どちらも先に `npm run build:engine` を回す |
 | 大きさの報告 | `npm run size` (`npm run build:web` の後なら、アプリの束も載る) |
