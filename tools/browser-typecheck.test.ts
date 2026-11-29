@@ -22,6 +22,9 @@ import ts from 'typescript'
  * vite/client の型は program 全体に効く (`*.png`・`*.css`・`*?raw` ほかの宣言)。そのため packages の src に画像や CSS の
  * import を書いても、2 つの型検査は通ってしまう。そこで、Vite に依る書き方 (問い付きの import・コードでないファイルの import・
  * vite の型の参照・import.meta.env / glob / hot) が engine.ts の外 (repo の全部の TS) に無いことを、この見張りで見る。
+ *
+ * (a) では、vitest が使う vite と、engine.ts が読む vite/client の置き場が同じ (ルートの 1 つ) であることも見る (#23)。
+ * vite が 2 つに分かれても `npm ls --all` は通るので、分かれた時に落とすのはここ。
  */
 
 const REPO_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -157,7 +160,7 @@ describe('ブラウザの入口の型検査 (tsconfig.browser.json)', () => {
     expect(pkg.scripts.typecheck).toContain('tsc -p tsconfig.browser.json')
   })
 
-  it('(a) 読むファイルに @types/node (と vite・vitest の型。vite の client の型のほか) が無く、lib は設定の lib から広がらない', () => {
+  it('(a) 読むファイルに @types/node (と vite・vitest の型。vite の client の型のほか) が無く、lib は設定の lib から広がらない。vitest の vite と vite/client の置き場が同じ (#23)', () => {
     const cfg = configOf('tsconfig.browser.json')
     const program = ts.createProgram(cfg.fileNames, cfg.options)
     const files = program.getSourceFiles().map(sf => repoPath(sf.fileName))
