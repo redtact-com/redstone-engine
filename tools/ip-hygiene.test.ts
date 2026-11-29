@@ -52,7 +52,10 @@ function readText(f: string, root = repoRoot): string | null {
   return text.includes('\0') ? null : text   // バイナリは見ない
 }
 
-/** 名前で決めて読む追跡ファイル (.gitmodules・Cargo.lock)。追跡していなければ空 (追跡していて読めなければ落ちる) */
+/**
+ * 名前で決めて読む追跡ファイル (.gitmodules・Cargo.lock)。作業ツリーにあっても、追跡していなければ空
+ * (追跡していて読めなければ落ちる)
+ */
 function readIfTracked(f: string, root = repoRoot, env?: NodeJS.ProcessEnv): string {
   return tracked(root, env).includes(f) ? (readText(f, root) ?? '') : ''
 }
@@ -322,8 +325,13 @@ describe('著作権まわりの衛生 (docs/ip-policy.md)', () => {
       git('update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},${link}`)
       expect(gitlinks(root, env)).toEqual([link])
       expect(absoluteHits(root, env)).toHaveLength(1)
-      // 無くてもよい .gitmodules は、追跡していなければ空
+      // 名前で決めて読む .gitmodules は、追跡しているかで分ける。無い間と、作業ツリーにあっても追跡していない間は空で、
+      // 追跡すれば読む
       expect(readIfTracked('.gitmodules', root, env)).toBe('')
+      put('.gitmodules', '[submodule "vendor/mcmeta"]\n\tpath = vendor/mcmeta\n\turl = https://github.com/misode/mcmeta.git\n')
+      expect(readIfTracked('.gitmodules', root, env)).toBe('')
+      git('add', '--', '.gitmodules')
+      expect(readIfTracked('.gitmodules', root, env)).toContain('mcmeta')
       // 作業ツリーで消した追跡ファイルは、黙って飛ばさずに落とす
       rmSync(join(root, memo))
       expect(() => absoluteHits(root, env)).toThrow(`追跡ファイルを読めない: ${memo} (ENOENT)。作業ツリーで消したなら、git rm するか戻す`)
