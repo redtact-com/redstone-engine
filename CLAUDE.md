@@ -35,7 +35,7 @@ npm run e2e
 
 - `npm ls --all` は依存の木の食い違い (版の合わない peer の invalid・lock と合わない missing ほか) で exit 1 になる。CI の js の job でも `npm ci` の後に回す。
   vite はルートの 1 つ (vitest と apps/web が同じ物を使う)。上げる時は、ルートと apps/web の devDependencies の vite を一緒に上げる (#23)。
-- `npm test` (vitest 5) は、AI のエージェントの中では要約だけを出す (minimal の reporter)。ファイルごとの数を見る時は `npx vitest run --reporter=default`。
+- `npm test` (vitest 5) は、AI のエージェントの中では minimal の reporter になり、通った時は数の要約だけを出す (落ちた試験は中身まで出る)。ファイルごとの数を見る時は `npx vitest run --reporter=default`。
 - `npm run build:web` はアプリ (apps/web) の束を作る (先に build:engine)。手元で開くのは `npm run dev`。
 - `npm run e2e` は本番の束 (vite preview) を立てて Playwright で回す。初めての時と、@playwright/test の版を上げた時は、`npx playwright install --only-shell chromium` でブラウザを入れる。
   ポート (既定 4330) が使われていたら `E2E_PORT=<番号> npm run e2e` で回す (前に立てたサーバは使わない。reuseExistingServer は true にしない)。
