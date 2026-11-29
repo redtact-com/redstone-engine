@@ -103,7 +103,8 @@ pub fn direct_signal(state: StateId, dir: Dir) -> i32 {
 }
 
 /// 自分の周り 6 マス → 支えの周り 6 マスの順に NC を出す (V09 §4.1・§4.2。LeverBlock.updateNeighbours と
-/// ButtonBlock.updateNeighbours)。送り元は素子の種類 (`state` のブロック)。Orientation は実験の世界だけの物で、ここでは付けない。
+/// ButtonBlock.updateNeighbours)。送り元は素子自身 (`state` のブロック。V15 §5.5 の「撤去フックで自分を送り元にして配る」
+/// 点いたレバー・ボタンと、V15 §4.7 の「レバーの操作で分岐が行き来する」)。Orientation は実験の世界だけの物で、ここでは付けない。
 pub(crate) fn update_neighbours<R: Rules>(lv: &mut Level<R>, pos: Pos, state: StateId) {
     let src = state.block();
     lv.update_neighbors_at(pos, src, None);
