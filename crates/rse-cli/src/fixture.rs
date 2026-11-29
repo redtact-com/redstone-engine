@@ -907,11 +907,11 @@ mod tests {
             run_json(&base.replace("BLOCKS", blocks).replace("INPUTS", inputs))
         };
         let err = with(
-            r#"[{"pos":[0,0,0],"block":"repeater"},{"pos":[0,1,0],"block":"piston"}]"#,
+            r#"[{"pos":[0,0,0],"block":"comparator"},{"pos":[0,1,0],"block":"piston"}]"#,
             "[]",
         )
         .unwrap_err();
-        assert_eq!(err, "状態表に無いブロック: repeater, piston");
+        assert_eq!(err, "状態表に無いブロック: comparator, piston");
         let err = with("[]", r#"[{"tick":0,"pos":[0,0,0],"action":"place"}]"#).unwrap_err();
         assert_eq!(err, "対応していない入力: place");
         assert!(with("[]", "[]").unwrap().passed());
