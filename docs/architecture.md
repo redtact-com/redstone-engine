@@ -85,7 +85,12 @@ rse-java → rse-core → rse-blocks-*  ┐
 
 - 挙動の典拠は redstone-sim の docs/vanilla。コメントでは「V06 §4.3」と書く (V01〜V19 は docs/vanilla/01〜19)。クラスとメソッドは、コードのコメントでは「Class.method」、docs では「Class#method」。
 - Java の字面を写さない (docs/ip-policy.md)。書く役はデコンパイルの出力を読まない。
-- 仮に置いた所は `UNVERIFIED` の印を付け、PR の本文に書く。
+- 仮に置いた所は `UNVERIFIED` の印を付け、PR の本文に書く (19 §7.6。#30)。
+  - メモの [要実機] を読みで最もありそうな側に倒した所は `UNVERIFIED(V01-§2.4)` の形にし、[要実機] の台帳 (conformance/pending-probes.json) に 1 件 1 行で足す。
+    欄は memo (節)・at (印のあるファイル)・item (内容)・interim (仮の実装)・probes (同じメモの §8 のプローブ名)・answer (答えの fixture。出るまで null)・simCommit (写した時の redstone-sim の commit)。
+    答えが出たら、answer に fixture の道筋を書いて印を消す (行は残す)。
+  - 台帳が持つのは、コードに印がある [要実機] だけ (#28 の決め事 6)。メモの [要実機] でない仮置き (手元で測る前の見積もりほか) は `UNVERIFIED:` の形で、台帳に入れない。
+  - tools/unverified-ledger.test.ts が、印と台帳の行の 1 対 1・節の書き方・印の形・台帳の JSON の形を見る (印を探すのはコードのファイルだけ)。
 - コメントと docs は日本語で書く。
 
 ## 6. ビルドと確かめ方
@@ -116,7 +121,7 @@ rse-java → rse-core → rse-blocks-*  ┐
   画面の確かめは描けたかどうか (pngjs で画素を数える。基準画像は使わない) だけにする。期待は fixture の blocks と expect から作る。
   時計の回数・trap・編集の世界の読み込み (`rse_load`) の例外は、init script で wasm の書き出しを包んで数える・起こす。
   wasm の取得の失敗と、取得を止めるのは page.route。どちらもアプリに数える口や壊す口を足さない。
-- `.github/pr-assets` の 1 ファイルは 2 MB まで (tools/repo-size.test.ts)。消すと過去の PR の画像が壊れるので、後から減らせない。
+- 追跡ファイルの 1 つの大きさは、`.github/pr-assets` が 2 MB・crates/ が 128 KB・conformance/ が 512 KB まで (tools/repo-size.test.ts。上限の理由もそこに書いた。#30)。pr-assets は、消すと過去の PR の画像が壊れるので、後から減らせない。
 
 ## 7. PR の決まり
 
