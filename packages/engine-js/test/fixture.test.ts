@@ -276,7 +276,7 @@ describe('fixture を wasm で回す', () => {
 
   // skipUntil と skipReason を足しても、native と wasm の報告は 1 字も変わらない (比べ方を変えない)。
   // 足した写しは一時フォルダに書き、conformance/fixtures のファイルには触れない。
-  // 一致する 4 本に、合わない写し (lamp-off-delay から t14 を抜いた物) を足して見る。印があっても、合わない物は合わないと出す
+  // 一致する全部に、合わない写し (lamp-off-delay から t14 を抜いた物) を足して見る。印があっても、合わない物は合わないと出す
   // (TS の CI の「付けると飛ばす」を持ち込まない)。合わない物があるので、native は終了コード 1 で終わる。
   it('skipUntil と skipReason を足しても、報告は native と wasm で変わらない', () => {
     const marks = '{"skipUntil": "I2", "skipReason": "TS の sim は不一致", '
@@ -285,7 +285,7 @@ describe('fixture を wasm で回す', () => {
     const plain = sources.map(([, json]) => runFixtureJson(json, engine))
     const got = marked.map(([, json]) => runFixtureJson(json, engine))
     expect(got.map(formatReport)).toEqual(plain.map(formatReport))
-    expect(got.map(passed)).toEqual([true, true, true, true, false])
+    expect(got.map(passed)).toEqual([...FIXTURES.map(() => true), false])
     const run = native(writeCases(marked))
     expect(run.status, run.stderr).toBe(1)
     expect(run.stdout.trimEnd()).toBe(plain.map(formatReport).join('\n'))

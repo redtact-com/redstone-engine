@@ -2,9 +2,9 @@
 //!
 //! 族は rse-engine に依存できない (依存の向きが逆になる) ので、族だけで動かすための最小の振り分けをここに持つ。
 //! 配る版の振り分けは rse-engine にある。ここはテストの時だけ組まれる。
-//! 届いた NC (受け手と送り元) を記録する。
+//! 届いた NC (受け手と送り元) と、その時の予約の数を記録する。
 
-use crate::{RedstoneRules, RedstoneState, lamp, lever, wire};
+use crate::{RedstoneRules, RedstoneState, attached, button, lamp, lever, wire};
 use rse_core::state::{block, flag};
 use rse_core::{
     Behavior, BlockId, Config, Dir, Level, Orientation, Placement, Pos, Rules, StateId, UpdateFlags,
@@ -15,6 +15,8 @@ pub struct Bench {
     redstone: RedstoneState,
     /// 届いた NC。(受け手, 送り元)。
     pub nc_log: Vec<(Pos, BlockId)>,
+    /// NC が届いた時の、入れ物にあるブロックの予約の数 (`nc_log` と同じ並び)。予約を積む時と、更新を配る時の前後を見る。
+    pub ticks_at_nc: Vec<usize>,
 }
 
 impl RedstoneRules for Bench {
@@ -36,6 +38,8 @@ impl Rules for Bench {
         _moved: bool,
     ) {
         lv.rules.nc_log.push((pos, src));
+        let ticks = lv.scheduled_tick_count();
+        lv.rules.ticks_at_nc.push(ticks);
         match state.behavior() {
             Behavior::Wire => wire::neighbor_changed(lv, pos, state),
             Behavior::Lamp => lamp::neighbor_changed(lv, pos, state),
@@ -53,7 +57,7 @@ impl Rules for Bench {
     ) -> StateId {
         match state.behavior() {
             Behavior::Wire => wire::update_shape(lv, pos, state, dir, other),
-            Behavior::Lever => lever::update_shape(lv, pos, state, dir),
+            Behavior::Lever | Behavior::Button => attached::update_shape(lv, pos, state, dir),
             _ => state,
         }
     }
@@ -79,14 +83,16 @@ impl Rules for Bench {
     fn on_remove(lv: &mut Level<Self>, pos: Pos, old: StateId, moved: bool) {
         match old.behavior() {
             Behavior::Wire => wire::on_remove(lv, pos, old, moved),
-            Behavior::Lever => lever::on_remove(lv, pos, old, moved),
+            Behavior::Lever | Behavior::Button => attached::on_remove(lv, pos, old, moved),
             _ => {}
         }
     }
 
     fn scheduled_tick(lv: &mut Level<Self>, pos: Pos, state: StateId) {
-        if state.behavior() == Behavior::Lamp {
-            lamp::scheduled_tick(lv, pos, state);
+        match state.behavior() {
+            Behavior::Lamp => lamp::scheduled_tick(lv, pos, state),
+            Behavior::Button => button::scheduled_tick(lv, pos, state),
+            _ => {}
         }
     }
 
@@ -97,19 +103,22 @@ impl Rules for Bench {
     fn use_block(lv: &mut Level<Self>, pos: Pos, state: StateId) -> bool {
         match state.behavior() {
             Behavior::Lever => lever::use_block(lv, pos, state),
+            Behavior::Button => button::use_block(lv, pos, state),
             Behavior::Wire => wire::use_block(lv, pos, state),
             _ => false,
         }
     }
 
-    // 配る版の振り分け (rse-engine の Engine) と同じ形の match。族の 3 素子と、プロパティを持たない材料
+    // 配る版の振り分け (rse-engine の Engine) と同じ形の match。族の 4 素子と、プロパティを持たない材料
     // (Inert のうち状態が 1 つの物) だけを置く。空気は置かない。ほかは規則が無い。
     fn placement_state(lv: &Level<Self>, pos: Pos, requested: StateId) -> Placement {
         match requested.behavior() {
             Behavior::Inert if requested.is_air() => Placement::Refused,
             Behavior::Inert if requested.block().state_count() == 1 => Placement::State(requested),
             Behavior::Wire => Placement::State(wire::placement_state(lv, pos)),
-            Behavior::Lever => Placement::State(lever::placement_state(requested)),
+            Behavior::Lever | Behavior::Button => {
+                Placement::State(attached::placement_state(requested))
+            }
             Behavior::Lamp => Placement::State(lamp::placement_state(lv, pos)),
             _ => Placement::Unimplemented,
         }
@@ -120,18 +129,18 @@ impl Rules for Bench {
         match state.behavior() {
             Behavior::Inert | Behavior::Lamp => true,
             Behavior::Wire => wire::can_survive(lv, pos),
-            Behavior::Lever => lever::can_survive(lv, pos, state),
+            Behavior::Lever | Behavior::Button => attached::can_survive(lv, pos, state),
             _ => false,
         }
     }
 
-    // 族の 3 素子と石は、置いた後のフックを持たない (V04 §4.13 の表)。
+    // 族の 4 素子と石は、置いた後のフックを持たない (V04 §4.13 の表)。
     fn set_placed_by(_lv: &mut Level<Self>, _pos: Pos, _state: StateId) {}
 
     fn signal(lv: &Level<Self>, pos: Pos, state: StateId, dir: Dir) -> i32 {
         match state.behavior() {
             Behavior::Wire => wire::signal(lv, pos, state, dir),
-            Behavior::Lever => lever::signal(state),
+            Behavior::Lever | Behavior::Button => attached::signal(state),
             _ => 0,
         }
     }
@@ -139,7 +148,7 @@ impl Rules for Bench {
     fn direct_signal(lv: &Level<Self>, pos: Pos, state: StateId, dir: Dir) -> i32 {
         match state.behavior() {
             Behavior::Wire => wire::direct_signal(lv, pos, state, dir),
-            Behavior::Lever => lever::direct_signal(state, dir),
+            Behavior::Lever | Behavior::Button => attached::direct_signal(state, dir),
             _ => 0,
         }
     }

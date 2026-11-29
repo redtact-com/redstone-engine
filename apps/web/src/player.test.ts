@@ -484,10 +484,10 @@ describe('再生器 (player.ts)', () => {
     }
   })
 
-  it('押せる物: 全部の状態で Lever は target・Wire は pass・Lamp と石は block。押せる名前は素通りの一覧と重ならない', () => {
+  it('押せる物: 全部の状態で Lever と Button は target・Wire は pass・Lamp と石は block。押せる名前は素通りの一覧と重ならない', () => {
     const states = engine.states
     const role = pickRoleOf(states)
-    const BY_BEHAVIOR: Record<string, string> = { Lever: 'target', Wire: 'pass', Lamp: 'block', Inert: 'block', Repeater: 'pass' }
+    const BY_BEHAVIOR: Record<string, string> = { Lever: 'target', Button: 'target', Wire: 'pass', Lamp: 'block', Inert: 'block', Repeater: 'pass' }
     const targets = new Set<string>()
     for (let id = 0; id < states.size; id++) {
       const block = states.block(id)
@@ -496,7 +496,7 @@ describe('再生器 (player.ts)', () => {
       expect(role(states.name(id)), states.name(id)).toBe(BY_BEHAVIOR[block.behavior])
       if (role(states.name(id)) === 'target') targets.add(block.name)
     }
-    expect([...targets]).toEqual(['lever'])
+    expect([...targets]).toEqual(['lever', 'stone_button', 'oak_button'])
     expect([...targets].filter(n => PICK_PASS_THROUGH.has(n))).toEqual([])
     // ダストの use (十字 ⇔ 点) はわざと外す
     expect(role('redstone_wire[east=none,north=none,power=0,south=none,west=none]')).toBe('pass')
