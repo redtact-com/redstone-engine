@@ -109,6 +109,16 @@ pub trait Rules: Sized {
     /// 素子ごとに違う。V06 §4.5・V09 §4.1)。この口は通らない。
     fn can_survive(lv: &Level<Self>, pos: Pos, state: StateId) -> bool;
 
+    /// 置いた後のフック (V04 §4.13 の手順 9。Block.setPlacedBy に当たり、既定は空)。
+    /// 呼ぶのは置く手順 ([`crate::input`]) だけで、書き込みと、その連鎖が全部終わった後に来る。書き込みの中で走る
+    /// 設置フック ([`Rules::on_place`]) とは別物である。/setblock・ピストンの着地・素子どうしの書き込みは呼ばない。
+    ///
+    /// - 呼ぶのは、書き込みが真を返し、置いた位置を読み直した状態が、置いた状態と同じ種類のブロックの時だけ。
+    /// - `state` は読み直した状態。置いた状態とは、プロパティが違うことがある (連鎖の中で書き換わった時)。
+    /// - 世界を書き換えてよい。ダイオードは、点くべきなら遅延 1 gt の予約を積む (V07 §4.13 の手順 4)。
+    ///   上書きする素子は V04 §4.13 の表にある。縦切りの 3 素子と石は持たない。
+    fn set_placed_by(lv: &mut Level<Self>, pos: Pos, state: StateId);
+
     /// 弱い信号 (V05 §2.1。BlockBehaviour.getSignal)。
     /// `dir` は読み手から源へ向かう向き (V05 §2.2)。世界を書き換えない。
     fn signal(lv: &Level<Self>, pos: Pos, state: StateId, dir: Dir) -> i32;

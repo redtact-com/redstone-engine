@@ -6,6 +6,7 @@
 //! 信号は、問い合わせを確かめるための最小の物だけを返す:
 //! - 入ったレバー: 弱い信号 15 を全方向、強い信号 15 を真下の読み手にだけ
 //! - ダスト: 弱い信号 = power を全方向
+//! - 入ったリピーター: 弱い信号と強い信号 15 を、問われた向きが facing と同じ時だけ (読み手が前にいる。V07 §4.1)
 
 use crate::level::{Config, Level};
 use crate::rules::{Placement, Rules};
@@ -50,6 +51,11 @@ pub enum Ev {
         pos: Pos,
         old: StateId,
         moved: bool,
+    },
+    /// 置いた後のフック。`state` は渡された (読み直した) 状態。
+    PlacedBy {
+        pos: Pos,
+        state: StateId,
     },
     Tick {
         pos: Pos,
@@ -139,6 +145,7 @@ pub struct Probe {
     pub on_nc: Scripts,
     pub on_place: Scripts,
     pub on_remove: Scripts,
+    pub on_placed_by: Scripts,
     pub on_tick: Scripts,
     pub on_event: Scripts,
     pub on_use: Scripts,
@@ -323,10 +330,17 @@ impl Rules for Probe {
         lv.rules.survive.get(pos).unwrap_or(true)
     }
 
-    fn signal(_lv: &Level<Self>, _pos: Pos, state: StateId, _dir: Dir) -> i32 {
+    fn set_placed_by(lv: &mut Level<Self>, pos: Pos, state: StateId) {
+        lv.rules.log.push(Ev::PlacedBy { pos, state });
+        let acts = lv.rules.on_placed_by.take(pos);
+        run(lv, acts);
+    }
+
+    fn signal(_lv: &Level<Self>, _pos: Pos, state: StateId, dir: Dir) -> i32 {
         match state.behavior() {
             Behavior::Lever if state == powered_lever() => 15,
             Behavior::Wire => state.value(WIRE_POWER) as i32,
+            Behavior::Repeater => repeater_output(state, dir),
             _ => 0,
         }
     }
@@ -335,9 +349,28 @@ impl Rules for Probe {
         // 読み手から源への向きが上 = 読み手は源の真下。
         if state == powered_lever() && dir == Dir::Up {
             15
+        } else if state.behavior() == Behavior::Repeater {
+            repeater_output(state, dir)
         } else {
             0
         }
+    }
+}
+
+/// 入ったリピーターが、向き `dir` で問われた時に出す値。facing と同じ向きにだけ 15。
+fn repeater_output(state: StateId, dir: Dir) -> i32 {
+    let facing = block::REPEATER.prop("facing").unwrap();
+    let powered = block::REPEATER.prop("powered").unwrap();
+    let toward = match state.value_name(facing) {
+        "north" => Dir::North,
+        "south" => Dir::South,
+        "west" => Dir::West,
+        _ => Dir::East,
+    };
+    if state.value_name(powered) == "true" && toward == dir {
+        15
+    } else {
+        0
     }
 }
 
@@ -358,6 +391,11 @@ pub fn lit_lamp() -> StateId {
 
 pub fn powered_lever() -> StateId {
     StateId::parse("lever[face=floor,facing=north,powered=true]").unwrap()
+}
+
+/// 入ったリピーター。`facing` は blockstate の値 (入力の側)。
+pub fn powered_repeater(facing: &str) -> StateId {
+    StateId::parse(&format!("repeater[facing={facing},powered=true]")).unwrap()
 }
 
 pub fn wire_with_power(power: u8) -> StateId {

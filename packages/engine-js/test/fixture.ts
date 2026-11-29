@@ -10,6 +10,12 @@
  *   書き出し) は写しを変えないので出ない。余りが無いこと (正味の変化) は rse-wasm と rse-core の単体テストが見る。
  * - 状態コードが立ったら不一致と同じに扱う。
  * - 表に無いブロック・知らない入力・読まない欄は、エラーで止める。文は native と同じにする。
+ * - skipUntil と skipReason は読む。skipUntil は redstone-sim の TS の CI で it.skip にする印、skipReason はその理由の文で、
+ *   単独では飛ばない。どちらも実機の正解ではない。文字列であることだけを確かめ、比べ方は変えない (合わなければ合わないと出す)。
+ * - 数は整数の字面だけを読む。JSON.parse は `8.0`・`-0`・`1e1` を 8・0・10 にするので、reviver で字面 (context.source) を見て、
+ *   整数の字面でない数を印 (NOT_INTEGER) に替える。印は数でも文字列でもオブジェクトでもないので、どの欄でも native
+ *   (serde_json が浮動小数として読み、整数として取り出せない) と同じ文で断られる。
+ * - `ticks` を超える tick の入力と期待は、回す前に断る (native の Fixture.run と同じ所・同じ文)。
  * - 毎 tick、比べた後に世界の時計 (gameTime) を読んで報告に残す。合否には入れない (native の報告に無い)。
  *   時計を読むと変化の窓が古くなるので、変化を読み切った後に読む。
  * - 初めの盤面の組み方は差し替えられる (既定は blocks を load の settled で置く)。置く入力で組む試験が使う。
@@ -76,7 +82,7 @@ export function formatReport(r: Report): string {
   return lines.join('\n')
 }
 
-const ROOT_KEYS = ['name', 'description', 'mcVersion', 'ticks', 'region', 'blocks', 'inputs', 'expect', 'generated']
+const ROOT_KEYS = ['name', 'description', 'mcVersion', 'skipUntil', 'skipReason', 'ticks', 'region', 'blocks', 'inputs', 'expect', 'generated']
 const REGION_KEYS = ['from', 'to']
 const BLOCK_KEYS = ['pos', 'block']
 const USE_INPUT_KEYS = ['tick', 'pos', 'action']
@@ -84,6 +90,30 @@ const EXPECT_KEYS = ['tick', 'changes']
 const CHANGE_KEYS = ['pos', 'block']
 
 type Json = Record<string, unknown>
+
+/** 整数の字面。serde_json は、これに当たる字面 (`-0` を除く) だけを整数として読む */
+const INTEGER_LITERAL = /^-?(?:0|[1-9][0-9]*)$/
+/** 整数の字面でない数 (`8.0`・`-0`・`1e1` ほか) の代わりに置く印。どの型の確かめにも通らない */
+const NOT_INTEGER = Symbol('整数の字面でない数')
+
+/**
+ * JSON を読む。整数の字面でない数は NOT_INTEGER にする (冒頭の注)。
+ * f64 に収まらない数 (1e400・2e308・309 桁の整数ほか) は、JSON.parse が ±Infinity にする。native の serde_json は、
+ * どの欄の数でも JSON を読む所で断る (読まない欄の description・generated でも) ので、ここで JSON の読めない物として断る。
+ * 文の頭の「JSON が読めない:」は native と同じで、後ろは違う (native は serde_json の文と位置
+ * 「number out of range at line 5 column 16」、こちらは「数が f64 に収まらない (字面)」)。
+ * 下に 0 へ潰れる数 (1e-400) は、両方とも読める (整数の字面でないので、読む欄では断る)
+ */
+function parseJson(json: string): unknown {
+  return JSON.parse(json, (_key, value: unknown, context?: { source?: string }) => {
+    if (typeof value !== 'number') return value
+    const source = context?.source
+    if (!Number.isFinite(value)) throw new Error(`数が f64 に収まらない (${source ?? value})`)
+    // 字面を渡さない JSON.parse では、整数の字面かを見分けられない。黙って通さない。
+    if (source === undefined) throw new Error('数の字面を読めない (JSON.parse の reviver に source が来ない)')
+    return INTEGER_LITERAL.test(source) && source !== '-0' ? value : NOT_INTEGER
+  })
+}
 
 function onlyKnown(value: unknown, place: string, known: string[]): Json {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${place} がオブジェクトでない`)
@@ -105,6 +135,11 @@ function text(value: unknown, name: string): string {
   const v = field(value, name)
   if (typeof v !== 'string') throw new Error(`欄 ${name} が文字列でない`)
   return v
+}
+
+/** 書いてなくてもよい文字列の欄。書いてあれば文字列であること (中身は使わない。native の optional_text と同じ) */
+function optionalText(value: Json, name: string): void {
+  if (Object.hasOwn(value, name)) text(value, name)
 }
 
 function list(value: unknown, name: string): unknown[] {
@@ -130,7 +165,7 @@ function posOf(value: unknown, name: string): Pos {
 export function parseFixture(json: string, engine: Engine): Fixture {
   let parsed: unknown
   try {
-    parsed = JSON.parse(json)
+    parsed = parseJson(json)
   } catch (e) {
     throw new Error(`JSON が読めない: ${(e as Error).message}`)
   }
@@ -170,10 +205,17 @@ export function parseFixture(json: string, engine: Engine): Fixture {
     expect.push({ tick: tickOf(e, 'tick'), changes })
   }
 
+  // 読む順は native と同じにする (どちらの欄も崩れている時に、同じ文で断るため)。
+  const name = text(root, 'name')
+  const mcVersion = text(root, 'mcVersion')
+  const ticks = tickOf(root, 'ticks')
+  // TS の CI の飛ばす印と、その理由の文。中身は使わず、比べ方を変えない (冒頭の注)。
+  optionalText(root, 'skipUntil')
+  optionalText(root, 'skipReason')
   return {
-    name: text(root, 'name'),
-    mcVersion: text(root, 'mcVersion'),
-    ticks: tickOf(root, 'ticks'),
+    name,
+    mcVersion,
+    ticks,
     from: { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), z: Math.min(a.z, b.z) },
     to: { x: Math.max(a.x, b.x), y: Math.max(a.y, b.y), z: Math.max(a.z, b.z) },
     blocks,
@@ -233,8 +275,20 @@ export const loadBlocks: Build = (world, f, engine) => {
   }
 }
 
-/** wasm の世界で回して、毎 tick の領域の全マスを期待と比べる。初めの盤面は `build` で組む */
+/** `ticks` を超える tick の入力と期待を断る。入力・期待の順に見て、最初の 1 つを出す (native の check_ticks と同じ) */
+function checkTicks(f: Fixture): void {
+  const input = f.inputs.find(i => i.tick > f.ticks)
+  if (input !== undefined) throw new Error(`inputs の tick ${input.tick} が ticks (${f.ticks}) を超える`)
+  const expected = f.expect.find(e => e.tick > f.ticks)
+  if (expected !== undefined) throw new Error(`expect の tick ${expected.tick} が ticks (${f.ticks}) を超える`)
+}
+
+/**
+ * wasm の世界で回して、毎 tick の領域の全マスを期待と比べる。初めの盤面は `build` で組む。
+ * `ticks` を超える tick は、読んだ時でなく、ここで盤面を組む前に断る (読んだ後に写しを変えた試験でも、黙って残さない)
+ */
 export function runFixture(f: Fixture, engine: Engine, build: Build = loadBlocks): Report {
+  checkTicks(f)
   const air = engine.states.name(0)
   const board = new Map<string, string>()
   for (const pos of region(f)) board.set(key(pos), air)
