@@ -23,10 +23,14 @@
   規約は「state[t] は tick t の全相の後、tick t の入力の直後」(同じ README の「tick 規約」)。
   初めの盤面は tick −1 の状態で、tick 0 は「tick を進めずに tick 0 の入力を入れた直後」である
   (redstone-sim の tools/gt-oracle の Driver と、packages/sim/src/fixture-driver.ts の runFixtureOnSim の数え方)。
-- 実行器は、読まない欄 (trustAuthored・scheduled・comparators・cooldowns・skipUntil・skipReason・blocks の items ほか) を持つ fixture を断る。
+- 実行器は、読まない欄 (trustAuthored・scheduled・comparators・cooldowns・blocks の items ほか) を持つ fixture を断る。
   そういう fixture を足す時は、先に実行器がその欄を読めるようにする。
-- 実行器 (crates/rse-cli の fixture) は、毎 tick、`region` の全マスの blockstate の文字列を比べる。`cargo test -p rse-cli` で回る。手で回す時は `cargo run -p rse-cli -- fixture conformance/fixtures/*.json`。
+- skipUntil と skipReason は読む。redstone-sim の TS の CI の印 (付けると TS の試験が飛ばす) で、文字列であることだけを確かめ、比べ方は変えない
+  (tick 0 から `ticks` までの毎回、領域の全マス)。中身は実機の正解ではない (dust-block-repeater の skipReason は、TS の不一致の記録である)。
+- 数は整数の字面だけを読む (`8.0`・`-0`・`1e1` は断る)。`ticks` を超える tick の入力と期待も、読み飛ばさずに断る。
+- 実行器 (crates/rse-cli の fixture) は、毎 tick、`region` の全マスの blockstate の文字列を比べる。`cargo test -p rse-cli` が、このフォルダの全部 (`*.json`) を試験の時に読んで回し、
+  読んだ顔ぶれがこの表の 1 列目と同じかも確かめる。手で回す時は `cargo run -p rse-cli -- fixture conformance/fixtures/*.json`。
 - ここの全部を、wasm でも回す (packages/engine-js/test/fixture.test.ts。`npm test` で回る)。数え方と断り方は native の実行器と同じで、
   実際の盤面は変化の列 (rse_changes) だけで直した写しを比べる。native の実行器に全部を渡し、報告の文 (合わない時の全文と、断る時の文も) が同じになることも確かめる。
 - 1.21.1 で撮った fixture の、同じ tick の入力は、`inputs` に書いてある並びのまま適用する (redstone-sim の docs/vanilla の V01 §2.4)。
-- fixture を足す時は、この表に 1 行足す。
+- fixture を足す時は、この表に 1 行足す (書き忘れると、native と wasm の試験が落ちる)。
