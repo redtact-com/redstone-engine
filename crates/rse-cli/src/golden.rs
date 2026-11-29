@@ -5,9 +5,17 @@
 //!
 //! - 順序のハッシュと件数は、rse-core の trace の事象の列から作る (`rse_core::trace::Fingerprint`)。trace の feature で
 //!   組む時だけ作れる。
-//! - 状態の要約は、世界の空気でないマスの全部 (位置と blockstate の文字列)・ゲーム時刻・予約 tick の数・
-//!   待っているブロックイベントの数を畳んだ FNV-1a (64 ビット)。trace あり・なしのどちらでも作れる。
-//!   空気でないマスは、比べる領域のマスと、変化の列に載ったマスから拾う (領域の外へ書いた物も入る)。
+//! - 状態の要約は、世界の全状態 (19 §3.9 のうち、今の骨格にある物) を 1 つの字の列に書いて畳んだ FNV-1a (64 ビット)。
+//!   trace あり・なしのどちらでも作れる。入れる物と並び:
+//!   1. 空気でないマスの全部 (位置と blockstate の文字列。y・z・x の順)。比べる領域のマスと、変化の列に載ったマスから
+//!      拾う (領域の外へ書いた物も入る)
+//!   2. ゲーム時刻・時計・空の暗さ・予約順のカウンター (V01 §2.3・V02 §3.6)
+//!   3. 動きを変える設定 (高さの範囲・連鎖の上限・1 tick の予約の上限・ブロックイベントの安全弁)
+//!   4. 予約 tick の中身 (位置・種類・発火 tick・優先度・予約順) を、キューの鍵の順で (V02 §2.4・§5.4)
+//!   5. ブロックイベントの列 (位置・種類・A・B) を、配る順で (V03 §7.3)
+//!   - 入れない物: tick の境目で決まった値になる物 (handling_tick は偽・今 tick 分の予約の列と更新器のスタックは空。
+//!     19 §3.9 の下の表) と、素子が世界ごとに持つ状態 (ダストの「評価中」の印。境目では偽)。BE と乱数は、
+//!     入る段で足す
 //! - 確かめ方は組み方で分かれる。
 //!   - どちらの組み方でも、状態の要約の列を比べる (fixture の顔ぶれと、tick 0 から ticks までの行の並びも)。
 //!   - trace あり: 加えて、golden の全部の字 (頭の注と列の名前も) を、作り直した字と比べる。1 字でも違えば合わない。
@@ -61,23 +69,70 @@ pub struct TickRow {
     pub records: Vec<Record>,
 }
 
-/// 世界の状態の要約 (冒頭の注)。`seen` は空気でないマスを含みうる位置の全部 (読む順に並ぶ)。
-fn state_summary(world: &World, seen: &BTreeSet<Key>) -> u64 {
-    let mut hash = Fnv::new();
+/// 世界の状態の要約の字 (冒頭の注の 1〜5)。`seen` は空気でないマスを含みうる位置の全部 (読む順に並ぶ)。
+fn state_text(world: &World, seen: &BTreeSet<Key>) -> String {
+    let mut out = String::new();
+    // 1. マス。String への書き込みは失敗しない。
     for &(y, z, x) in seen {
         let state = world.get_state(Pos::new(x, y, z));
         if !state.is_air() {
-            // Fnv の書き込みは失敗しない。
-            let _ = writeln!(hash, "{x},{y},{z} {state}");
+            let _ = writeln!(out, "{x},{y},{z} {state}");
         }
     }
+    // 2. 時刻とカウンター。
     let _ = writeln!(
-        hash,
-        "time {} ticks {} events {}",
+        out,
+        "time {} clock {} sky {} sub {}",
         world.game_time(),
-        world.scheduled_tick_count(),
-        world.pending_block_events()
+        world.clock(),
+        world.sky_darken(),
+        world.sub_tick()
     );
+    // 3. 設定。
+    let config = world.config();
+    let safety = config
+        .block_event_safety
+        .map_or("-".to_owned(), |n| n.to_string());
+    let _ = writeln!(
+        out,
+        "config {} {} {} {} {safety}",
+        config.min_y, config.height, config.max_chained_updates, config.max_ticks_per_tick
+    );
+    // 4. 予約 tick。
+    for tick in world.scheduled_ticks() {
+        let _ = writeln!(
+            out,
+            "tick {},{},{} {} {} {} {}",
+            tick.pos.x,
+            tick.pos.y,
+            tick.pos.z,
+            tick.kind.name(),
+            tick.trigger,
+            tick.priority as i8,
+            tick.sub
+        );
+    }
+    // 5. ブロックイベント。
+    for event in world.block_event_queue() {
+        let _ = writeln!(
+            out,
+            "event {},{},{} {} {} {}",
+            event.pos.x,
+            event.pos.y,
+            event.pos.z,
+            event.block.name(),
+            event.a,
+            event.b
+        );
+    }
+    out
+}
+
+/// 世界の状態の要約 (冒頭の注)。[`state_text`] の字の FNV-1a。
+fn state_summary(world: &World, seen: &BTreeSet<Key>) -> u64 {
+    let mut hash = Fnv::new();
+    // Fnv の書き込みは失敗しない。
+    let _ = hash.write_str(&state_text(world, seen));
     hash.0
 }
 
@@ -114,7 +169,7 @@ const HEADER: &str = "\
 # `cargo run -p rse-cli --features trace -- golden write conformance/golden.tsv conformance/fixtures/*.json`。
 # 1 行は fixture の 1 tick。state[t] を読む時点までの分 (tick t の相と、tick t の入力)。
 # order: 事象の列のハッシュ (rse-core の trace の正規の文を 1 件 1 行で並べた字の FNV-1a 64)。
-# state: 状態の要約 (空気でないマスの全部・ゲーム時刻・予約 tick の数・待っているブロックイベントの数の FNV-1a 64)。
+# state: 状態の要約 (空気でないマスの全部・時刻とカウンター・設定・予約 tick の中身・ブロックイベントの列の FNV-1a 64)。
 # nc〜input: 事象の種類ごとの件数。
 # golden を変える PR は挙動の変更として扱い、典拠のメモの節を本文に書く (docs/architecture.md §6)。
 ";
@@ -314,9 +369,23 @@ pub fn events_json(name: &str, rows: &[TickRow]) -> serde_json::Value {
                 }
                 fields
             }
-            Event::Nc { pos, state, src } | Event::Cu { pos, state, src } => {
-                json!({ "pos": at(pos), "state": state.to_string(), "src": src.name() })
+            Event::Nc {
+                pos,
+                state,
+                src,
+                moved,
             }
+            | Event::Cu {
+                pos,
+                state,
+                src,
+                moved,
+            } => json!({
+                "pos": at(pos),
+                "state": state.to_string(),
+                "src": src.name(),
+                "moved": moved,
+            }),
             Event::Su {
                 pos,
                 state,
@@ -526,6 +595,34 @@ mod tests {
         assert!(plain.iter().zip(&outside).all(|(a, b)| a != b));
     }
 
+    // 状態の要約の字は、マス・時刻とカウンター・設定・予約 tick の中身 (キューの鍵の順)・ブロックイベントの列を持つ。
+    #[test]
+    fn state_text_holds_the_whole_state() {
+        use rse_engine::rse_core::TickPriority;
+        use rse_engine::rse_core::state::block::REDSTONE_LAMP;
+        use rse_engine::{Config, StateId, new_world};
+        let mut world = new_world(Config::default());
+        let (a, b) = (Pos::new(1, 0, 0), Pos::new(2, 0, 0));
+        world.set_state_raw(a, StateId::parse("redstone_lamp[lit=true]").unwrap());
+        world.schedule_tick(a, REDSTONE_LAMP, 4, TickPriority::Normal);
+        world.schedule_tick(b, REDSTONE_LAMP, 2, TickPriority::High);
+        world.block_event(a, REDSTONE_LAMP, 1, 2);
+        let seen = BTreeSet::from([key(a), key(b)]);
+        assert_eq!(
+            state_text(&world, &seen),
+            "1,0,0 redstone_lamp[lit=true]\n\
+             time 0 clock 0 sky 0 sub 2\n\
+             config -64 384 1000000 65536 -\n\
+             tick 2,0,0 redstone_lamp 2 -1 1\n\
+             tick 1,0,0 redstone_lamp 4 0 0\n\
+             event 1,0,0 redstone_lamp 1 2\n"
+        );
+        // 重複で捨てた予約も予約順のカウンターを進める (V02 §3.6)。予約の中身が同じでも、要約が変わる。
+        let before = state_summary(&world, &seen);
+        assert!(!world.schedule_tick(a, REDSTONE_LAMP, 4, TickPriority::Normal));
+        assert_ne!(state_summary(&world, &seen), before);
+    }
+
     // trace ありでは、順序の列と件数の 1 字・頭の注の 1 字を変えても合わない。
     #[cfg(feature = "trace")]
     #[test]
@@ -553,6 +650,14 @@ mod tests {
             problems.iter().any(|p| p.contains("1 行目")),
             "{problems:?}"
         );
+    }
+
+    // 件数の列の名前は、trace の事象の種類 (Kind::ALL) の名前と同じ並び。
+    #[cfg(feature = "trace")]
+    #[test]
+    fn count_columns_follow_the_event_kinds() {
+        let names: Vec<&str> = Kind::ALL.iter().map(|k| k.name()).collect();
+        assert_eq!(COLUMNS[4..], names[..]);
     }
 
     // 作り直した golden は、件数が事象の列の数と合う。
