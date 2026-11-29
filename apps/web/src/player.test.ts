@@ -13,7 +13,7 @@ import { attachTestHook, type RseTest } from './testHook'
 
 /**
  * 再生器 (player.ts) の試験。エンジンは本物の wasm (`loadEngineFromFiles`)。設計図は編集の流れで道具を使って置く。
- * fixture 2 本を再生器で回し、毎 tick expect と一致し、tick (`gameTime()`) が fixture の t と同じことを見る。
+ * fixture を再生器で回し、毎 tick expect と一致し、tick (`gameTime()`) が fixture の t と同じことを見る。
  */
 
 const FIXTURES = new URL('../../../conformance/fixtures/', import.meta.url)

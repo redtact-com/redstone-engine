@@ -103,9 +103,10 @@ function lampOffDelay() {
 /** ボタンが押されたままでいる tick の数 (fixture stone-button の、押した tick から、ボタンが戻る expect の tick まで) */
 function buttonStay() {
   const f = readFixture('stone-button')
+  if (f.inputs.length !== 1) throw new Error(`stone-button の入力が 1 つでない (${f.inputs.length} 個)`)
   const pressed = f.inputs[0].tick
   const released = f.expect.find(e => e.tick > pressed && e.changes.some(c => c.block === BUTTON_OFF))
-  if (f.inputs.length !== 1 || released === undefined) throw new Error('stone-button に、押す入力 1 つと、ボタンが戻る expect が無い')
+  if (released === undefined) throw new Error('stone-button に、ボタンが戻る expect が無い')
   return released.tick - pressed
 }
 
@@ -430,15 +431,18 @@ async function buttonScenario({ page, shot, delay, stay }) {
 }
 
 /**
- * 台本の一覧 (`--scenario` の名前 → 撮る関数と、撮り終わりの報告)。どれも fixture から待つ tick の数を作り、
- * 撮る関数は `{ page, shot, delay, stay }` を受ける (delay はランプが消えるまで・stay はボタンが戻るまで)
+ * 台本の一覧 (`--scenario` の名前 → 待つ tick の数を作る関数・撮る関数・撮り終わりの報告)。
+ * 待つ tick の数は fixture から作り、選んだ台本が使う fixture だけを読む (delay はランプが消えるまで・stay はボタンが戻るまで)。
+ * 撮る関数は `{ page, shot }` と、その台本の待つ tick の数を受ける
  */
 const SCENARIOS = {
   'lamp-off-delay': {
+    timing: () => ({ delay: lampOffDelay() }),
     run: scenario,
     done: ({ delay }) => `ランプは ${delay} tick 後に消えた`,
   },
   'stone-button': {
+    timing: () => ({ delay: lampOffDelay(), stay: buttonStay() }),
     run: buttonScenario,
     done: ({ delay, stay }) => `ボタンは ${stay} tick 後に戻り、ランプはその ${delay} tick 後に消えた`,
   },
@@ -448,7 +452,7 @@ async function main() {
   const opts = parseArgs(process.argv)
   const outPath = opts.out ? resolve(REPO_ROOT, opts.out) : join(REPO_ROOT, '.github', 'pr-assets', branchName(), 'app-flow.gif')
   const plan = SCENARIOS[opts.scenario]
-  const timing = { delay: lampOffDelay(), stay: buttonStay() }
+  const timing = plan.timing()
 
   if (opts.build) {
     console.log('[demo-gif] npm run build:web ...')
