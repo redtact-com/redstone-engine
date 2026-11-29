@@ -518,9 +518,10 @@ mod tests {
     }
 
     // 連鎖の上限で捨てた更新は、受け手を呼ばないので記録しない (update.rs の chain_limit_drops_only_new_updates と同じ盤面)。
+    // 上限 1 は、書き込みの 6 方向の NC (1 件) が捨てられる行。上限 7 は SU の 1 件、上限 2 は SU の全部、上限 0 は最外の 1 件から捨てる。
     #[test]
     fn dropped_updates_are_not_recorded() {
-        for (limit, nc_count, su_count) in [(8, 7, 6), (7, 7, 5), (2, 7, 0), (0, 0, 0)] {
+        for (limit, nc_count, su_count) in [(8, 7, 6), (7, 7, 5), (2, 7, 0), (1, 1, 0), (0, 0, 0)] {
             let mut lv = level_with(Config {
                 max_chained_updates: limit,
                 ..Config::default()
