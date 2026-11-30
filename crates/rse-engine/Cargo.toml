@@ -8,11 +8,13 @@ publish.workspace = true
 
 [features]
 # 配る版は既定の feature (実装済みの族の全部) だけで組む。feature は開発で族を切り離すために使う
-default = ["redstone"]
+default = ["redstone", "diode"]
 redstone = ["dep:rse-blocks-redstone"]
+diode = ["dep:rse-blocks-diode"]
 # 実行した操作の列と順序の指紋 (rse-core の trace)。既定にも配る版にも入れない (docs/architecture.md §3)。rse-cli の trace が入れる
 trace = ["rse-core/trace"]
 
 [dependencies]
 rse-core = { path = "../rse-core" }
 rse-blocks-redstone = { path = "../rse-blocks-redstone", optional = true }
+rse-blocks-diode = { path = "../rse-blocks-diode", optional = true }

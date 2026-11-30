@@ -33,6 +33,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rse-blocks-diode"
+version = "0.0.0"
+dependencies = [
+ "rse-core",
+]
+
+[[package]]
 name = "rse-blocks-redstone"
 version = "0.0.0"
 dependencies = [
@@ -58,6 +65,7 @@ dependencies = [
 name = "rse-engine"
 version = "0.0.0"
 dependencies = [
+ "rse-blocks-diode",
  "rse-blocks-redstone",
  "rse-core",
 ]
