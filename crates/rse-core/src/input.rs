@@ -124,7 +124,7 @@ pub struct MarkedInput {
 /// 同じ tick の入力を、区間の順に安定に並べる (19 §4.1。fixture の実行器が使う)。
 /// 同じ区間の中は、元の並びを保つ。アプリの対話の入力は並べ替えず、呼んだ順に適用する。
 ///
-/// UNVERIFIED: コマンド (C) とプレイヤーの操作 (A) の前後は [要実機] のまま (19 §4.1)。
+/// UNVERIFIED(V01-§2.4): コマンド (C) とプレイヤーの操作 (A) の前後は [要実機] のまま (19 §4.1。台帳は conformance/pending-probes.json)。
 /// ここでは V01 §2.4 の時刻順 (C が先) に並べる。
 pub fn sort_by_section(inputs: &mut [MarkedInput]) {
     inputs.sort_by_key(|i| i.section);

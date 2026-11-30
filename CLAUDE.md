@@ -53,3 +53,5 @@ npm run e2e
 
 - コメント・docs・コミットのメッセージ・PR の本文は日本語で書く。
 - 仮に置いた所は `UNVERIFIED` の印を付け、PR の本文に書く。
+  - メモの [要実機] は `UNVERIFIED(V01-§2.4)` の形にし、conformance/pending-probes.json に 1 行足す (印の鍵と、答えの出ていない行は 1 対 1。答えが出た行は消さない。付録・枝番の書き方は docs/architecture.md §5。tools/unverified-ledger.test.ts が見る)。
+  - メモの [要実機] でない仮置き (手元で測る前の見積もりほか) は `UNVERIFIED:` の形で、台帳に入れない。

@@ -40,9 +40,9 @@ npm run dev
 | crates/ | Rust のエンジン (rse-java・rse-core・rse-blocks-*・rse-engine・rse-wasm・rse-cli) |
 | packages/ | TS のパッケージ (engine-js・board・view-3d) |
 | apps/web | Web のアプリ |
-| conformance/ | 正解の fixture |
+| conformance/ | 正解の fixture と [要実機] の台帳 |
 | e2e/ | e2e (Playwright。本番の束に対して回す) |
-| tools/ | 見張りの試験 (IP・型・PR の画像の大きさ) と、動作 GIF の道具 |
+| tools/ | 見張りの試験 (IP・型・追跡ファイルの大きさ・[要実機] の台帳) と、その手伝い・動作 GIF の道具 |
 | docs/ | 作りの決まり (architecture.md)・wasm の窓口 (wasm-abi.md)・著作権の運用 (ip-policy.md) |
 | .github/pr-assets | PR の本文に貼る画像 (消すと過去の PR の画像が壊れる) |
 
