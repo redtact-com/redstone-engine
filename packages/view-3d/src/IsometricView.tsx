@@ -107,8 +107,12 @@ export interface IsometricViewProps {
    * - topDown=false (3D, redstone-sim#397): `pickRole` が target と言ったマスに当たった時だけ 'left' で返す。
    *   ドラッグ (カメラ回転)・ピンチ・タッチの長押しでは呼ばない。
    *   渡さなければ、3D ではピックもカーソルの変更もしない
+   * - `start` は押し始めか (#36)。2D の左は、押したまま動かす間も pointermove のたびに呼ぶ (**同じマスでも呼ぶ**)。
+   *   pointerdown の 1 回だけが true で、動かす間は、マスが替わっても戻っても false。盤面の外で押して中へ入った時も false のまま
+   *   (その押しに押し始めのマスは無い)。1 回の押しで 1 回だけにしたい操作は、true の時だけする。
+   *   右クリックと 3D のクリック・タップは、1 回の押しで 1 回しか呼ばないので、いつも true
    */
-  onBlockClick?: (pos: Pos3, button: 'left' | 'right') => void
+  onBlockClick?: (pos: Pos3, button: 'left' | 'right', start: boolean) => void
   /** 2D の時にクリックの判定に使う層の y (世界の座標)。省くと範囲の下から 2 段目 */
   placementY?: number
   /**
@@ -663,7 +667,7 @@ export function IsometricView({
       if (!onBlockClick) return
       isPainting.current = true
       const pos = hitBlock(e.clientX, e.clientY)
-      if (pos) onBlockClick(pos, e.button === 2 ? 'right' : 'left')
+      if (pos) onBlockClick(pos, e.button === 2 ? 'right' : 'left', true)
     },
     [interactive, topDown, panMode, onBlockClick, hitBlock, onRightMouseDown, secondary],
   )
@@ -751,7 +755,7 @@ export function IsometricView({
       }
       if (!isPainting.current || !onBlockClick) return
       const pos = hitBlock(e.clientX, e.clientY)
-      if (pos) onBlockClick(pos, 'left')
+      if (pos) onBlockClick(pos, 'left', false)
     },
     // zoomLimit は描く盤面 (model) と view.renderer だけを読むので、deps に入れない
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -771,13 +775,13 @@ export function IsometricView({
         if (e.type === 'pointerup' && g.phase === 'press' && g.canTap && onBlockClick
           && (!g.touch || e.timeStamp - g.t <= TAP_MAX_MS_TOUCH)) {
           const pos = pickForTap(g.x, g.y, g.touch)
-          if (pos) onBlockClick(pos, 'left')
+          if (pos) onBlockClick(pos, 'left', true)
         }
       }
       // 2D: マウスの右ボタンを動かさずに離したら右クリック。押した時に覚えたマスで出す (#15)
       if (topDown) {
         const pos = secondary.up(e.pointerId, e.type === 'pointerup')
-        if (pos) onBlockClick?.(pos, 'right')
+        if (pos) onBlockClick?.(pos, 'right', true)
       }
       activePointers.current.delete(e.pointerId)
       if (activePointers.current.size < 2) {
@@ -819,7 +823,7 @@ export function IsometricView({
       // マウスの右押しに伴う contextmenu は、離した時に決める (右ドラッグのパンで消さない。#15)
       if (!secondary.menu()) return
       const pos = hitBlock(e.clientX, e.clientY)
-      if (pos) onBlockClick(pos, 'right')
+      if (pos) onBlockClick(pos, 'right', true)
     },
     [interactive, topDown, onBlockClick, hitBlock, secondary],
   )

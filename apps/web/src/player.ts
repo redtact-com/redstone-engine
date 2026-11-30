@@ -143,7 +143,7 @@ export class Player {
       const tick = world.gameTime()
       this.#set({
         phase: 'paused', tick, opened, board: opened, status, inputs: [],
-        message: status !== 0 ? `読み込みで状態コード: ${statusMessage(status)}` : `開始した (tick ${tick})。レバーを押す・+1 tick・連続`,
+        message: status !== 0 ? `読み込みで状態コード: ${statusMessage(status)}` : `開始した (tick ${tick})。レバー・ボタン・リピーターを押す・+1 tick・連続`,
       })
       return true
     } catch (e) {

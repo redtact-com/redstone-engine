@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { ABI_STATUS, ENGINE_STATUS, Engine, EngineError, RustWorld, type RseExports } from '@redstone-engine/engine-js'
 import { GENERATED_DIR, loadEngineFromFiles } from '@redstone-engine/engine-js/node'
-import { applyChanges, cellKey, createBoard, type Board, type CellChange, type Orientation, type Tool } from '@redstone-engine/board'
+import { FLOOR_STATE, FLOOR_Y, applyChanges, cellKey, createBoard, type Board, type CellChange, type Facing, type Orientation, type Tool } from '@redstone-engine/board'
 import { PICK_PASS_THROUGH, type IsometricViewHandle } from '@redstone-engine/view-3d'
 import { pickRoleOf } from './App'
 import { PRELOAD_NAMES, type EngineSource } from './bridge'
@@ -31,7 +31,26 @@ interface FixtureJson {
 }
 
 const readFixture = (name: string) => JSON.parse(readFileSync(new URL(`${name}.json`, FIXTURES), 'utf-8')) as FixtureJson
-const TOOL_OF: Record<string, Tool> = { lever: 'lever', stone_button: 'button', redstone_wire: 'dust', redstone_lamp: 'lamp' }
+const TOOL_OF: Record<string, Tool> = {
+  lever: 'lever', stone_button: 'button', redstone_wire: 'dust', repeater: 'repeater', redstone_lamp: 'lamp', stone: 'stone',
+}
+
+/**
+ * リピーターのある fixture のうち、道具で組む 12 本 (repeater-lock は、初めの盤面に入ったレバーと入ったリピーターがあるので、
+ * 道具では組めない。editor.test.ts の同じ名前の一覧の注。一覧が漏れていないことも、そこで見る)
+ */
+const REPEATER_FIXTURES = [
+  'dust-block-repeater', 'dust-line-powering', 'pulse-2gt-repeater-d2', 'repeater-chain-off', 'repeater-delay-1', 'repeater-delay-2',
+  'repeater-delay-3', 'repeater-delay-4', 'repeater-lock-memory', 'repeater-nc-own-tick', 'repeater-pulse-train-101', 'short-pulse-repeater',
+]
+
+/**
+ * 道具で置くと、fixture の初めの盤面と形の違うマス (鍵は fixture の座標。editor.test.ts の RESHAPED の注)。違うのは、線の端の
+ * ダストの east だけ (道具で置けば V06 §4.3 で直線になる)。power ほかの値は、初めも expect も fixture のまま比べる
+ */
+const RESHAPED: Readonly<Record<string, Readonly<Record<string, readonly [string, string]>>>> = {
+  'repeater-nc-own-tick': { '4,1,0': ['east=none', 'east=side'] },
+}
 
 let engine: Engine
 beforeAll(async () => {
@@ -53,23 +72,45 @@ function patchedEngine(patch: (real: RseExports) => Partial<RseExports>): Engine
   return Engine.fromExports({ ...real, ...patch(real) } as unknown as WebAssembly.Exports, STATES)
 }
 
-/** fixture の y=1 のブロックを編集の流れで置いた設計図。どの手も設計図を変える */
+/** blockstate のプロパティの値 */
+const prop = (state: string, key: string) => new RegExp(`[[,]${key}=([^,\\]]+)`).exec(state)?.[1]
+
+/** 盤面 (x・z は 0 から) に収まるように fixture をずらす量。region の端が負の物だけをずらす */
+const shiftOf = (f: FixtureJson): P3 => [Math.max(0, -f.region.from[0]), 0, Math.max(0, -f.region.from[2])]
+/** fixture の座標を、盤面の座標にする */
+const onBoard = (f: FixtureJson, p: P3): P3 => {
+  const d = shiftOf(f)
+  return [p[0] + d[0], p[1] + d[1], p[2] + d[2]]
+}
+/** fixture のマスの文字列 (道具で置いた時に形の違うマスだけ直す) */
+const blockOn = (f: FixtureJson, { pos, block }: { pos: P3; block: string }): string => {
+  const reshaped = RESHAPED[f.name]?.[cellKey(...pos)]
+  return reshaped === undefined ? block : block.replace(...reshaped)
+}
+
+/**
+ * fixture の y=1 のブロックを編集の流れで置いた設計図。どの手も設計図を変える。
+ * リピーターは facing を向きで選び、置いてから同じ道具で押して、遅延を fixture の値まで回す
+ */
 async function designOf(f: FixtureJson): Promise<Board> {
   const editor = new Editor(fileSource())
   await editor.ready()
-  for (const b of f.blocks.filter(b => b.pos[1] === 1)) {
-    const open = b.block.indexOf('[')
-    expect(editor.edit(TOOL_OF[open < 0 ? b.block : b.block.slice(0, open)], ...b.pos), b.block).toBe('changed')
+  for (const { pos, block } of f.blocks.filter(b => b.pos[1] === 1)) {
+    const open = block.indexOf('[')
+    const tool = TOOL_OF[open < 0 ? block : block.slice(0, open)]
+    const o: Orientation | null = tool === 'repeater' ? { facing: prop(block, 'facing') as Facing } : null
+    const uses = tool === 'repeater' ? Number(prop(block, 'delay')) - 1 : 0
+    for (let i = 0; i <= uses; i++) expect(editor.edit(tool, ...onBoard(f, pos), o), `${block} ${i}`).toBe('changed')
   }
   const board = editor.board
   editor.dispose()
   return board
 }
 
-/** region の全マスの文字列 (何も無いマスは air) */
+/** region の全マスの文字列 (何も無いマスは air。鍵は盤面の座標 = fixture の座標をずらした物) */
 function regionOf(board: Board, f: FixtureJson): Map<string, string> {
   const out = new Map<string, string>()
-  const [a, b] = [f.region.from, f.region.to]
+  const [a, b] = [onBoard(f, f.region.from), onBoard(f, f.region.to)]
   for (let y = a[1]; y <= b[1]; y++) {
     for (let z = a[2]; z <= b[2]; z++) {
       for (let x = a[0]; x <= b[0]; x++) out.set(cellKey(x, y, z), board.blocks.get(cellKey(x, y, z)) ?? 'air')
@@ -78,10 +119,17 @@ function regionOf(board: Board, f: FixtureJson): Map<string, string> {
   return out
 }
 
-/** fixture の初めの盤面の region (fixture の blocks から作る。書いていないマスは air) */
+/**
+ * fixture の初めの盤面の region (fixture の blocks から作る。書いていないマスは air)。
+ * 床の段 (y=0) は、アプリの盤面ではいつも 16 × 16 の全部が石なので、fixture が床を書いていないマスも石にする
+ */
 function expectedRegion(f: FixtureJson): Map<string, string> {
   const out = regionOf({ bounds: { x: [0, 0], y: [0, 0], z: [0, 0] }, blocks: new Map() }, f)
-  for (const b of f.blocks) if (out.has(cellKey(...b.pos))) out.set(cellKey(...b.pos), b.block)
+  for (const key of out.keys()) if (key.split(',')[1] === String(FLOOR_Y)) out.set(key, FLOOR_STATE)
+  for (const b of f.blocks) {
+    const key = cellKey(...onBoard(f, b.pos))
+    if (out.has(key)) out.set(key, blockOn(f, b))
+  }
   return out
 }
 
@@ -121,7 +169,7 @@ function thrownStatus(f: () => unknown): number {
 }
 
 describe('再生器 (player.ts)', () => {
-  for (const name of ['lever-wire-lamp', 'lamp-off-delay', 'stone-button']) {
+  for (const name of ['lever-wire-lamp', 'lamp-off-delay', 'stone-button', ...REPEATER_FIXTURES]) {
     it(`${name} を回すと毎 tick expect と一致し、tick (gameTime) が fixture の t と同じ`, async () => {
       const f = readFixture(name)
       const design = await designOf(f)
@@ -132,10 +180,10 @@ describe('再生器 (player.ts)', () => {
         if (t > 0) player.step()
         for (const i of f.inputs.filter(i => i.tick === t)) {
           expect(i.action).toBe('use')
-          player.use(...i.pos)
+          player.use(...onBoard(f, i.pos))
         }
         for (const e of f.expect.filter(e => e.tick === t)) {
-          for (const c of e.changes) expected.set(cellKey(...c.pos), c.block)
+          for (const c of e.changes) expected.set(cellKey(...onBoard(f, c.pos)), blockOn(f, c))
         }
         const s = player.getSnapshot()
         expect(s.tick, `t=${t}`).toBe(t)
@@ -143,10 +191,49 @@ describe('再生器 (player.ts)', () => {
         expect(regionOf(s.board as Board, f), `t=${t}`).toEqual(expected)
       }
       // 入力は {tick, 座標} で記録する
-      expect(player.getSnapshot().inputs).toEqual(f.inputs.map(i => ({ tick: i.tick, pos: i.pos })))
+      expect(player.getSnapshot().inputs).toEqual(f.inputs.map(i => ({ tick: i.tick, pos: onBoard(f, i.pos) })))
       player.stop()
     })
   }
+
+  it('開始の文は、押せる物 (レバー・ボタン・リピーター) の全部に合う', async () => {
+    const player = await started(new Player({ engine: async () => engine }), createBoard())
+    expect(player.getSnapshot().message).toBe('開始した (tick 0)。レバー・ボタン・リピーターを押す・+1 tick・連続')
+    player.stop()
+  })
+
+  it('動かす時にリピーターを押すと遅延が回る (tick は進まない)。入っていても回り、積んである予約の時刻は古い遅延のまま (V07 §4.14)', async () => {
+    const f = readFixture('repeater-delay-2')
+    const [lever, repeater, far] = [[0, 1, 0], [2, 1, 0], [4, 1, 0]] as P3[]
+    const player = await started(new Player({ engine: async () => engine }), await designOf(f))
+    const at = (p: P3) => player.getSnapshot().board?.blocks.get(cellKey(...p))
+    const state = (delay: number, powered: boolean) => `repeater[delay=${delay},facing=west,locked=false,powered=${powered}]`
+    for (const delay of [3, 4, 1, 2]) {
+      player.use(...repeater)
+      expect(at(repeater)).toBe(state(delay, false))
+      expect(player.getSnapshot()).toMatchObject({ tick: 0, status: 0, message: 'tick 0: (2, 1, 0) を押した' })
+    }
+    // レバーを入れると遅延 2 (4 gt) の予約を積む。その後に遅延を 3 にしても、点くのは 4 gt 後のまま
+    player.use(...lever)
+    player.use(...repeater)
+    expect(at(repeater)).toBe(state(3, false))
+    for (let t = 1; t <= 4; t++) {
+      expect(prop(at(far) ?? '', 'power'), `t${t} の前`).toBe('0')
+      player.step()
+    }
+    expect(at(repeater)).toBe(state(3, true))
+    expect(prop(at(far) ?? '', 'power')).toBe('14')
+    // 入っている間も回る (3 → 4)。切ると、今度は遅延 4 (8 gt) で消える
+    player.use(...repeater)
+    expect(at(repeater)).toBe(state(4, true))
+    player.use(...lever)
+    for (let t = 1; t <= 7; t++) player.step()
+    expect(at(repeater)).toBe(state(4, true))
+    player.step()
+    expect(at(repeater)).toBe(state(4, false))
+    expect(player.getSnapshot()).toMatchObject({ tick: 12, status: 0 })
+    player.stop()
+  })
 
   it('準備の前に押した開始は、準備を待ってから始まる。待つ間に盤面を押すと理由を出す', async () => {
     let resolve!: (e: Engine) => void
@@ -208,7 +295,7 @@ describe('再生器 (player.ts)', () => {
 
   // レバー (5,1,4) の南の石 (5,1,5) の先にランプ A (5,1,6)、西の石 (4,1,4) の先にランプ B (3,1,4)。
   // 壁付きのレバーが強く入れるのは支え (facing の逆の隣) だけ (V09 §3.1・§4.1)。ランプはどちらもレバーの隣ではない
-  const cases: [Orientation['facing'], P3, P3][] = [['north', [5, 1, 6], [3, 1, 4]], ['east', [3, 1, 4], [5, 1, 6]]]
+  const cases: [Facing, P3, P3][] = [['north', [5, 1, 6], [3, 1, 4]], ['east', [3, 1, 4], [5, 1, 6]]]
   for (const [facing, lit, dark] of cases) {
     it(`壁付きのレバー (${facing}) を開始の後に入れると、支えの石だけが強く入り、その先のランプ (${lit.join(',')}) だけが点く`, async () => {
       const editor = new Editor(fileSource())
@@ -513,10 +600,10 @@ describe('再生器 (player.ts)', () => {
     }
   })
 
-  it('押せる物: 全部の状態で Lever と Button は target・Wire は pass・Lamp と石は block。押せる名前は素通りの一覧と重ならない', () => {
+  it('押せる物: 全部の状態で Lever・Button・Repeater は target・Wire は pass・Lamp と石は block。素通りの一覧と重なる押せる名前は repeater だけ', () => {
     const states = engine.states
     const role = pickRoleOf(states)
-    const BY_BEHAVIOR: Record<string, string> = { Lever: 'target', Button: 'target', Wire: 'pass', Lamp: 'block', Inert: 'block', Repeater: 'pass' }
+    const BY_BEHAVIOR: Record<string, string> = { Lever: 'target', Button: 'target', Wire: 'pass', Lamp: 'block', Inert: 'block', Repeater: 'target' }
     const targets = new Set<string>()
     for (let id = 0; id < states.size; id++) {
       const block = states.block(id)
@@ -525,8 +612,9 @@ describe('再生器 (player.ts)', () => {
       expect(role(states.name(id)), states.name(id)).toBe(BY_BEHAVIOR[block.behavior])
       if (role(states.name(id)) === 'target') targets.add(block.name)
     }
-    expect([...targets]).toEqual(['lever', 'stone_button', 'oak_button'])
-    expect([...targets].filter(n => PICK_PASS_THROUGH.has(n))).toEqual([])
+    expect([...targets]).toEqual(['lever', 'repeater', 'stone_button', 'oak_button'])
+    // 描く側の素通りの一覧 (細い物) にもリピーターがある。押せる物を先に見るので、target になる
+    expect([...targets].filter(n => PICK_PASS_THROUGH.has(n))).toEqual(['repeater'])
     // ダストの use (十字 ⇔ 点) はわざと外す
     expect(role('redstone_wire[east=none,north=none,power=0,south=none,west=none]')).toBe('pass')
   })

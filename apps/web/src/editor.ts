@@ -1,16 +1,24 @@
 /**
  * 編集の流れ (React を知らない)。置く・消すのたびにエンジンの編集の世界へ入力し、設計図 (Board) は返った変化の列だけで直す。
  *
- * - 編集の世界は 1 つだけ持ち、作った時に床と設計図を settled で読み込む。step も use もしない (全部切れに保つ。#13 の性質の試験の前提)
+ * - 編集の世界は 1 つだけ持ち、作った時に床と設計図を settled で読み込む。step はしない。「使う」を入れるのはリピーターだけで、
+ *   レバーとボタンには入れない (全部切れに保つ。前提は docs/architecture.md §1 の条件と、rse-engine の tests/placement.rs の性質の試験)
  * - 置く: 空のマスは `place`。違う置き方 (ブロックか向き) のマスは `breakBlock` → `place` の 2 件で替える (実機の操作と同じ)。
  *   同じ置き方 (board の `isSamePlacement`) なら呼ばない。消しゴムは `breakBlock`
+ * - リピーターの道具で、同じ置き方のリピーターを押すと、`use` を 1 回入れて遅延を回す (1 → 2 → 3 → 4 → 1。V07 §4.14。#28 の決め事 4)。
+ *   入れるのは、押し始め (呼び手の `start`) の時だけ。描く側 (view-3d) は、2D で押したまま動かすと pointermove のたびに、
+ *   同じマスでも呼ぶので、そのままでは手ぶれだけで遅延が何回も回る。だから 1 回の押しで使うのは押し始めのマスの 1 回だけで、
+ *   なぞって通ったマスと、同じ押しの中で置いたマスには使わない
  * - 向きだけ違う置き直し (同じブロック) は、全部成るか、全部戻るか。新しい向きに置けなければ、壊したブロックを元の状態で
  *   置き直し、その変化も読む (設計図は元に戻る)。描く側 (view-3d) は 2D で押したまま動かすと同じマスも押し直すので、
- *   置けない向きでなぞっても消さない
+ *   置けない向きでなぞっても消さない。
+ *   リピーターの遅延は、この戻し方では戻らない (置く入力は delay を読まず 1 にする) が、戻す所まで来ない: リピーターの
+ *   足場は真下 (V07 §3.3) だけで、編集する段 (y=1) の真下はいつも床の石なので、どの向きでも置き直せる (試験が見る)
  * - 押したマスのほかで消えた物 (支えを消すか置き換えて落ちた壁付きのレバーとボタン) も、状態の行に出す
- * - 向きのある道具 (レバーとボタン) は、呼び手 (画面の棚) が選んだ向きを要求に書く。支えがあるかはエンジンが確かめ、
+ * - 向きのある道具 (レバー・ボタン・リピーター) は、呼び手 (画面の棚) が選んだ向きを要求に書く。支えがあるかはエンジンが確かめ、
  *   支えの無い向きは置かれない (V09 §4.1)。その時は、選んだ向きの支えの側を状態の行に出す
- * - ダストの形と点灯を TS で書かない。置いた時の状態はエンジンの置く入力 (V04 §4.13・V06 §4.4) が決める
+ * - ダストの形と点灯、リピーターの遅延とロックを TS で書かない。置いた時の状態はエンジンの置く入力 (V04 §4.13・V06 §4.4・V07 §4.13)
+ *   が、使った後の遅延はエンジンの使う入力 (V07 §4.14) が決める
  * - 範囲の外と準備の前は断り、状態の行 (`message`) に出す。盤面 (床) は準備を待たずに描ける (`board` はいつもある)
  * - trap の後は Engine を読み直し、床と設計図を settled で読んで編集の世界を作り直す。全部切れの盤面は不動点なので、
  *   置いて組んだ世界と同じになる (#13 の試験)
@@ -33,9 +41,11 @@ import {
   cellsToLoad,
   createBoard,
   defaultOrientation,
+  delayOf,
   isEditable,
   isSameBlock,
   isSamePlacement,
+  outputSideOf,
   placeState,
   supportSideOf,
   type Board,
@@ -63,28 +73,41 @@ export interface EditorSnapshot {
 }
 
 /**
- * 置く・消すの結果。
+ * 置く・消す・使う (リピーターの遅延を回す) の結果。
  * - changed: 設計図が変わった。途中で trap でない例外が出た時も、それまでに入った入力で変わったなら changed
  *   (世界は生きていて、入った分はもう世界にあるので、設計図にも当てる。理由は状態の行)
  *   違うブロックへの置き換えで、壊したが置けなかった (支えの無い向き) 時も changed (壊した分は世界にある。理由は状態の行)
  * - unchanged: 入力したが、何も変わらなかった (置けない所。支えの無い向きほか)。向きだけ違う置き直しが置けず、
  *   元の状態に置き直した時もこれ (設計図は同じ参照のまま)
- * - same: 同じ置き方 (ブロックと向き) なので、エンジンを呼ばずに済んだ
+ * - same: 同じ置き方 (ブロックと向き) なので、エンジンを呼ばずに済んだ (リピーターは、押し始めでない時だけ。押し始めなら使う)
  * - refused: 断った・入れられなかった。設計図は変わらない (範囲の外・準備の前・trap。trap では入れる前の設計図から作り直す)
  */
 export type EditResult = 'changed' | 'unchanged' | 'same' | 'refused'
 
 /** 道具の名前 (画面の道具の棚と状態の行で使う。ここ 1 か所だけに置く) */
 export const TOOL_LABELS: Readonly<Record<Tool, string>> = Object.freeze({
-  lever: 'レバー', button: 'ボタン', dust: 'ダスト', lamp: 'ランプ', stone: '石', eraser: '消しゴム',
+  lever: 'レバー', button: 'ボタン', dust: 'ダスト', repeater: 'リピーター', lamp: 'ランプ', stone: '石', eraser: '消しゴム',
 })
 
 /** 水平の向きの名前 */
 export const FACING_LABELS: Readonly<Record<Facing, string>> = Object.freeze({ north: '北', east: '東', south: '南', west: '西' })
 
-/** 向きの名前 (棚と状態の行)。「床置き」「壁付き・北向き」(壁付きの facing は支えから離れる向き。V09 §3.1) */
+/**
+ * 向きの名前 (棚と状態の行)。「床置き」「壁付き・北向き」(壁付きの facing は支えから離れる向き。V09 §3.1)。
+ * リピーターは**信号の流れる向き** (出力側) で「東向き」。blockstate の facing は入力側で、その逆 (V07 §2.1・§3.1・§7.1)
+ */
 export function orientationLabel(o: Orientation): string {
+  if (o.face === undefined) return `${FACING_LABELS[outputSideOf(o)]}向き`
   return o.face === 'floor' ? '床置き' : `壁付き・${FACING_LABELS[o.facing]}向き`
+}
+
+/**
+ * 向きの矢印の向き (棚。真上の 2D で、壁付きの素子が向く側か、リピーターの信号の流れる側)。床置きは水平の向きを持たないので null。
+ * リピーターは facing の逆 (出力側) であることを、名前と同じ所で決める
+ */
+export function arrowSideOf(o: Orientation): Facing | null {
+  if (o.face === undefined) return outputSideOf(o)
+  return o.face === 'wall' ? o.facing : null
 }
 
 /** 状態の行に出す、道具と向き (「壁付き・北向きのレバー」)。向きの無い道具は道具の名前だけ */
@@ -194,14 +217,17 @@ export class Editor {
   }
 
   /**
-   * 道具で 1 マスを置く・消す。左クリックは選んだ道具、右クリックは消しゴム (`eraser`)。
-   * `orientation` は向きのある道具 (レバーとボタン) の向き (棚で選んだ物)。省けば候補の先頭 (床置き)。向きを持たない道具には渡さない
+   * 道具で 1 マスを置く・消す・使う (リピーター)。左クリックは選んだ道具、右クリックは消しゴム (`eraser`)。
+   * `orientation` は向きのある道具 (レバー・ボタン・リピーター) の向き (棚で選んだ物)。省けば候補の先頭 (レバーとボタンは床置き・
+   * リピーターは東へ流す向き)。向きを持たない道具には渡さない
    * (board の `placeState` が RangeError にする。呼び手の誤りなので、結果にせず投げる)。消しゴムでは読まない。
+   * `start` は押し始めか (描く側の `onBlockClick` の `start`)。同じ置き方のリピーターを使うのは、これが真の時だけ。
+   * 使う時の trap・状態コード・例外の扱いは、置く・消すと同じ (世界と設計図をずらさない)。
    * 変化の列は入力の直後に読み切り、設計図はその列だけで直す。置けなかった時 (状態コード 0 で、置いたマスに道具のブロックが無い)
    * は、選んだ向きの支えの側を状態の行に出す。向きだけ違う置き直しが置けなかった時は、壊したブロックを元の状態で置き直す
    * (`turning`)。置き換え (壊す → 置く) の途中で投げた時の扱いは `EditResult` の注のとおり
    */
-  edit(tool: Tool, x: number, y: number, z: number, orientation?: Orientation | null): EditResult {
+  edit(tool: Tool, x: number, y: number, z: number, orientation?: Orientation | null, start = true): EditResult {
     if (this.#disposed) return 'refused'
     const o = tool === 'eraser' ? null : (orientation ?? defaultOrientation(tool))
     const wanted = tool === 'eraser' ? undefined : placeState(tool, o)
@@ -220,9 +246,13 @@ export class Editor {
     const board = this.#snapshot.board
     const key = cellKey(x, y, z)
     const here = board.blocks.get(key)
-    if (isSamePlacement(here, wanted)) return 'same'
+    // 同じ置き方: リピーターを押し始めた時だけ、編集の世界へ「使う」を入れて遅延を回す。ほかは呼ばない
+    // (レバーとボタンを使うと、編集の世界が全部切れでなくなる。docs/architecture.md §1)
+    const same = isSamePlacement(here, wanted)
+    const cycling = same && tool === 'repeater' && start
+    if (same && !cycling) return 'same'
     // 向きだけ違う置き直し (同じブロック)。置けなければ元に戻す
-    const turning = here !== undefined && wanted !== undefined && isSameBlock(here, wanted)
+    const turning = !cycling && here !== undefined && wanted !== undefined && isSameBlock(here, wanted)
 
     const changes: CellChange[] = []
     let status = 0
@@ -234,11 +264,14 @@ export class Editor {
       changes.push(...readChanges(world, engine.states))
     }
     try {
-      if (here !== undefined) {
+      if (cycling) {
+        status |= world.use(x, y, z)
+        changes.push(...readChanges(world, engine.states))
+      } else if (here !== undefined) {
         status |= world.breakBlock(x, y, z)
         changes.push(...readChanges(world, engine.states))
       }
-      if (wanted !== undefined) {
+      if (wanted !== undefined && !cycling) {
         put(wanted)
         // 新しい向きに置けなかった: 壊したブロックを元の状態で置き直す (支えは壊していないので置ける。置けたかは下で見る)
         if (turning && !isSameBlock(applyChanges(board, changes).blocks.get(key), wanted)) {
@@ -255,19 +288,23 @@ export class Editor {
       // 世界は生きているので、それまでに入った分 (置き換えの壊した分ほか) は設計図にも当てる (世界とずらさない)
       const next = applyChanges(board, changes)
       const kept = next === board ? '' : '。それまでに入った分は残した'
-      this.#set({ board: next, message: `(${x}, ${y}, ${z}) に${label}を入れられなかった: ${(e as Error).message}${kept}` })
+      const what = cycling ? `の${label}を使えなかった` : `に${label}を入れられなかった`
+      this.#set({ board: next, message: `(${x}, ${y}, ${z}) ${what}: ${(e as Error).message}${kept}` })
       return next === board ? 'refused' : 'changed'
     }
     const next = applyChanges(board, changes)
-    const placed = !restored && wanted !== undefined && isSameBlock(next.blocks.get(key), wanted)
+    const after = next.blocks.get(key)
+    const placed = !restored && wanted !== undefined && isSameBlock(after, wanted)
+    const delay = after === undefined ? undefined : delayOf(after)
     // エンジンが置かなかった時の理由。空のマスへの、規則のある要求が状態コード 0 で断られるのは、支えが居させない時だけ
     // (rse-core の置く手順の 3。V04 §4.13 の手順 5)。向きのある道具なら、選んだ向きの支えの側を言う
     const support = o === null ? '' : supportHint(o, x, y, z)
     let message: string
     if (status !== 0) message = `(${x}, ${y}, ${z}) の${label}で状態コード: ${statusMessage(status)}`
     else if (wanted === undefined) message = `(${x}, ${y}, ${z}) を消した`
-    else if (placed) message = `(${x}, ${y}, ${z}) に${label}を置いた`
-    else if (restored && next.blocks.get(key) === here) {
+    else if (cycling) message = `(${x}, ${y}, ${z}) の${label}の遅延${next === board ? 'は変わらなかった' : `を ${delay} にした`}`
+    else if (placed) message = `(${x}, ${y}, ${z}) に${label}を置いた${delay === undefined ? '' : ` (遅延 ${delay}。押すたびに回る)`}`
+    else if (restored && after === here) {
       message = `(${x}, ${y}, ${z}) の${TOOL_LABELS[tool]}の向きを変えられなかった${support}。前の向きのまま`
     } else if (restored) {
       // 元の状態に戻せなかった (今の素子では起きない。起きたら、世界のとおりに設計図を直して言う)

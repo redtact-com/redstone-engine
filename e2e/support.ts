@@ -44,14 +44,34 @@ export const keyOf = ([x, y, z]: readonly number[]) => `${x},${y},${z}`
 export const blockName = (state: string) => (state.includes('[') ? state.slice(0, state.indexOf('[')) : state)
 
 /** 置く道具 (画面の道具の棚の data-testid は `tool-<道具>`)。fixture の素子の名前から引く */
-const TOOL_OF: Readonly<Record<string, string>> = { lever: 'lever', stone_button: 'button', redstone_wire: 'dust', redstone_lamp: 'lamp' }
+const TOOL_OF: Readonly<Record<string, string>> = {
+  lever: 'lever', stone_button: 'button', redstone_wire: 'dust', repeater: 'repeater', redstone_lamp: 'lamp', stone: 'stone',
+}
 
-/** fixture の素子の段 (y=1) のブロックを、置く道具と一緒に並べる (並びは fixture のまま) */
-export function placementsOf(f: Fixture): { pos: P3; block: string; tool: string }[] {
+/** blockstate のプロパティの値 (無ければ undefined) */
+export const propOf = (state: string | null, key: string): string | undefined =>
+  (state === null ? undefined : new RegExp(`[[,]${key}=([^,\\]]+)`).exec(state)?.[1])
+
+/** fixture の素子 1 つの置き方 */
+export interface Placement {
+  readonly pos: P3
+  readonly block: string
+  readonly tool: string
+  /** 置いてから、同じ道具で押す回数 (リピーターの遅延を fixture の値まで回す。遅延 − 1)。ほかの素子は 0 */
+  readonly uses: number
+}
+
+/**
+ * fixture の素子の段 (y=1) のブロックを、置く道具と一緒に並べる (並びは fixture のまま)。
+ * 向きは持たない (どの道具も最初の向きで置く物だけ)。最初の向きで置けないリピーターがあれば投げる
+ */
+export function placementsOf(f: Fixture): Placement[] {
   return f.blocks.filter(b => b.pos[1] === 1).map(b => {
     const tool = TOOL_OF[blockName(b.block)]
     if (tool === undefined) throw new Error(`道具の無いブロック: ${b.block}`)
-    return { pos: b.pos, block: b.block, tool }
+    if (tool === 'repeater' && propOf(b.block, 'facing') !== 'west') throw new Error(`最初の向きで置けない: ${b.block}`)
+    const uses = tool === 'repeater' ? Number(propOf(b.block, 'delay')) - 1 : 0
+    return { pos: b.pos, block: b.block, tool, uses }
   })
 }
 
