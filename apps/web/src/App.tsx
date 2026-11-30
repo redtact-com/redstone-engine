@@ -1,11 +1,11 @@
 /**
- * 画面: 編集は真上の 2D (左クリックで置く・右クリックで消す)、「開始」で 3D にしてレバーを押す。
+ * 画面: 編集は真上の 2D (左クリックで置く・右クリックで消す)、「開始」で 3D にしてレバーとボタンを押す。
  *
  * - IsometricView は 1 つだけ置き、`topDown` を切り替える (資源を作り直さない。外さない・key も替えない)
  * - 編集の間は設計図を `board` の props で渡す。動かす間は開始の盤面 (`opened`) を渡したままにし、変化は再生器が
  *   `viewRef.applyChanges` へ同期で渡す (main.tsx)
- * - 押せる物は状態表の振る舞いが `Lever` の状態だけ (`pickRoleOf`)。`preloadNames` は最初から渡す
- * - 向きのある道具 (レバー) は、置く前に棚の「向き」(`btn-orientation`) か R キーで向きを回す (#28 の決め事 5)。
+ * - 押せる物は状態表の振る舞いが `Lever` か `Button` の状態だけ (`pickRoleOf`)。`preloadNames` は最初から渡す
+ * - 向きのある道具 (レバーとボタン) は、置く前に棚の「向き」(`btn-orientation`) か R キーで向きを回す (#28 の決め事 5)。
  *   向きは道具ごとに覚え、今の向きを棚に出す。矢印は真上の 2D での向き (北が画面の上。x が右・z が下)。
  *   R は編集の間だけ受け、Ctrl・Alt・Meta つき (再読み込みほか) と、押したままの繰り返しは受けない
  * - 開始が準備を待つ間 (starting) も「編集に戻る」を出し、待っている開始を取り消せる。盤面を押されたら理由を状態の行に出す
@@ -42,13 +42,16 @@ function isRotateKey(e: KeyboardEvent): boolean {
 }
 
 /**
- * 押せる物 (動かす時の 3D)。状態表の振る舞いが `Lever` の状態だけを target にし、残りは描く側の素通りの一覧で分ける。
+ * 押せる物 (動かす時の 3D)。状態表の振る舞いが `Lever` か `Button` の状態だけを target にし、残りは描く側の素通りの一覧で分ける。
+ * ボタンは押している間も target のまま (押しても何もしない。V09 §4.2)。
  * ダストの use (十字 ⇔ 点。V06 §4.16) はわざと外す (PR #12 の「後で」)
  */
 export function pickRoleOf(states: StateTable): PickRoleFn {
   return pickRoleFrom(state => {
     const id = states.id(state)
-    return id !== undefined && states.block(id).behavior === 'Lever'
+    if (id === undefined) return false
+    const behavior = states.block(id).behavior
+    return behavior === 'Lever' || behavior === 'Button'
   })
 }
 
@@ -73,7 +76,7 @@ export function App({ editor, player, viewRef }: AppProps) {
   const onBlockClick = useCallback(
     ([x, y, z]: Pos3, button: 'left' | 'right') => {
       if (running) {
-        // 3D は押せる物 (レバー) に当たった時だけ呼ばれる
+        // 3D は押せる物 (レバー・ボタン) に当たった時だけ呼ばれる
         if (button === 'left') player.use(x, y, z)
         return
       }

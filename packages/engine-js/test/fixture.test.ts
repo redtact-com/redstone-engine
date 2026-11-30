@@ -125,7 +125,9 @@ describe('fixture を wasm で回す', () => {
   // lamp-off-delay: 同じ回路。t2 に入れ、t10 に戻す。ダストは t10 に 0 へ戻り、ランプは 4gt 後の t14 に消える。
   // attenuation-15-16: レバーに続くダスト 16 本。t2 に入れると、同じ tick に x=1〜15 が 15〜1 になり、x=16 は 0 のまま (V06 §4.10)。
   // instant-wire: レバーに続くダスト 15 本。t2 に入れると、同じ tick に全部が最後の値になる (予約 tick を使わない。V06 §4.12)。
-  // 後の 2 本は、t8 に戻すと同じ tick に全部 0 へ戻る。[実機 fixture。SOURCES.md]
+  // attenuation-15-16 と instant-wire は、t8 に戻すと同じ tick に全部 0 へ戻る。
+  // stone-button: 床置きの石のボタン → ダスト 3 本。t2 に押すと、同じ tick にダストが 15・14・13 になり、20 gt 後の予約 tick の t22 に
+  // ボタンが戻って、同じ tick に全部 0 へ戻る (V09 §4.2)。[実機 fixture。SOURCES.md]
   for (const f of FIXTURES) {
     it(`${f.name} が毎 tick 一致する`, () => {
       const report = runFixtureJson(f.json, engine)
@@ -163,7 +165,7 @@ describe('fixture を wasm で回す', () => {
   })
 
   // 合わない時も、報告の全文 (不一致の見出しと不一致の行) が native と同じになる。
-  // 状態コードの行は、今の 4 本では立たないので比べていない (状態コードを立てる fixture が入ったら足す)。
+  // 状態コードの行は、今の fixture では立たないので比べていない (状態コードを立てる fixture が入ったら足す)。
   it('合わない fixture でも native と同じ報告になる', () => {
     const text = withoutT14()
     const run = nativeJson('no-t14', text)
@@ -276,7 +278,7 @@ describe('fixture を wasm で回す', () => {
 
   // skipUntil と skipReason を足しても、native と wasm の報告は 1 字も変わらない (比べ方を変えない)。
   // 足した写しは一時フォルダに書き、conformance/fixtures のファイルには触れない。
-  // 一致する 4 本に、合わない写し (lamp-off-delay から t14 を抜いた物) を足して見る。印があっても、合わない物は合わないと出す
+  // 一致する全部に、合わない写し (lamp-off-delay から t14 を抜いた物) を足して見る。印があっても、合わない物は合わないと出す
   // (TS の CI の「付けると飛ばす」を持ち込まない)。合わない物があるので、native は終了コード 1 で終わる。
   it('skipUntil と skipReason を足しても、報告は native と wasm で変わらない', () => {
     const marks = '{"skipUntil": "I2", "skipReason": "TS の sim は不一致", '
@@ -386,7 +388,7 @@ describe('wasm の実行器の数え方 (native と同じ)', () => {
 
   // skipUntil と skipReason は読むが、比べ方を変えない (native の skip_fields_do_not_change_the_report と同じ)。
   // 中身は文字列であることだけを確かめる。足した fixture でも、読まない欄 (trustAuthored) は今のまま断る。
-  // 一致する 4 本と、合わない写し (lamp-off-delay から t14 を抜いた物) で見る。合否も変わらない。
+  // 一致する全部と、合わない写し (lamp-off-delay から t14 を抜いた物) で見る。合否も変わらない。
   it('skipUntil と skipReason は報告を変えず、文字列でなければ断る', () => {
     const sources = [...FIXTURES, { name: 'lamp-off-delay から t14 を抜いた写し', json: withoutT14() }]
     for (const { name, json } of sources) {

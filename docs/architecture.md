@@ -9,7 +9,7 @@
 |---|---|---|
 | crates/rse-java | Java の意味論の写し (方向の表・位置の詰め方とハッシュ値・HashSet の順・乱数) | なし |
 | crates/rse-core | 骨格 (状態表・世界・書き込みと近隣更新・予約 tick・ブロックイベント・相・入力・信号の問い合わせ・変化の記録・状態コード) | rse-java |
-| crates/rse-blocks-* | 素子の族。1 つ目は rse-blocks-redstone (レバー・ダスト・ランプ)、2 つ目は rse-blocks-diode (リピーター。後でコンパレーターも入る) | rse-core |
+| crates/rse-blocks-* | 素子の族。1 つ目は rse-blocks-redstone (レバー・ボタン・ダスト・ランプ)、2 つ目は rse-blocks-diode (リピーター。後でコンパレーターも入る) | rse-core |
 | crates/rse-engine | 組み立て。族を feature で選び、振る舞いの振り分けを持つ | rse-core・rse-blocks-* |
 | crates/rse-wasm | wasm の窓口 (C ABI)。unsafe はここだけ | rse-engine |
 | crates/rse-cli | native の道具 (fixture の実行器・状態表の書き出し・golden の確かめと書き直し・事象の列の JSON (trace の feature))。serde はここだけ | rse-engine |
@@ -33,7 +33,7 @@
 
 - リピーターを入れても全部切れの盤面が不動点のままなのは、次の条件の下である (#35)。崩す素子や操作を入れる時は、編集の世界を決め直す。
   - 置いた後のフックが 1 gt の予約を積むのは、入力がある時だけ (V07 §4.13 の手順 4)。編集の世界に、入った信号源が 1 つも無いこと。
-  - 編集で「使う」を入れるなら、リピーターだけにする。遅延を回しても、予約は積まれない (V07 §4.14)。レバーを使うと全部切れでなくなる。
+  - 編集で「使う」を入れるなら、リピーターだけにする。遅延を回しても、予約は積まれない (V07 §4.14)。レバーかボタンを使うと全部切れでなくなる。
   - 盤面は 1 層 (y=1) で、真下は床 (石)、真上は空気。素子は、ダスト・レバー (床置きと壁付き)・ランプ・石・リピーター
     (4 つの向き・4 つの遅延)。この範囲で、どの順で置く・壊す・使う (リピーターだけ) を入れても予約は 1 つも積まれず、settled で
     読んだ世界と全マスが同じになり、8 tick 変わらないことを、crates/rse-engine/tests/placement.rs の repeaters の性質の試験が

@@ -13,7 +13,7 @@ import { attachTestHook, type RseTest } from './testHook'
 
 /**
  * 再生器 (player.ts) の試験。エンジンは本物の wasm (`loadEngineFromFiles`)。設計図は編集の流れで道具を使って置く。
- * fixture 2 本を再生器で回し、毎 tick expect と一致し、tick (`gameTime()`) が fixture の t と同じことを見る。
+ * fixture を再生器で回し、毎 tick expect と一致し、tick (`gameTime()`) が fixture の t と同じことを見る。
  */
 
 const FIXTURES = new URL('../../../conformance/fixtures/', import.meta.url)
@@ -31,7 +31,7 @@ interface FixtureJson {
 }
 
 const readFixture = (name: string) => JSON.parse(readFileSync(new URL(`${name}.json`, FIXTURES), 'utf-8')) as FixtureJson
-const TOOL_OF: Record<string, Tool> = { lever: 'lever', redstone_wire: 'dust', redstone_lamp: 'lamp' }
+const TOOL_OF: Record<string, Tool> = { lever: 'lever', stone_button: 'button', redstone_wire: 'dust', redstone_lamp: 'lamp' }
 
 let engine: Engine
 beforeAll(async () => {
@@ -121,7 +121,7 @@ function thrownStatus(f: () => unknown): number {
 }
 
 describe('再生器 (player.ts)', () => {
-  for (const name of ['lever-wire-lamp', 'lamp-off-delay']) {
+  for (const name of ['lever-wire-lamp', 'lamp-off-delay', 'stone-button']) {
     it(`${name} を回すと毎 tick expect と一致し、tick (gameTime) が fixture の t と同じ`, async () => {
       const f = readFixture(name)
       const design = await designOf(f)
@@ -513,10 +513,10 @@ describe('再生器 (player.ts)', () => {
     }
   })
 
-  it('押せる物: 全部の状態で Lever は target・Wire は pass・Lamp と石は block。押せる名前は素通りの一覧と重ならない', () => {
+  it('押せる物: 全部の状態で Lever と Button は target・Wire は pass・Lamp と石は block。押せる名前は素通りの一覧と重ならない', () => {
     const states = engine.states
     const role = pickRoleOf(states)
-    const BY_BEHAVIOR: Record<string, string> = { Lever: 'target', Wire: 'pass', Lamp: 'block', Inert: 'block', Repeater: 'pass' }
+    const BY_BEHAVIOR: Record<string, string> = { Lever: 'target', Button: 'target', Wire: 'pass', Lamp: 'block', Inert: 'block', Repeater: 'pass' }
     const targets = new Set<string>()
     for (let id = 0; id < states.size; id++) {
       const block = states.block(id)
@@ -525,7 +525,7 @@ describe('再生器 (player.ts)', () => {
       expect(role(states.name(id)), states.name(id)).toBe(BY_BEHAVIOR[block.behavior])
       if (role(states.name(id)) === 'target') targets.add(block.name)
     }
-    expect([...targets]).toEqual(['lever'])
+    expect([...targets]).toEqual(['lever', 'stone_button', 'oak_button'])
     expect([...targets].filter(n => PICK_PASS_THROUGH.has(n))).toEqual([])
     // ダストの use (十字 ⇔ 点) はわざと外す
     expect(role('redstone_wire[east=none,north=none,power=0,south=none,west=none]')).toBe('pass')
