@@ -14,6 +14,8 @@
  *   1 回だけで、押し始めかは描く側 (`onBlockClick` の `start`) が知らせる。ここでは見分けない (editor.ts が使う)
  * - 開始が準備を待つ間 (starting) も「編集に戻る」を出し、待っている開始を取り消せる。盤面を押されたら理由を状態の行に出す
  * - ボタンと tick の表示に data-testid、エンジンの準備と状態コードに data 属性を付ける (7 本目の e2e が使う)
+ * - 状態の行は、文の長さによらず 1 行 (はみ出しは隠し、title に全文)。折り返すと、幅の狭い画面では 1 回押すたびに canvas の高さが
+ *   変わり、盤面が約 1 マスずれて、同じ点の次の押しが隣のマスに入る (#36 の見直し)
  * - 画面の流れは redstone-sim の app/src/EditorPage.tsx を参考にした (編集は 2D・動かす時は 3D・開始・連続 100 ms・編集に戻る)
  */
 
@@ -49,6 +51,7 @@ function isRotateKey(e: KeyboardEvent): boolean {
  * 押せる物 (動かす時の 3D)。状態表の振る舞いが `Lever`・`Button`・`Repeater` の状態だけを target にし、残りは描く側の素通りの一覧で分ける。
  * ボタンは押している間も target のまま (押しても何もしない。V09 §4.2)。リピーターは押すと遅延が回り、入っていてもロックされていても
  * 回る (V07 §4.14)。描く側の素通りの一覧にもリピーターがあるが、押せる物を先に見るので target になる。
+ * 板の上の空中が奥のレバーやボタンを隠さないように、描く側が、リピーターを絵の高さで先に試す (view-3d の `pickTarget`)。
  * ダストの use (十字 ⇔ 点。V06 §4.16) はわざと外す (PR #12 の「後で」)
  */
 export function pickRoleOf(states: StateTable): PickRoleFn {
@@ -196,9 +199,9 @@ export function App({ editor, player, viewRef }: AppProps) {
         />
       </main>
 
-      <footer data-testid="status-line" style={{ ...bar, fontSize: 12, color: '#c4c4c4' }}>
-        <span data-testid="engine-state">エンジン: {ENGINE_LABELS[ed.engine]}</span>
-        <span>{message}</span>
+      <footer data-testid="status-line" style={statusBar}>
+        <span data-testid="engine-state" style={{ flexShrink: 0 }}>エンジン: {ENGINE_LABELS[ed.engine]}</span>
+        <span data-testid="status-message" title={message} style={statusText}>{message}</span>
       </footer>
     </div>
   )
@@ -209,4 +212,7 @@ const bar: React.CSSProperties = {
   background: '#26262a', borderBottom: '1px solid #3a3a40', flexWrap: 'wrap',
 }
 const selected: React.CSSProperties = { background: '#3d6a3d', borderColor: '#6aa06a' }
+/** 状態の行。高さを文の長さと字の種類で変えない (折り返さない・行の高さを決める) */
+const statusBar: React.CSSProperties = { ...bar, flexWrap: 'nowrap', fontSize: 12, lineHeight: '18px', whiteSpace: 'nowrap', color: '#c4c4c4' }
+const statusText: React.CSSProperties = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }
 const tickStyle: React.CSSProperties = { fontVariantNumeric: 'tabular-nums', minWidth: 80, color: '#ffb340' }
