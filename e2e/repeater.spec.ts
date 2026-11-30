@@ -483,7 +483,9 @@ for (const width of [350, 390, 414]) {
     }
 
     // ── 断りの長い文 (壁付きのレバー): 2 行以上に折り返しても、canvas の高さも盤面の点も変わらない ──
-    // 道具を替えると棚の折り返しが変わるので (盤面の押しでは変わらない)、替えた後の高さと比べる
+    // 道具を替えると棚の折り返しが変わるので (盤面の押しでは変わらない)、替えた後の高さと比べる。
+    // 行の数は字の幅 (書体) で変わるので (日本語の書体の無い環境では、断りの文も 1 行に収まる)、ここからは字の間を広げて見る
+    await page.addStyleTag({ content: '[data-testid="status-text"] { letter-spacing: 6px }' })
     const B: P3 = [4, 1, 10]
     await page.getByTestId('tool-lever').click()
     await page.keyboard.press('r')
@@ -520,8 +522,8 @@ for (const width of [350, 390, 414]) {
       await expectWholeStatus(page, `押した後 (遅延 ${delay})`)
     }
 
-    // 切れ目の無い長い語 (読み込みの失敗の理由の URL ほか) でも折り返し、頁の幅は増えない。文が空なら 1 行。
-    // 字の幅 (書体) によらずに見るため、文はページの中で書き入れる
+    // 切れ目の無い長い語 (読み込みの失敗の理由の URL ほか) でも折り返し、頁の幅は増えず、動かす時の canvas の高さも同じ。文が空なら 1 行。
+    // 文はページの中で書き入れる
     for (const [text, least, most] of [['x'.repeat(400), 4, 99], ['', 1, 1]] as const) {
       await message.evaluate((el, t) => { el.textContent = t }, text)
       const lines = await expectWholeStatus(page, `${text.length} 字の語`)
