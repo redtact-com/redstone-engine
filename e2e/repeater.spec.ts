@@ -406,7 +406,8 @@ const STATUS = { place: 30, line: 18, background: [38, 38, 42] as RGB }
 
 /**
  * 状態の行の文が、切れずに全部見えている。文の行の数を返す。
- * (a) 頁の幅が増えていない (b) 文が切れていない (c) 場所は 1 行分のまま (d) 場所より上に重なった所でも、文が見え、押しを受けるのは canvas
+ * (a) 頁の幅も高さも増えていない (b) 文が、文の箱でも中の span でも切れていない (c) 場所は 1 行分のままで、canvas は場所の上の端で終わる
+ * (d) 場所より上に重なった所でも、文が見え (描く側の物が 1 画素も掛からず)、押しを受けるのは canvas
  */
 async function expectWholeStatus(page: Page, what: string): Promise<number> {
   const got = await page.evaluate(() => {
@@ -416,6 +417,8 @@ async function expectWholeStatus(page: Page, what: string): Promise<number> {
       return found
     }
     const text = el('status-text')
+    const message = el('status-message')
+    const canvas = document.querySelector('[data-viewer-status] canvas')!.getBoundingClientRect()
     const place = el('status-line').getBoundingClientRect()
     const box = text.getBoundingClientRect()
     /** 重なった所 (文の箱のうち、場所より上) の点を受ける要素 */
@@ -427,6 +430,8 @@ async function expectWholeStatus(page: Page, what: string): Promise<number> {
     return {
       page: { width: screen.scrollWidth - window.innerWidth, height: screen.scrollHeight - window.innerHeight },
       cut: { width: text.scrollWidth - text.clientWidth, height: text.scrollHeight - text.clientHeight },
+      inner: { width: message.scrollWidth - message.clientWidth, height: message.scrollHeight - message.clientHeight },
+      canvas: place.top - canvas.bottom,
       place: { height: place.height, bottom: window.innerHeight - place.bottom },
       box: { left: box.left, right: window.innerWidth - box.right, bottom: window.innerHeight - box.bottom },
       clip: { x: box.left, y: box.top, width: box.width, height: box.height },
@@ -437,6 +442,8 @@ async function expectWholeStatus(page: Page, what: string): Promise<number> {
   expect({ ...got, clip: null }, what).toEqual({
     page: { width: 0, height: 0 },
     cut: { width: 0, height: 0 },
+    inner: { width: 0, height: 0 },
+    canvas: 0,
     place: { height: STATUS.place, bottom: 0 },
     box: { left: 0, right: 0, bottom: 0 },
     clip: null,
@@ -444,8 +451,12 @@ async function expectWholeStatus(page: Page, what: string): Promise<number> {
   })
   expect(Number.isInteger(lines) && lines >= 1, `${what} の行の数 ${lines}`).toBe(true)
   // 絵でも: どの行にも、状態の行の背景と文の画素がある (重なった行が、canvas の下に隠れたり、切り取られたりしていない)。
-  // 背景は半分より多い (隠れた行でも、場所に掛かる 1/3 は背景の色になる。見えていれば、字の多い行でも 6 割を超える)
+  // 背景は半分より多い (隠れた行でも、場所に掛かる 1/3 は背景の色になる。見えている行は、確かめた書体の一番少ない物でも 5 割 2 分)
   const png = readPng(await page.screenshot({ clip: got.clip }))
+  // 描く側を隠して撮っても同じ (描く側の注や canvas が、文に 1 画素も掛かっていない)
+  const hide = await page.addStyleTag({ content: '[data-viewer-status] * { visibility: hidden }' })
+  expect(diffPixels(readPng(await page.screenshot({ clip: got.clip })), png), `${what} に掛かった画素`).toBe(0)
+  await hide.evaluate(e => (e as Element).remove())
   const pad = (STATUS.place - STATUS.line) / 2
   for (let n = 0; n < lines; n++) {
     let plain = 0
@@ -484,7 +495,7 @@ for (const width of [350, 390, 414]) {
 
     // ── 断りの長い文 (壁付きのレバー): 2 行以上に折り返しても、canvas の高さも盤面の点も変わらない ──
     // 道具を替えると棚の折り返しが変わるので (盤面の押しでは変わらない)、替えた後の高さと比べる。
-    // 行の数は字の幅 (書体) で変わるので (日本語の書体の無い環境では、断りの文も 1 行に収まる)、ここからは字の間を広げて見る
+    // 行の数は字の幅 (書体) で変わるので (日本語の書体の無い環境では、1 行に収まる文がある)、ここからは字の間を広げて見る
     await page.addStyleTag({ content: '[data-testid="status-text"] { letter-spacing: 6px }' })
     const B: P3 = [4, 1, 10]
     await page.getByTestId('tool-lever').click()
