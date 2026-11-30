@@ -1,9 +1,9 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import ts from 'typescript'
 import { ABI_STATUS, ENGINE_STATUS, Engine, EngineError, RustWorld, type RseExports } from '@redstone-engine/engine-js'
 import { GENERATED_DIR, loadEngineFromFiles } from '@redstone-engine/engine-js/node'
-import { FLOOR_STATE, FLOOR_Y, applyChanges, cellKey, createBoard, type Board, type CellChange, type Facing, type Orientation, type Tool } from '@redstone-engine/board'
+import { FLOOR_STATE, FLOOR_Y, applyChanges, cellKey, createBoard, isAllOff, type Board, type CellChange, type Facing, type Orientation, type Tool } from '@redstone-engine/board'
 import { PICK_PASS_THROUGH, type IsometricViewHandle } from '@redstone-engine/view-3d'
 import { pickRoleOf } from './App'
 import { PRELOAD_NAMES, type EngineSource } from './bridge'
@@ -36,13 +36,14 @@ const TOOL_OF: Record<string, Tool> = {
 }
 
 /**
- * リピーターのある fixture のうち、道具で組む 12 本 (repeater-lock は、初めの盤面に入ったレバーと入ったリピーターがあるので、
- * 道具では組めない。editor.test.ts の同じ名前の一覧の注。一覧が漏れていないことも、そこで見る)
+ * リピーターのある fixture のうち、道具で組む物 (12 本)。fixture の置き場から、初めの盤面にリピーターがあり、全部切れの物を選ぶ
+ * (名前を書き写さないので、fixture が増えれば、ここも増える。本数は下の試験が見る)。
+ * 選ばれないのは repeater-lock だけ。初めの盤面に入ったレバーと入ったリピーターがあるので、道具では組めない (editor.test.ts の注)
  */
-const REPEATER_FIXTURES = [
-  'dust-block-repeater', 'dust-line-powering', 'pulse-2gt-repeater-d2', 'repeater-chain-off', 'repeater-delay-1', 'repeater-delay-2',
-  'repeater-delay-3', 'repeater-delay-4', 'repeater-lock-memory', 'repeater-nc-own-tick', 'repeater-pulse-train-101', 'short-pulse-repeater',
-]
+const REPEATER_FIXTURES = readdirSync(FIXTURES).filter(n => n.endsWith('.json')).map(n => readFixture(n.slice(0, -'.json'.length)))
+  .filter(f => f.blocks.some(b => b.block.startsWith('repeater[')))
+  .filter(f => isAllOff({ bounds: createBoard().bounds, blocks: new Map(f.blocks.map(b => [cellKey(...b.pos), b.block])) }))
+  .map(f => f.name)
 
 /**
  * 道具で置くと、fixture の初めの盤面と形の違うマス (鍵は fixture の座標。editor.test.ts の RESHAPED の注)。違うのは、線の端の
@@ -85,7 +86,10 @@ const onBoard = (f: FixtureJson, p: P3): P3 => {
 /** fixture のマスの文字列 (道具で置いた時に形の違うマスだけ直す) */
 const blockOn = (f: FixtureJson, { pos, block }: { pos: P3; block: string }): string => {
   const reshaped = RESHAPED[f.name]?.[cellKey(...pos)]
-  return reshaped === undefined ? block : block.replace(...reshaped)
+  if (reshaped === undefined) return block
+  // 読み替えが要らなくなったら (fixture の字が変わったら) 気付けるように、元の字があることを見る
+  expect(block, `${f.name} (${pos.join(', ')}) の読み替え`).toContain(reshaped[0])
+  return block.replace(...reshaped)
 }
 
 /**
@@ -169,6 +173,11 @@ function thrownStatus(f: () => unknown): number {
 }
 
 describe('再生器 (player.ts)', () => {
+  it('道具で組むリピーターの fixture は 12 本 (repeater-lock のほかの全部)', () => {
+    expect(REPEATER_FIXTURES).toHaveLength(12)
+    expect(REPEATER_FIXTURES).not.toContain('repeater-lock')
+  })
+
   for (const name of ['lever-wire-lamp', 'lamp-off-delay', 'stone-button', ...REPEATER_FIXTURES]) {
     it(`${name} を回すと毎 tick expect と一致し、tick (gameTime) が fixture の t と同じ`, async () => {
       const f = readFixture(name)
@@ -211,12 +220,15 @@ describe('再生器 (player.ts)', () => {
     for (const delay of [3, 4, 1, 2]) {
       player.use(...repeater)
       expect(at(repeater)).toBe(state(delay, false))
-      expect(player.getSnapshot()).toMatchObject({ tick: 0, status: 0, message: 'tick 0: (2, 1, 0) を押した' })
+      // 状態の行に、使った後の遅延を出す (2D の編集と同じ。変化の後の盤面から読む)
+      expect(player.getSnapshot()).toMatchObject({ tick: 0, status: 0, message: `tick 0: (2, 1, 0) を押した (遅延 ${delay})` })
     }
-    // レバーを入れると遅延 2 (4 gt) の予約を積む。その後に遅延を 3 にしても、点くのは 4 gt 後のまま
+    // レバーを入れると遅延 2 (4 gt) の予約を積む。その後に遅延を 3 にしても、点くのは 4 gt 後のまま。遅延の無い物には足さない
     player.use(...lever)
+    expect(player.getSnapshot().message).toBe('tick 0: (0, 1, 0) を押した')
     player.use(...repeater)
     expect(at(repeater)).toBe(state(3, false))
+    expect(player.getSnapshot().message).toBe('tick 0: (2, 1, 0) を押した (遅延 3)')
     for (let t = 1; t <= 4; t++) {
       expect(prop(at(far) ?? '', 'power'), `t${t} の前`).toBe('0')
       player.step()
@@ -226,6 +238,7 @@ describe('再生器 (player.ts)', () => {
     // 入っている間も回る (3 → 4)。切ると、今度は遅延 4 (8 gt) で消える
     player.use(...repeater)
     expect(at(repeater)).toBe(state(4, true))
+    expect(player.getSnapshot().message).toBe('tick 4: (2, 1, 0) を押した (遅延 4)')
     player.use(...lever)
     for (let t = 1; t <= 7; t++) player.step()
     expect(at(repeater)).toBe(state(4, true))

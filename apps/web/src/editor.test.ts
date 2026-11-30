@@ -4,7 +4,7 @@ import { ABI_STATUS, ENGINE_STATUS, Engine, EngineError, RustWorld, type RseExpo
 import { GENERATED_DIR, loadEngineFromFiles } from '@redstone-engine/engine-js/node'
 import {
   FLOOR_STATE, FLOOR_Y, ORIENTATIONS, TOOLS, cellKey, cellsToLoad, createBoard, isAllOff, placeState,
-  type Board, type Facing, type Orientation, type Tool,
+  type Board, type CellChange, type Facing, type Orientation, type Tool,
 } from '@redstone-engine/board'
 import { cellKey as viewCellKey } from '@redstone-engine/view-3d'
 import { readChanges, toEngineCells, type EngineSource } from './bridge'
@@ -137,6 +137,8 @@ function expectedRegion(f: FixtureJson): Map<string, string> {
   for (const { pos, block } of f.blocks) {
     const key = cellKey(...add(pos, shiftOf(f)))
     const reshaped = RESHAPED[f.name]?.[cellKey(...pos)]
+    // 読み替えが要らなくなったら (fixture の字が変わったら) 気付けるように、元の字があることを見る
+    if (reshaped !== undefined) expect(block, `${f.name} (${pos.join(', ')}) の読み替え`).toContain(reshaped[0])
     if (out.has(key)) out.set(key, reshaped === undefined ? block : block.replace(...reshaped))
   }
   return out
@@ -182,6 +184,11 @@ describe('編集の流れ (editor.ts)', () => {
     expect(editor.edit('eraser', 3, 1, 3)).toBe('refused')
     expect(editor.board).toBe(before)
     expect(editor.getSnapshot().message).toBe('エンジンの準備の前なので、消しゴムを受けない')
+    expect(editor.edit('repeater', 3, 1, 3)).toBe('refused')
+    expect(editor.getSnapshot().message).toBe('エンジンの準備の前なので、東向きのリピーターを受けない')
+    expect(editor.edit('repeater', 3, 1, 3, dio('north'), false)).toBe('refused')
+    expect(editor.getSnapshot().message).toBe('エンジンの準備の前なので、南向きのリピーターを受けない')
+    expect(editor.board).toBe(before)
     wait.resolve(await loadEngineFromFiles())
     await editor.ready()
     expect(editor.getSnapshot().engine).toBe('ready')
@@ -358,6 +365,62 @@ describe('編集の流れ (editor.ts)', () => {
     editor.dispose()
   })
 
+  it('なぞり (押し始めでない): どの道具でも、空のマスへ置く・違う置き方を替える (壊す → 置く)・消すは押し始めと同じで、同じ置き方なら呼ばない。使わない', async () => {
+    const editor = new Editor(fileSource())
+    await editor.ready()
+    const place = vi.spyOn(RustWorld.prototype, 'place')
+    const breakBlock = vi.spyOn(RustWorld.prototype, 'breakBlock')
+    const use = vi.spyOn(RustWorld.prototype, 'use')
+    const at = cellKey(5, 1, 5)
+    /** (5, 1, 5) を、押したまま動かした時の呼び方で押す。結果・壊す回数・置く回数・押した後の設計図 */
+    const drag = (tool: Tool, o: Orientation | null = null): [EditResult, number, number, string | undefined] => {
+      vi.clearAllMocks()
+      const result = editor.edit(tool, 5, 1, 5, o, false)
+      expect(editor.getSnapshot().status, tool).toBe(0)
+      return [result, breakBlock.mock.calls.length, place.mock.calls.length, editor.board.blocks.get(at)]
+    }
+    const cross = 'redstone_wire[east=side,north=side,power=0,south=side,west=side]'
+    const line = 'redstone_wire[east=side,north=none,power=0,south=none,west=side]'
+    // 壁付き (facing=east) の支えになる石を、西の隣になぞって置く
+    expect(editor.edit('stone', 4, 1, 5, null, false)).toBe('changed')
+    const steps: [Tool, Orientation | null, string | undefined][] = [
+      ['dust', null, cross],
+      ['stone', null, 'stone'],
+      ['lever', null, placeState('lever')],
+      ['lever', wall('east'), WALL_LEVER('east')],          // 向き違いの置き直し
+      ['button', wall('east'), BUTTON('wall', 'east')],
+      ['eraser', null, undefined],
+      ['repeater', dio('west'), REPEATER('west', 1)],
+      ['repeater', dio('north'), REPEATER('north', 1)],     // 向き違いの置き直し
+      ['lamp', null, placeState('lamp')],
+      ['dust', null, cross],
+      ['repeater', dio('east'), REPEATER('east', 1)],
+      ['eraser', null, undefined],
+    ]
+    let here: string | undefined
+    for (const [tool, o, after] of steps) {
+      const what = `${here ?? '空'} → ${tool}`
+      expect(drag(tool, o), what).toEqual(['changed', here === undefined ? 0 : 1, tool === 'eraser' ? 0 : 1, after])
+      const board = editor.board
+      // 同じマスの中で動かしても (同じ置き方・何も無いマスの消しゴム)、もう呼ばない
+      for (let n = 0; n < 3; n++) expect(drag(tool, o), `${what} の後 ${n}`).toEqual(['same', 0, 0, after])
+      expect(editor.board, what).toBe(board)
+      expect(use, what).not.toHaveBeenCalled()
+      here = after
+    }
+    // 支えの無い向きへの置き直しは、なぞっても元に戻る (壊す → 置けない → 元の状態で置き直す)
+    expect(drag('lever', wall('east'))).toEqual(['changed', 0, 1, WALL_LEVER('east')])
+    expect(drag('lever', wall('west'))).toEqual(['unchanged', 1, 2, WALL_LEVER('east')])
+    // なぞって通った隣の置き換えと消しゴムの変化も、設計図に入る (東隣のダストの形・支えを消されたレバー)
+    expect(editor.edit('dust', 6, 1, 5, null, false)).toBe('changed')
+    expect(editor.board.blocks.get(cellKey(6, 1, 5))).toBe(line)
+    expect(editor.edit('eraser', 4, 1, 5, null, false)).toBe('changed')
+    expect(editor.board.blocks.has(at)).toBe(false)
+    expect(editor.board.blocks.get(cellKey(6, 1, 5))).toBe(cross)
+    expect(isAllOff(editor.board)).toBe(true)
+    editor.dispose()
+  })
+
   it('リピーター: 違う向きで押すと置き直す (壊す → 置く。遅延は 1 に戻る)。使わない。真下はいつも床の石なので断られず、戻しの道に来ない', async () => {
     const editor = new Editor(fileSource())
     await editor.ready()
@@ -443,7 +506,61 @@ describe('編集の流れ (editor.ts)', () => {
     editor.dispose()
   })
 
-  it('編集の世界は、設計図を settled で読んだ世界と同じ (乱数の手。リピーターも使う): どちらも 8 tick 変わらず、同じ入力に毎 tick 同じ変化を返す', async () => {
+  it('リピーターの「使う」で何も変わらなければ unchanged で、遅延は変わらなかったと言う (設計図は同じ参照)', async () => {
+    let idle = false
+    const odd = patchedEngine(real => ({
+      rse_input: (h, kind, ...rest) => (idle && kind === KIND_USE ? 0 : real.rse_input(h, kind, ...rest)),
+    }))
+    const editor = new Editor(fileSource(Promise.resolve(odd)))
+    await editor.ready()
+    editor.edit('repeater', 6, 1, 6, dio('east'))
+    const before = editor.board
+    idle = true
+    expect(editor.edit('repeater', 6, 1, 6, dio('east'))).toBe('unchanged')
+    expect(editor.board).toBe(before)
+    expect(editor.getSnapshot()).toMatchObject({ status: 0, message: '(6, 1, 6) の西向きのリピーターの遅延は変わらなかった' })
+    idle = false
+    expect(editor.edit('repeater', 6, 1, 6, dio('east'))).toBe('changed')
+    expect(editor.board.blocks.get(cellKey(6, 1, 6))).toBe(REPEATER('east', 2))
+    editor.dispose()
+  })
+
+  it('リピーターの向きを替えるたびに、4 隣のダストの形が設計図で直る: 軸の 2 つは直線・ほかの 2 つは十字で、消すと 4 つとも十字 (V06 §4.1・§4.3・§4.6)', async () => {
+    const editor = new Editor(fileSource())
+    await editor.ready()
+    const cross = 'redstone_wire[east=side,north=side,power=0,south=side,west=side]'
+    const eastWest = 'redstone_wire[east=side,north=none,power=0,south=none,west=side]'
+    const northSouth = 'redstone_wire[east=none,north=side,power=0,south=side,west=none]'
+    const around: Readonly<Record<Facing, P3>> = { north: [7, 1, 6], east: [8, 1, 7], south: [7, 1, 8], west: [6, 1, 7] }
+    const shapes = () => Object.fromEntries(Object.entries(around).map(([side, p]) => [side, editor.board.blocks.get(cellKey(...p))]))
+    const allCross = { north: cross, east: cross, south: cross, west: cross }
+    // 接続するのは軸 (facing とその逆) のダストだけ (V06 §4.1)。接続 1 本のダストは直線になる (V06 §4.3)
+    const along = (facing: Facing) => (facing === 'west' || facing === 'east'
+      ? { ...allCross, east: eastWest, west: eastWest }
+      : { ...allCross, north: northSouth, south: northSouth })
+    for (const p of Object.values(around)) expect(editor.edit('dust', ...p)).toBe('changed')
+    expect(shapes()).toEqual(allCross)
+    // west → north → east → south と置き直す (押し始めと、なぞった時の両方で)。間で遅延を回しても、形は変わらない
+    for (const start of [true, false]) {
+      for (const { facing } of ORIENTATIONS.repeater) {
+        expect(editor.edit('repeater', 7, 1, 7, dio(facing), start), facing).toBe('changed')
+        expect(editor.board.blocks.get(cellKey(7, 1, 7))).toBe(REPEATER(facing, 1))
+        expect(shapes(), `${facing} ${start}`).toEqual(along(facing))
+        expect(editor.edit('repeater', 7, 1, 7, dio(facing)), facing).toBe('changed')
+        expect(shapes(), `${facing} ${start} を使った後`).toEqual(along(facing))
+      }
+      // 違うブロックへの置き換えでも直る (ランプには繋がらない)。リピーターへ戻しても直る
+      expect(editor.edit('lamp', 7, 1, 7, null, start)).toBe('changed')
+      expect(shapes()).toEqual(allCross)
+      expect(editor.edit('repeater', 7, 1, 7, dio('north'), start)).toBe('changed')
+      expect(shapes()).toEqual(along('north'))
+      expect(editor.edit('eraser', 7, 1, 7, null, start)).toBe('changed')
+      expect(shapes()).toEqual(allCross)
+    }
+    editor.dispose()
+  })
+
+  it('編集の世界は、設計図を settled で読んだ世界と同じ (乱数の手。リピーターも使う): 1 手ごとに全マスが設計図と同じ。どちらも 8 tick 変わらず、同じ入力に毎 tick 同じ変化を返す', async () => {
     // 試験の中だけの乱数 (線形合同)。種は固定
     let seed = 0x36
     const below = (n: number): number => {
@@ -451,70 +568,111 @@ describe('編集の流れ (editor.ts)', () => {
       return Math.floor((seed / 2 ** 32) * n)
     }
     const SIZE = 5
-    let used = 0
+    /** 手の数: 使った・なぞって通った (同じ置き方で、押し始めでない)・違う向きへ置き直した */
+    const count = { used: 0, passed: 0, turned: 0 }
     const delays = new Set<string>()
     const tools = new Set<string>()
     for (let round = 0; round < 60; round++) {
       const editor = new Editor(fileSource())
       const engine = await editor.ready()
+      const world = editor.world
+      if (world === null) throw new Error('編集の世界が無い')
+      /** 盤面の全マス (範囲の全部。何も無いマスは空気) を、設計図のとおりの StateId で並べる */
+      const cellsOf = (board: Board) => {
+        const list: CellChange[] = []
+        const { x: bx, y: by, z: bz } = board.bounds
+        for (let y = by[0]; y <= by[1]; y++) {
+          for (let z = bz[0]; z <= bz[1]; z++) {
+            for (let x = bx[0]; x <= bx[1]; x++) list.push({ x, y, z, state: board.blocks.get(cellKey(x, y, z)) ?? 'air' })
+          }
+        }
+        const { cells, unknown } = toEngineCells(engine.states, list)
+        expect(unknown).toEqual([])
+        return cells
+      }
       const step = vi.spyOn(RustWorld.prototype, 'step')
+      const hands: string[] = []
       for (let i = 0; i < 80; i++) {
         const [x, z] = [below(SIZE), below(SIZE)]
         const here = editor.board.blocks.get(cellKey(x, 1, z)) ?? 'air'
-        // リピーターのあるマスでは、4 回に 3 回、同じ向きのリピーターの道具で押す (遅延を回す)
-        const cycle = here.startsWith('repeater[') && below(4) !== 0
-        const tool = cycle ? 'repeater' : TOOLS[below(TOOLS.length)]
+        // リピーターのあるマスでは、4 回に 2 回は同じ向き (使う)、1 回は違う向き (置き直す)、1 回はほかのマスと同じ乱数の道具
+        const facing = here.startsWith('repeater[') ? prop(here, 'facing') : undefined
+        const kind = facing === undefined ? 3 : below(4)
+        const tool = kind < 3 ? 'repeater' : TOOLS[below(TOOLS.length)]
         const list = tool === 'eraser' ? [] : ORIENTATIONS[tool]
-        const o = cycle ? dio(prop(here, 'facing') as Facing) : list.length === 0 ? null : list[below(list.length)]
-        const using = tool === 'repeater' && here.startsWith('repeater[') && prop(here, 'facing') === o?.facing
-        const result = editor.edit(tool, x, 1, z, o)
-        expect(editor.getSnapshot().status, `${round}-${i}`).toBe(0)
-        expect(isAllOff(editor.board), `${round}-${i}`).toBe(true)
-        if (using) {
-          used++
-          expect(result, `${round}-${i}`).toBe('changed')
+        const o = kind < 2 ? dio(facing as Facing)
+          : kind === 2 ? list.filter(c => c.facing !== facing)[below(3)]
+            : list.length === 0 ? null : list[below(list.length)]
+        // 4 回に 1 回は、押したまま動かした時の呼び方
+        const start = below(4) !== 0
+        hands.push(`${tool}${o === null ? '' : `[${o.face ?? ''} ${o.facing}]`} (${x}, 1, ${z})${start ? '' : ' なぞり'}`)
+        const what = `${round} 本目の ${i} 手目: ${hands[i]} (手前は ${here})`
+        const result = editor.edit(tool, x, 1, z, o, start)
+        expect(editor.getSnapshot().status, what).toBe(0)
+        expect(isAllOff(editor.board), what).toBe(true)
+        const same = tool === 'repeater' && facing !== undefined && facing === o?.facing
+        if (same && start) {
+          count.used++
+          expect(result, what).toBe('changed')
+          const next = (Number(prop(here, 'delay')) % 4) + 1
+          expect(editor.board.blocks.get(cellKey(x, 1, z)), what).toBe(here.replace(/delay=\d/, `delay=${next}`))
+        } else if (same) {
+          count.passed++
+          expect(result, what).toBe('same')
+          expect(editor.board.blocks.get(cellKey(x, 1, z)), what).toBe(here)
+        } else if (tool === 'repeater' && facing !== undefined) {
+          count.turned++
+          expect(result, what).toBe('changed')
+          expect(prop(editor.board.blocks.get(cellKey(x, 1, z)) ?? '', 'delay'), what).toBe('1')
         }
+        // 編集の世界の全マスが設計図と同じ: 設計図を編集の世界へ settled で読み直しても、正味の変化が 1 つも無い
+        // (違うマスがあれば、そのマスが列に出る。空気のマスも書くので、世界にだけある物も出る)。予約は消えない
+        expect(world.load(cellsOf(editor.board), 'settled'), what).toBe(0)
+        expect(readChanges(world, engine.states), what).toEqual([])
       }
       expect(step).not.toHaveBeenCalled()
       step.mockRestore()
+      const last = `${round} 本目 (手: ${hands.join(' / ')})`
       for (const [k, s] of editor.board.blocks) {
         if (k.split(',')[1] !== '1') continue
         tools.add(s.slice(0, s.indexOf('[') < 0 ? undefined : s.indexOf('[')))
         if (s.startsWith('repeater[')) delays.add(`${prop(s, 'facing')} ${prop(s, 'delay')}`)
       }
-      const world = editor.world
-      if (world === null) throw new Error('編集の世界が無い')
       const loaded = engine.createWorld()
       const { cells, unknown } = toEngineCells(engine.states, cellsToLoad(editor.board))
       expect(unknown).toEqual([])
-      expect(loaded.load(cells, 'settled')).toBe(0)
+      expect(loaded.load(cells, 'settled'), last).toBe(0)
       // 読み込んだ盤面は設計図と同じ
       const read = readChanges(loaded, engine.states)
-      expect(new Map(read.map(c => [cellKey(c.x, c.y, c.z), c.state]))).toEqual(new Map(editor.board.blocks))
-      // どちらも 8 tick 変わらない
-      for (const w of [world, loaded]) {
-        expect(w.step(8)).toBe(0)
-        expect(readChanges(w, engine.states)).toEqual([])
+      expect(new Map(read.map(c => [cellKey(c.x, c.y, c.z), c.state])), last).toEqual(new Map(editor.board.blocks))
+      // どちらも 8 tick 変わらない。1 tick ずつ読む (変化の列は正味なので、8 tick をまとめると、点いて消えた物が出ない)
+      for (const [name, w] of [['編集の世界', world], ['読んだ世界', loaded]] as const) {
+        for (let t = 1; t <= 8; t++) {
+          expect(w.step(1), `${name} tick ${t}: ${last}`).toBe(0)
+          expect(readChanges(w, engine.states), `${name} tick ${t}: ${last}`).toEqual([])
+        }
       }
       // 窓口にマスを読む口は無いので、同じ入力を入れて、変化の列が毎 tick 同じことで見る (レバー・ボタン・リピーターを全部使う)
       const pressed = [...editor.board.blocks].filter(([, s]) => /^(lever|stone_button|repeater)\[/.test(s)).map(([k]) => k.split(',').map(Number) as P3)
-      const both = (act: (w: RustWorld) => number) => {
+      const both = (what: string, act: (w: RustWorld) => number) => {
         const [a, b] = [world, loaded].map(w => {
           const status = act(w)
           return { status, changes: readChanges(w, engine.states) }
         })
-        expect(a).toEqual(b)
-        expect(a.status).toBe(0)
+        expect(a, `${what}: ${last}`).toEqual(b)
+        expect(a.status, `${what}: ${last}`).toBe(0)
       }
       for (const p of pressed) {
-        both(w => w.use(...p))
-        for (let t = 0; t < 10; t++) both(w => w.step(1))
+        both(`(${p.join(', ')}) を使う`, w => w.use(...p))
+        for (let t = 1; t <= 10; t++) both(`(${p.join(', ')}) を使って ${t} tick`, w => w.step(1))
       }
       loaded.dispose()
       editor.dispose()
     }
-    // 乱数が素通りしていない: 使った回数・4 向き × 4 遅延の全部・全部の素子が最後の設計図に出た
-    expect(used).toBeGreaterThan(200)
+    // 乱数が素通りしていない: 使った・なぞって通った・向きを替えた回数・4 向き × 4 遅延の全部・全部の素子が最後の設計図に出た
+    expect(count.used).toBeGreaterThan(200)
+    expect(count.passed).toBeGreaterThan(60)
+    expect(count.turned).toBeGreaterThan(150)
     expect(delays.size).toBe(16)
     expect([...tools].sort()).toEqual(['lever', 'redstone_lamp', 'redstone_wire', 'repeater', 'stone', 'stone_button'])
   })
@@ -931,8 +1089,9 @@ describe('編集の流れ (editor.ts)', () => {
     const listener = vi.fn()
     editor.subscribe(listener)
     const refused = '(3, 1, 3) のレバーの向きを変えられなかった: 支えにする東の隣 (4, 1, 3) に、こちらを向いた頑丈な面が無い。前の向きのまま'
+    // 1 回目は押し始め、2 回目は同じ押しの中で動かした時 (start = false)
     for (const n of [1, 2]) {
-      expect(editor.edit('lever', 3, 1, 3, wall('west')), `${n} 回目`).toBe('unchanged')
+      expect(editor.edit('lever', 3, 1, 3, wall('west'), n === 1), `${n} 回目`).toBe('unchanged')
       expect(editor.board, `${n} 回目`).toBe(before)
       expect(editor.board.blocks.get(cellKey(3, 1, 3))).toBe(WALL_LEVER('north'))
       expect(editor.board.blocks.get(cellKey(4, 1, 3))).toBe(dust)
