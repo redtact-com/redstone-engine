@@ -1,5 +1,8 @@
 /**
- * ボタンの流れ (#34): 置く → 開始 → 3D でボタンを押す → ダストが 15 → 20 tick 後に 0。
+ * ボタンの流れ (#34)。
+ * 1 本目: 置く → 開始 → 3D でボタンを押す → ダストが 15 → 20 tick 後に 0。
+ * 2 本目: 置く前に向きを選ぶ (レバーと同じ候補。#28 の決め事 5)。石の南に壁付き・南向きのボタンを置き、3D で押すと支え (石) が強く入り、
+ *   石の向こうのランプが点く。ランプはボタンの隣ではない (壁付きのボタンが強く入れるのは支えだけ。V09 §4.1・§4.2)。
  *
  * - 時間割と期待は fixture stone-button の blocks・inputs・expect から作る (t2 に押す・t22 に戻る。V09 §4.2)
  * - 2D で本物のマウスで置き (押す点は窓口の blockToClient)、tick は btn-step で進め、tick-counter の文で見る (連続は使わない)
@@ -11,7 +14,7 @@
 import { test, expect } from '@playwright/test'
 import {
   appRoot, blockName, callsOf, clickCell, expectTick, expectedAt, keyOf, openReady, placementsOf, probeWasm, readCell,
-  readCells, readFixture, regionCells, watchPage,
+  readCells, readFixture, regionCells, watchPage, type P3,
 } from './support'
 
 const FIXTURE = readFixture('stone-button')
@@ -106,5 +109,85 @@ test('置く → 開始 → 3D でボタンを押す → ダストが 15 → 20 
 
   // ── 誤り ──
   expect(log.outsideResponded).toEqual([])
+  expect(log.errors).toEqual([])
+})
+
+/** 石の南に付ける壁付き・南向きのボタン (支えは北の隣 = 石。V09 §3.1) */
+const STONE: P3 = [7, 1, 7]
+/** 石の北 (ボタンから見て石の向こう) のランプ */
+const FAR_LAMP: P3 = [7, 1, 6]
+const WALL_BUTTON: P3 = [7, 1, 8]
+const wallButton = (powered: boolean) => `stone_button[face=wall,facing=south,powered=${powered}]`
+/** 押してからボタンが戻るまでの tick (fixture stone-button の押した tick から戻る expect の tick まで) */
+const stayTicks = (): number => {
+  const pressed = FIXTURE.inputs[0].tick
+  const released = FIXTURE.expect.find(e => e.tick > pressed && e.changes.some(c => blockName(c.block) === 'stone_button'))
+  if (released === undefined) throw new Error('fixture にボタンが戻る expect が無い')
+  return released.tick - pressed
+}
+/** ランプが消えるまでの tick (fixture lamp-off-delay の、最後の入力の tick からランプが消える expect の tick まで) */
+const lampDelayTicks = (): number => {
+  const f = readFixture('lamp-off-delay')
+  const off = Math.max(...f.inputs.map(i => i.tick))
+  const lampOff = f.expect.find(e => e.changes.some(c => c.block === 'redstone_lamp[lit=false]'))
+  if (lampOff === undefined) throw new Error('lamp-off-delay にランプが消える expect が無い')
+  return lampOff.tick - off
+}
+
+test('向きを選んで壁付きのボタンを置く → 開始 → 3D で押すと支えの先のランプが点き、20 tick 後に戻って消える (簡易表示)', async ({ page }) => {
+  const stay = stayTicks()
+  const lampDelay = lampDelayTicks()
+  const log = watchPage(page)
+  await openReady(page)
+  const root = appRoot(page)
+  const orientation = page.getByTestId('btn-orientation')
+  const read = (pos: P3) => readCell(page, 'runAt', pos)
+
+  // ── 石とランプ ──
+  await page.getByTestId('tool-stone').click()
+  await clickCell(page, STONE)
+  await expect.poll(() => readCell(page, 'designAt', STONE)).toBe('stone')
+  await page.getByTestId('tool-lamp').click()
+  await clickCell(page, FAR_LAMP)
+  await expect.poll(() => readCell(page, 'designAt', FAR_LAMP)).toBe('redstone_lamp[lit=false]')
+
+  // ── ボタンの向き: レバーと同じ候補 (床置き → 壁付きの北 → 東 → 南 → 西)。R で南にし、石の南に置く ──
+  await page.getByTestId('tool-button').click()
+  await expect(orientation).toHaveText('向き (R): 床置き')
+  for (const facing of ['north', 'east', 'south']) {
+    await page.keyboard.press('r')
+    await expect(orientation).toHaveAttribute('data-face', 'wall')
+    await expect(orientation).toHaveAttribute('data-facing', facing)
+  }
+  await expect(orientation).toHaveText('向き (R): 壁付き・南向き ↓')
+  await clickCell(page, WALL_BUTTON)
+  await expect.poll(() => readCell(page, 'designAt', WALL_BUTTON)).toBe(wallButton(false))
+  expect(await readCell(page, 'drawnAt', WALL_BUTTON)).toBe(wallButton(false))
+  await expect(page.getByTestId('status-line')).toContainText('(7, 1, 8) に壁付き・南向きのボタンを置いた')
+  await expect(root).toHaveAttribute('data-engine-status', '0')
+
+  // ── 開始 (3D) → ボタンを押す → 支え (石) の先のランプが点く ──
+  await page.getByTestId('btn-start').click()
+  await expect(root).toHaveAttribute('data-mode', 'run')
+  await expect(root).toHaveAttribute('data-player', 'paused')
+  await expectTick(page, 0)
+  expect(await read(FAR_LAMP)).toBe('redstone_lamp[lit=false]')
+  await clickCell(page, WALL_BUTTON)
+  await expect.poll(() => read(WALL_BUTTON)).toBe(wallButton(true))
+  await expect.poll(() => read(FAR_LAMP)).toBe('redstone_lamp[lit=true]')
+  expect(await readCell(page, 'drawnAt', FAR_LAMP)).toBe('redstone_lamp[lit=true]')
+
+  // ── +1 tick ずつ: ちょうど stay tick 後に戻り、ランプは lamp-off-delay と同じだけ遅れて消える ──
+  for (let t = 1; t <= stay + lampDelay; t++) {
+    await page.getByTestId('btn-step').click()
+    await expectTick(page, t)
+    await expect.poll(() => read(WALL_BUTTON), `t${t} のボタン`).toBe(wallButton(t < stay))
+    const lit = t < stay + lampDelay
+    await expect.poll(() => read(FAR_LAMP), `t${t} のランプ`).toBe(`redstone_lamp[lit=${lit}]`)
+  }
+  await expect(root).toHaveAttribute('data-engine-status', '0')
+  await page.getByTestId('btn-edit').click()
+  await expect(root).toHaveAttribute('data-mode', 'edit')
+  expect(await readCell(page, 'designAt', WALL_BUTTON)).toBe(wallButton(false))
   expect(log.errors).toEqual([])
 })
