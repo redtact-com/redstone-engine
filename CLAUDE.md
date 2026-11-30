@@ -25,6 +25,9 @@
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo clippy -p rse-core -p rse-engine -p rse-cli --all-targets --features rse-core/trace,rse-engine/trace,rse-cli/trace -- -D warnings
+cargo test -p rse-core -p rse-engine -p rse-cli --features rse-core/trace,rse-engine/trace,rse-cli/trace
+cargo run -p rse-cli --features trace -- golden check conformance/golden.tsv conformance/fixtures/*.json
 cargo build -p rse-wasm --target wasm32-unknown-unknown --release
 npm ls --all
 npm test
@@ -33,6 +36,12 @@ npm run build:web
 npm run e2e
 ```
 
+- trace (事象の記録と順序の指紋) は既定にも配る版にも入れない。trace ありは上の 3 つの crate だけを `-p` で選んで組む (lint もテストも。
+  trace の feature の中のコードは、trace なしの clippy では見られない)
+  (`--workspace` に trace を入れると、feature の合流で rse-wasm に混ざり、rse-wasm が組めなくなる。docs/architecture.md §3)。
+- golden (conformance/golden.tsv) は、全 fixture の毎 tick の順序の指紋と状態の要約。**golden を変える PR は挙動の変更として扱い、典拠のメモの節を PR の本文に書く** (19 §4.4)。
+  書き直しは `golden write` (同じ引数)。fixture を足した時も書き直す。`--features trace` を外した `golden check` は状態の要約の列だけを比べる (CI は両方回す)。
+  事象の列は `cargo run -p rse-cli --features trace -- events conformance/fixtures/<名前>.json` で JSON に出る (取るのは fixture の JSON の道筋)。
 - `npm ls --all` は、node_modules に入っている版を package.json (ルートと各依存) の要求と比べ、要求に版が合わない invalid・要求された物が入っていない missing があれば exit 1 になる
   (package-lock.json は読まない。extraneous は印が出るだけで exit 0)。CI の js の job でも `npm ci` の後に回す。
   vite はルートの 1 つ (vitest と apps/web が同じ物を使う)。上げる時は、ルートと apps/web の devDependencies の vite を一緒に上げる (#23)。
@@ -53,3 +62,5 @@ npm run e2e
 
 - コメント・docs・コミットのメッセージ・PR の本文は日本語で書く。
 - 仮に置いた所は `UNVERIFIED` の印を付け、PR の本文に書く。
+  - メモの [要実機] は `UNVERIFIED(V01-§2.4)` の形にし、conformance/pending-probes.json に 1 行足す (印の鍵と、答えの出ていない行は 1 対 1。答えが出た行は消さない。付録・枝番の書き方は docs/architecture.md §5。tools/unverified-ledger.test.ts が見る)。
+  - メモの [要実機] でない仮置き (手元で測る前の見積もりほか) は `UNVERIFIED:` の形で、台帳に入れない。

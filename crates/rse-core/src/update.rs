@@ -16,6 +16,9 @@ use crate::status::Status;
 use alloc::vec::Vec;
 use rse_java::{Dir, Pos};
 
+#[cfg(feature = "trace")]
+use crate::trace::Event as TraceEvent;
+
 /// NC に付いて回る「向きの文脈」(V04 §4.9)。48 個の表の添字。
 /// 既定の設定 (実験なし) では常に「無し」で、挙動に効かない。席だけ置く。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,6 +40,9 @@ pub enum Update {
         src: BlockId,
         ori: Option<Orientation>,
         moved: bool,
+        /// CU か。trace が NC と CU を分けて記録するためだけに持つ (trace の feature で組む時だけある)。
+        #[cfg(feature = "trace")]
+        output: bool,
     },
     /// 6 方向の NC。1 回の実行で 1 方向へ届け、方向が残っている間はスタックに残る。
     Multi {
@@ -171,6 +177,13 @@ impl<R: Rules> Level<R> {
         match self.updater.stack[top] {
             Update::Simple { pos, src, ori } => {
                 let state = self.world.get(pos);
+                #[cfg(feature = "trace")]
+                self.trace.record(TraceEvent::Nc {
+                    pos,
+                    state,
+                    src,
+                    moved: false,
+                });
                 R::neighbor_changed(self, pos, state, src, ori, false);
                 false
             }
@@ -180,7 +193,25 @@ impl<R: Rules> Level<R> {
                 src,
                 ori,
                 moved,
+                #[cfg(feature = "trace")]
+                output,
             } => {
+                #[cfg(feature = "trace")]
+                self.trace.record(if output {
+                    TraceEvent::Cu {
+                        pos,
+                        state,
+                        src,
+                        moved,
+                    }
+                } else {
+                    TraceEvent::Nc {
+                        pos,
+                        state,
+                        src,
+                        moved,
+                    }
+                });
                 R::neighbor_changed(self, pos, state, src, ori, moved);
                 false
             }
@@ -209,6 +240,13 @@ impl<R: Rules> Level<R> {
                 // 受け手の状態は、この時点で読む。受け手は空気でも呼ぶ。
                 let pos = center.offset(dir);
                 let state = self.world.get(pos);
+                #[cfg(feature = "trace")]
+                self.trace.record(TraceEvent::Nc {
+                    pos,
+                    state,
+                    src,
+                    moved: false,
+                });
                 R::neighbor_changed(self, pos, state, src, ori, false);
                 (after as usize) < Dir::NC_ORDER.len()
             }
@@ -242,6 +280,14 @@ impl<R: Rules> Level<R> {
         if flags.has(UpdateFlags::SKIP_SHAPE_UPDATE_ON_WIRE) && state.behavior() == Behavior::Wire {
             return;
         }
+        #[cfg(feature = "trace")]
+        self.trace.record(TraceEvent::Su {
+            pos,
+            state,
+            dir,
+            src: other_pos,
+            src_state: other,
+        });
         let next = R::update_shape(self, pos, state, dir, other_pos, other);
         if next == state {
             return;
@@ -286,6 +332,8 @@ impl<R: Rules> Level<R> {
             src,
             ori,
             moved,
+            #[cfg(feature = "trace")]
+            output: false,
         });
     }
 
@@ -332,15 +380,29 @@ impl<R: Rules> Level<R> {
             let near = pos.offset(dir);
             let state = self.world.get(near);
             if state.behavior() == Behavior::Comparator {
-                self.neighbor_changed_with_state(state, near, src, None, false);
+                self.output_signal_changed(state, near, src);
             } else if state.is_conductor() {
                 let far = near.offset(dir);
                 let state = self.world.get(far);
                 if state.behavior() == Behavior::Comparator {
-                    self.neighbor_changed_with_state(state, far, src, None, false);
+                    self.output_signal_changed(state, far, src);
                 }
             }
         }
+    }
+
+    /// CU を受け手 1 つへ届ける。積んだ時点の状態を持たせた NC と同じ形で、向きの文脈は無し・ピストンで動いたかは偽
+    /// (V04 §4.8)。trace は、これを CU として記録する。
+    pub(crate) fn output_signal_changed(&mut self, state: StateId, pos: Pos, src: BlockId) {
+        self.add_update(Update::Full {
+            state,
+            pos,
+            src,
+            ori: None,
+            moved: false,
+            #[cfg(feature = "trace")]
+            output: true,
+        });
     }
 
     /// 上限で最初に捨てた更新の座標 (V18 §7.4)。
@@ -507,6 +569,51 @@ mod tests {
         assert_eq!(centers.len(), 24);
         assert!(centers[..12].iter().all(|p| near(a, *p)));
         assert!(centers[12..].iter().all(|p| near(b, *p)));
+    }
+
+    // 同じ層の先入れ先出しは、更新の形によらない。受け手の口の中で 6 方向の NC・状態を持たせた NC・受け手 1 つの NC・
+    // CU の順に積むと、その順に走る (6 方向の NC は 6 件を走り切ってから次へ進む。V04 §4.4)。
+    #[test]
+    fn same_layer_keeps_the_order_across_update_forms() {
+        let mut lv = level();
+        let lamp = block::REDSTONE_LAMP.default_state();
+        let (c, a, b, d) = (
+            Pos::new(10, 0, 0),
+            Pos::new(20, 0, 0),
+            Pos::new(30, 0, 0),
+            Pos::new(40, 0, 0),
+        );
+        for pos in [a, b, d] {
+            lv.set_state_raw(pos, lamp);
+        }
+        lv.rules.on_nc.insert(
+            P,
+            vec![
+                Act::UpdateNeighbors(c, block::REDSTONE_LAMP),
+                Act::NcWithState(lit_lamp(), a),
+                Act::Nc(b, block::REDSTONE_LAMP),
+                Act::Cu(lit_lamp(), d),
+            ],
+        );
+        lv.neighbor_changed(P, block::STONE, None);
+        let mut expect = vec![P];
+        expect.extend(Dir::NC_ORDER.map(|dir| c.offset(dir)));
+        expect.extend([a, b, d]);
+        let receivers: Vec<Pos> = lv
+            .rules
+            .log
+            .iter()
+            .filter_map(|e| match e {
+                Ev::Nc { pos, .. } | Ev::NcState { pos, .. } => Some(*pos),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(receivers, expect);
+        // 状態を持たせた NC と CU は、積んだ時の状態 (点いたランプ) で呼ばれる。
+        assert!(lv.rules.log.contains(&Ev::NcState {
+            pos: d,
+            state: lit_lamp()
+        }));
     }
 
     // SU の受け手が別の状態を返すと、フラグから 1 を落として書く。NC は出ず、SU は続く (V04 §5.3)。

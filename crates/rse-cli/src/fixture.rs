@@ -31,7 +31,7 @@
 //! - wasm の実行器 (packages/engine-js/test/fixture.ts) も、同じ物を同じ文で断る。
 
 use rse_engine::rse_core::input::{MarkedInput, sort_by_section};
-use rse_engine::{Config, Input, InputSection, Pos, StateId, Status, new_world};
+use rse_engine::{Config, Input, InputSection, Pos, StateId, Status, World, new_world};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -339,6 +339,12 @@ impl Fixture {
     /// `ticks` を超える tick は、読んだ時でなく、ここで盤面を置く前に断る。回す所で確かめるので、
     /// 読んだ後に写しを変えた試験でも、tick の繰り返しが届かない入力と期待を黙って残さない。
     pub fn run(&self) -> Result<Report, String> {
+        self.run_observed(|_, _| {})
+    }
+
+    /// [`Fixture::run`] と同じに回し、毎 tick、状態を読む時点 (tick t の相と、tick t の入力の後) で
+    /// `observe` を呼ぶ。golden (crate::golden) が、その tick の事象の列と状態の要約を取る。
+    pub fn run_observed(&self, mut observe: impl FnMut(u32, &mut World)) -> Result<Report, String> {
         self.check_ticks()?;
         let mut world = new_world(Config::default());
         // 期待の盤面。領域の全マスを空気で埋め、初めの盤面を載せる。
@@ -381,6 +387,7 @@ impl Fixture {
             if !status.is_ok() {
                 report.statuses.push((t, status));
             }
+            observe(t, &mut world);
             for (tick, changes) in &self.expect {
                 if *tick != t {
                     continue;

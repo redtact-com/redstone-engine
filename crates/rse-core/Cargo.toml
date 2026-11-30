@@ -8,3 +8,8 @@ publish.workspace = true
 
 [dependencies]
 rse-java = { path = "../rse-java" }
+
+[features]
+# 実行した操作の列と順序の指紋 (src/trace.rs。19 §4.4)。既定にも配る版にも入れない (docs/architecture.md §3)。
+# rse-engine の trace と rse-cli の trace が、これを入れる
+trace = []

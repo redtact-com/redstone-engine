@@ -25,13 +25,17 @@ npm run dev
 
 ## 使い方
 
-1. 道具 (レバー・ボタン・ダスト・ランプ・消しゴム) を選び、盤面 (真上からの 2D) を左クリックで置く。右クリックで消す。右ドラッグでパンする。レバーとボタンは床置き
+1. 道具 (レバー・ボタン・ダスト・ランプ・石・消しゴム) を選び、盤面 (真上からの 2D) を左クリックで置く。右クリックで消す。右ドラッグでパンする
+   - レバーとボタンは、置く前に向きを選ぶ。棚の「向き (R)」か R キーで、床置き → 壁付きの北 → 東 → 南 → 西と回る (矢印は 2D での向き。北が上)。
+     壁付きは、向きの逆側の隣のブロック (石ほか) に付く。支えの無い向きでは置かれず、理由が状態の行に出る
 2. 「開始」で 3D になる。レバーを押すと入る・切れる。石のボタンを押すと入り、20 tick 後に戻る (押されている間に押しても延びない)
 3. 「+1 tick」で 1 tick 進める。「連続」で進め続け、「止める」で止める
 4. 「編集に戻る」で 2D の設計図に戻る (動かした盤面は残さない)
 
 テクスチャは、実行時に GitHub のリポから取る (取得先は docs/ip-policy.md §2。この repo は同梱しない)。
-取れなければ、ブロックごとの単色の立方体で描く。その時は、ランプの点灯とダストの強さが絵に出ず、2D ではダストの形も出ない。
+取れなければ、ブロックごとの単色の立方体で描く。どの状態も同じ立方体なので、ランプの点灯・ダストの強さと形・レバーの向きは、
+2D でも 3D でも絵に出ない。
+2D では、置いた石 (y=1) が床の石と同じ絵になり、見分けにくい (テクスチャがあってもなくても)。
 
 ## 置き場
 
@@ -40,9 +44,9 @@ npm run dev
 | crates/ | Rust のエンジン (rse-java・rse-core・rse-blocks-*・rse-engine・rse-wasm・rse-cli) |
 | packages/ | TS のパッケージ (engine-js・board・view-3d) |
 | apps/web | Web のアプリ |
-| conformance/ | 正解の fixture |
+| conformance/ | 正解の fixture と [要実機] の台帳 |
 | e2e/ | e2e (Playwright。本番の束に対して回す) |
-| tools/ | 見張りの試験 (IP・型・PR の画像の大きさ) と、動作 GIF の道具 |
+| tools/ | 見張りの試験 (IP・型・追跡ファイルの大きさ・[要実機] の台帳) と、その手伝い・動作 GIF の道具 |
 | docs/ | 作りの決まり (architecture.md)・wasm の窓口 (wasm-abi.md)・著作権の運用 (ip-policy.md) |
 | .github/pr-assets | PR の本文に貼る画像 (消すと過去の PR の画像が壊れる) |
 
@@ -57,6 +61,9 @@ npm run dev
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo clippy -p rse-core -p rse-engine -p rse-cli --all-targets --features rse-core/trace,rse-engine/trace,rse-cli/trace -- -D warnings
+cargo test -p rse-core -p rse-engine -p rse-cli --features rse-core/trace,rse-engine/trace,rse-cli/trace
+cargo run -p rse-cli --features trace -- golden check conformance/golden.tsv conformance/fixtures/*.json
 cargo build -p rse-wasm --target wasm32-unknown-unknown --release
 npm ci
 npm ls --all
@@ -67,6 +74,7 @@ npx playwright install --only-shell chromium   # 初めての時と、@playwrigh
 npm run e2e
 ```
 
+- trace (事象の記録と順序の指紋) は、使う 3 つの crate だけを選んで組む。golden (conformance/golden.tsv) の決まりと書き直し方は CLAUDE.md の「確かめるコマンド」と docs/architecture.md §6 にある。
 - e2e は本番の束 (vite preview) を立て、chromium で回す。手元の外への取得は全部塞ぐので、いつも単色の簡易表示で描く。
 - e2e のポート (既定 4330) が使われていたら、`E2E_PORT=<番号> npm run e2e` で回す。前に立てたサーバは使わない。
 - 動作 GIF の撮り直しは `npm run demo-gif` (手元だけ。テクスチャの取れる所で撮る)。台本は `-- --scenario <名前>` で選ぶ (lamp-off-delay・stone-button。既定は lamp-off-delay)。GIF は PR の本文に貼る物で、ここには載せない。

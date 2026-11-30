@@ -63,6 +63,9 @@ pub struct Level<R: Rules> {
     pub(crate) sky_darken_input: i32,
     /// 前に取り出した後に立った状態コード。
     pub(crate) status: Status,
+    /// 実行した操作の記録 (trace の feature で組む時だけある。[`crate::trace`])。
+    #[cfg(feature = "trace")]
+    pub(crate) trace: crate::trace::Trace,
 }
 
 impl<R: Rules> Level<R> {
@@ -81,6 +84,8 @@ impl<R: Rules> Level<R> {
             sky_darken: 0,
             sky_darken_input: 0,
             status: Status::OK,
+            #[cfg(feature = "trace")]
+            trace: crate::trace::Trace::new(),
         }
     }
 

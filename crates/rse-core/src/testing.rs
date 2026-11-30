@@ -103,8 +103,12 @@ pub enum Act {
     Schedule(Pos, BlockId, i32, TickPriority),
     Event(Pos, BlockId, i32, i32),
     UpdateNeighbors(Pos, BlockId),
+    /// 受け手 1 つへの NC を積む。
+    Nc(Pos, BlockId),
     /// 状態を持たせた NC を積む。
     NcWithState(StateId, Pos),
+    /// CU を受け手 1 つへ積む (届け先の判定を通さない。送り元は石)。
+    Cu(StateId, Pos),
     /// 予約 tick の 2 つの問い合わせを記録する。
     Query(Pos, BlockId),
     /// ゲーム時刻と handling_tick を記録する。
@@ -203,9 +207,11 @@ fn run(lv: &mut Level<Probe>, acts: Option<Vec<Act>>) -> bool {
                 lv.block_event(pos, kind, a, b);
             }
             Act::UpdateNeighbors(pos, src) => lv.update_neighbors_at(pos, src, None),
+            Act::Nc(pos, src) => lv.neighbor_changed(pos, src, None),
             Act::NcWithState(state, pos) => {
                 lv.neighbor_changed_with_state(state, pos, block::STONE, None, false)
             }
+            Act::Cu(state, pos) => lv.output_signal_changed(state, pos, block::STONE),
             Act::Query(pos, kind) => {
                 let ev = Ev::Query {
                     pos,

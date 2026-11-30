@@ -75,6 +75,11 @@ impl BlockEvents {
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
+
+    /// 待っているイベントを、配る順 (挿入順) で返す。
+    pub fn iter(&self) -> impl Iterator<Item = &BlockEvent> {
+        self.queue.iter()
+    }
 }
 
 impl<R: Rules> Level<R> {
@@ -87,6 +92,11 @@ impl<R: Rules> Level<R> {
     /// 待っているブロックイベントの数。
     pub fn pending_block_events(&self) -> usize {
         self.events.len()
+    }
+
+    /// 待っているブロックイベントを、配る順で返す。読むだけで、挙動には使わない (状態の要約が読む)。
+    pub fn block_event_queue(&self) -> impl Iterator<Item = BlockEvent> + '_ {
+        self.events.iter().copied()
     }
 
     /// ブロックイベントの相 (V03 §4.2。ServerLevel.runBlockEvents)。空になるまで、先頭から 1 件ずつ回す。
@@ -110,7 +120,19 @@ impl<R: Rules> Level<R> {
             delivered += 1;
             let state = self.world.get(event.pos);
             if state.block() == event.block {
-                R::block_event(self, event.pos, state, event.a, event.b);
+                // 処理の関数の戻り値は trace だけが読む (V03 §7.2 の 3)。記録は呼ぶ直前で、戻り値は後から書き足す。
+                #[cfg(feature = "trace")]
+                let at = self.trace.record(crate::trace::Event::BlockEvent {
+                    pos: event.pos,
+                    state,
+                    a: event.a,
+                    b: event.b,
+                    handled: false,
+                });
+                let handled = R::block_event(self, event.pos, state, event.a, event.b);
+                #[cfg(feature = "trace")]
+                self.trace.set_handled(at, handled);
+                let _ = handled;
             }
         }
     }

@@ -1,17 +1,35 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
-  BOARD_BOUNDS, EDIT_Y, FLOOR_STATE, FLOOR_Y, PLACE_STATES, TOOLS,
-  applyChanges, blockNamesOf, cellKey, cellsToLoad, createBoard, isAllOff, isEditable, isSameBlock,
-  type Board, type CellChange,
+  BOARD_BOUNDS, EDIT_Y, FLOOR_STATE, FLOOR_Y, ORIENTATIONS, TOOLS,
+  applyChanges, blockNamesOf, cellKey, cellsToLoad, createBoard, defaultOrientation, isAllOff, isEditable, isSameBlock,
+  isSamePlacement, nextOrientation, placeState, supportSideOf,
+  type Board, type CellChange, type Orientation, type PlaceTool,
 } from '../src/index'
 
 const LEVER_OFF = 'lever[face=floor,facing=north,powered=false]'
 const LEVER_ON = 'lever[face=floor,facing=north,powered=true]'
-const BUTTON = (name: string, powered: boolean) => `${name}[face=floor,facing=north,powered=${powered}]`
 const DUST_DOT = 'redstone_wire[east=none,north=none,power=0,south=none,west=none]'
 const DUST_LINE = (power: number) => `redstone_wire[east=side,north=none,power=${power},south=none,west=side]`
 const LAMP = (lit: boolean) => `redstone_lamp[lit=${lit}]`
+const WALL = (facing: string, powered = false) => `lever[face=wall,facing=${facing},powered=${powered}]`
+/** レバーとボタンの状態 (プロパティは face・facing・powered。V09 §3.1) */
+const SWITCH = (name: string, face: string, facing: string, powered = false) => `${name}[face=${face},facing=${facing},powered=${powered}]`
+const BUTTON_OFF = SWITCH('stone_button', 'floor', 'north')
+
+/** 置く道具 (消しゴムのほか) */
+const PLACE_TOOLS: readonly PlaceTool[] = ['lever', 'button', 'dust', 'lamp', 'stone']
+/** 向きのある道具と、そのブロックの名前と、その素子を床置きで持つ fixture */
+const ATTACHED: readonly { readonly tool: 'lever' | 'button'; readonly name: string; readonly fixtures: readonly string[] }[] = [
+  { tool: 'lever', name: 'lever', fixtures: ['lever-wire-lamp', 'lamp-off-delay'] },
+  { tool: 'button', name: 'stone_button', fixtures: ['stone-button'] },
+]
+/** 向きを持たない道具の置きたい状態 */
+const FIXED: Readonly<Record<Exclude<PlaceTool, 'lever' | 'button'>, string>> = { dust: DUST_DOT, lamp: LAMP(false), stone: 'stone' }
+const o = (face: Orientation['face'], facing: Orientation['facing']): Orientation => ({ face, facing })
+/** 置ける状態の全部 (向きの候補ごと) */
+const ALL_PLACE_STATES: readonly string[] = PLACE_TOOLS.flatMap(t =>
+  ORIENTATIONS[t].length === 0 ? [placeState(t)] : ORIENTATIONS[t].map(x => placeState(t, x)))
 
 /** 床の盤面に、y=1 のマスを足した物 */
 function boardWith(cells: Record<string, string>): Board {
@@ -221,22 +239,84 @@ describe('エンジンへ読み込む列 (cellsToLoad)', () => {
 })
 
 describe('道具ごとの置きたい状態', () => {
-  it('道具はレバー・ボタン・ダスト・ランプ・消しゴムの順で、置く道具は状態の文字列を持つ', () => {
-    expect(TOOLS).toEqual(['lever', 'button', 'dust', 'lamp', 'eraser'])
-    expect(PLACE_STATES).toEqual({ lever: LEVER_OFF, button: BUTTON('stone_button', false), dust: DUST_DOT, lamp: LAMP(false) })
-    expect(Object.isFrozen(TOOLS) && Object.isFrozen(PLACE_STATES)).toBe(true)
+  it('道具はレバー・ボタン・ダスト・ランプ・石・消しゴムの順。向きを持たない道具は、決まった状態の文字列を作る', () => {
+    expect(TOOLS).toEqual(['lever', 'button', 'dust', 'lamp', 'stone', 'eraser'])
+    for (const [t, want] of Object.entries(FIXED) as [PlaceTool, string][]) {
+      expect(placeState(t), t).toBe(want)
+      expect(placeState(t, null), t).toBe(want)
+      expect(defaultOrientation(t), t).toBeNull()
+      expect(ORIENTATIONS[t], t).toEqual([])
+    }
+    expect(Object.isFrozen(TOOLS) && Object.isFrozen(ORIENTATIONS)).toBe(true)
+    expect(PLACE_TOOLS.every(t => Object.isFrozen(ORIENTATIONS[t]) && ORIENTATIONS[t].every(Object.isFrozen))).toBe(true)
   })
 
-  it('レバーとボタンの文字列は fixture と同じ', () => {
-    for (const name of ['lever-wire-lamp', 'lamp-off-delay']) {
-      expect(fixture(name).blocks.filter(b => b.block.startsWith('lever')).map(b => b.block)).toEqual([PLACE_STATES.lever])
+  it('レバーとボタンの向きの候補は、床置き (north) → 壁付きの北 → 東 → 南 → 西。天井付けは無い (y=2 に支えを置けない)', () => {
+    for (const { tool } of ATTACHED) {
+      expect(ORIENTATIONS[tool], tool).toEqual([o('floor', 'north'), o('wall', 'north'), o('wall', 'east'), o('wall', 'south'), o('wall', 'west')])
+      expect(defaultOrientation(tool), tool).toEqual(o('floor', 'north'))
     }
-    expect(fixture('stone-button').blocks.filter(b => b.block.startsWith('stone_button')).map(b => b.block))
-      .toEqual([PLACE_STATES.button])
+    // ボタンの候補はレバーと同じ (取り付けと置いた時の状態の決め方が同じ親の物。V09 §4.1・§4.2)
+    expect(ORIENTATIONS.button).toBe(ORIENTATIONS.lever)
+  })
+
+  it('レバーとボタンは選んだ face と facing を書き、いつも切 (V09 §3.1 の値)。向きを省けば床置き (fixture と同じ文字列)', () => {
+    expect(placeState('lever')).toBe(LEVER_OFF)
+    expect(placeState('button')).toBe(BUTTON_OFF)
+    for (const { tool, name, fixtures } of ATTACHED) {
+      const floor = SWITCH(name, 'floor', 'north')
+      expect(placeState(tool), tool).toBe(floor)
+      expect(placeState(tool, null), tool).toBe(floor)
+      expect(placeState(tool, o('floor', 'north')), tool).toBe(floor)
+      for (const facing of ['north', 'east', 'south', 'west'] as const) {
+        expect(placeState(tool, o('wall', facing)), tool).toBe(SWITCH(name, 'wall', facing))
+      }
+      for (const f of fixtures) {
+        expect(fixture(f).blocks.filter(b => b.block.startsWith(`${name}[`)).map(b => b.block), f).toEqual([placeState(tool)])
+      }
+    }
+    // 棚のボタンは石のボタン。樫のボタンは状態表にあるが、棚には出さない
+    expect(ALL_PLACE_STATES.some(s => s.startsWith('oak_button'))).toBe(false)
+  })
+
+  it('候補に無い向き (天井付け・床置きの north のほか) と、向きを持たない道具への向きは RangeError', () => {
+    for (const { tool } of ATTACHED) {
+      expect(() => placeState(tool, { face: 'ceiling', facing: 'north' } as unknown as Orientation), tool).toThrow(RangeError)
+      for (const facing of ['east', 'south', 'west'] as const) expect(() => placeState(tool, o('floor', facing)), tool).toThrow(RangeError)
+      expect(() => placeState(tool, o('wall', 'up' as Orientation['facing'])), tool).toThrow(RangeError)
+    }
+    for (const t of ['dust', 'lamp', 'stone'] as const) expect(() => placeState(t, o('wall', 'north')), t).toThrow(RangeError)
+  })
+
+  it('向きを回す: 候補を 1 つずつ進め、最後の次は先頭。候補に無い向きと、向きを持たない道具は RangeError', () => {
+    for (const { tool } of ATTACHED) {
+      const seen: Orientation[] = []
+      let cur = defaultOrientation(tool)
+      for (let i = 0; i < ORIENTATIONS[tool].length; i++) {
+        if (cur === null) throw new Error(`${tool} に向きが無い`)
+        seen.push(cur)
+        cur = nextOrientation(tool, cur)
+      }
+      expect(seen, tool).toEqual(ORIENTATIONS[tool])
+      expect(cur, tool).toEqual(defaultOrientation(tool))
+      // 中身が同じなら、別の物でも同じ候補として回す
+      expect(nextOrientation(tool, o('wall', 'west')), tool).toBe(ORIENTATIONS[tool][0])
+      expect(() => nextOrientation(tool, o('floor', 'east')), tool).toThrow(RangeError)
+    }
+    for (const t of ['dust', 'lamp', 'stone'] as const) expect(() => nextOrientation(t, o('floor', 'north')), t).toThrow(RangeError)
+  })
+
+  it('支えのある側: 床置きは真下、壁付きは facing の逆 (facing は支えから離れる向き。V09 §3.1)', () => {
+    expect(supportSideOf(o('floor', 'north'))).toBe('down')
+    expect(supportSideOf(o('floor', 'east'))).toBe('down')
+    expect(supportSideOf(o('wall', 'north'))).toBe('south')
+    expect(supportSideOf(o('wall', 'east'))).toBe('west')
+    expect(supportSideOf(o('wall', 'south'))).toBe('north')
+    expect(supportSideOf(o('wall', 'west'))).toBe('east')
   })
 
   it('どれもプロパティを名前順で全部書き、minecraft: を付けない (StateTable.name の形)', () => {
-    for (const s of [...Object.values(PLACE_STATES), FLOOR_STATE]) {
+    for (const s of [...ALL_PLACE_STATES, FLOOR_STATE]) {
       expect(s.startsWith('minecraft:')).toBe(false)
       const open = s.indexOf('[')
       if (open < 0) continue
@@ -245,7 +325,7 @@ describe('道具ごとの置きたい状態', () => {
     }
   })
 
-  it('engine-js の状態表 (rse-cli の生成物) に、その名前のまま入っている。ダストとランプは既定の状態', () => {
+  it('engine-js の状態表 (rse-cli の生成物) に、その名前のまま入っている。ダストとランプと石は既定の状態', () => {
     // generated/ は `npm run build:engine` (npm test の前の pretest) が作る。import せずに JSON として読むだけ
     const url = new URL('../../engine-js/generated/states.json', import.meta.url)
     let text: string
@@ -259,41 +339,84 @@ describe('道具ごとの置きたい状態', () => {
       readonly states: { readonly name: readonly string[] }
     }
     const names = new Set(table.states.name)
-    for (const s of [...Object.values(PLACE_STATES), FLOOR_STATE, 'air']) expect(names.has(s), s).toBe(true)
+    // レバー 5・ボタン 5 (向きの候補ごと)・ダスト・ランプ・石
+    expect(ALL_PLACE_STATES).toHaveLength(13)
+    for (const s of [...ALL_PLACE_STATES, FLOOR_STATE, 'air']) expect(names.has(s), s).toBe(true)
     const defaultOf = (block: string) => {
       const b = table.blocks.find(x => x.name === block)
       if (!b) throw new Error(`状態表に ${block} が無い`)
       return table.states.name[b.defaultState]
     }
-    expect(defaultOf('redstone_wire')).toBe(PLACE_STATES.dust)
-    expect(defaultOf('redstone_lamp')).toBe(PLACE_STATES.lamp)
-    // レバーとボタンの既定は壁置き (V09 §3.1)。床置きを書いているので既定とは違う
-    expect(defaultOf('lever')).not.toBe(PLACE_STATES.lever)
-    expect(defaultOf('stone_button')).not.toBe(PLACE_STATES.button)
+    expect(defaultOf('redstone_wire')).toBe(placeState('dust'))
+    expect(defaultOf('redstone_lamp')).toBe(placeState('lamp'))
+    expect(defaultOf('stone')).toBe(placeState('stone'))
+    // レバーの既定は壁付きの north (V09 §3.1)。向きを省いた時は床置きを書くので、既定とは違う
+    expect(defaultOf('lever')).toBe(WALL('north'))
+    expect(placeState('lever')).not.toBe(defaultOf('lever'))
+    // ボタンも同じ (V09 §3.1)
+    expect(defaultOf('stone_button')).toBe(SWITCH('stone_button', 'wall', 'north'))
+    expect(placeState('button')).not.toBe(defaultOf('stone_button'))
   })
 })
 
 describe('同じブロックか (isSameBlock)', () => {
   it('ブロックの名前で比べる: 形と power の違うダストどうしは同じ (なぞるたびに置き直さない)', () => {
-    expect(isSameBlock(DUST_LINE(15), PLACE_STATES.dust)).toBe(true)
+    expect(isSameBlock(DUST_LINE(15), placeState('dust'))).toBe(true)
     expect(isSameBlock('redstone_wire[east=up,north=side,power=3,south=none,west=none]', DUST_DOT)).toBe(true)
-    expect(isSameBlock(LEVER_ON, PLACE_STATES.lever)).toBe(true)
-    expect(isSameBlock(LAMP(true), PLACE_STATES.lamp)).toBe(true)
+    expect(isSameBlock(LEVER_ON, placeState('lever'))).toBe(true)
+    expect(isSameBlock(WALL('east', true), placeState('lever'))).toBe(true)
+    expect(isSameBlock(SWITCH('stone_button', 'wall', 'east', true), placeState('button'))).toBe(true)
+    expect(isSameBlock(LAMP(true), placeState('lamp'))).toBe(true)
     expect(isSameBlock('minecraft:redstone_lamp[lit=true]', 'redstone_lamp')).toBe(true)
   })
 
   it('名前が違えば違う', () => {
-    expect(isSameBlock(DUST_DOT, PLACE_STATES.lamp)).toBe(false)
-    expect(isSameBlock(LEVER_OFF, PLACE_STATES.dust)).toBe(false)
-    expect(isSameBlock('stone', PLACE_STATES.lamp)).toBe(false)
+    expect(isSameBlock(DUST_DOT, placeState('lamp'))).toBe(false)
+    expect(isSameBlock(LEVER_OFF, placeState('dust'))).toBe(false)
+    expect(isSameBlock('stone', placeState('lamp'))).toBe(false)
+    expect(isSameBlock(placeState('stone'), LEVER_OFF)).toBe(false)
+    expect(isSameBlock(BUTTON_OFF, placeState('lever'))).toBe(false)
+    expect(isSameBlock(SWITCH('oak_button', 'floor', 'north'), placeState('button'))).toBe(false)
   })
 
   it('何も無いマス (undefined・air・cave_air・void_air) どうしは同じで、ブロックとは違う', () => {
     expect(isSameBlock(undefined, undefined)).toBe(true)
     expect(isSameBlock(undefined, 'air')).toBe(true)
     expect(isSameBlock('minecraft:cave_air', 'void_air')).toBe(true)
-    expect(isSameBlock(undefined, PLACE_STATES.dust)).toBe(false)
-    expect(isSameBlock('air', PLACE_STATES.lever)).toBe(false)
+    expect(isSameBlock(undefined, placeState('dust'))).toBe(false)
+    expect(isSameBlock('air', placeState('lever'))).toBe(false)
+  })
+})
+
+describe('置き直さずに済むか (isSamePlacement)', () => {
+  it('向きのプロパティ (face・facing) まで同じなら真。入っているかは比べない', () => {
+    expect(isSamePlacement(LEVER_ON, placeState('lever'))).toBe(true)
+    expect(isSamePlacement(WALL('south', true), placeState('lever', o('wall', 'south')))).toBe(true)
+    expect(isSamePlacement('minecraft:lever[face=wall,facing=west,powered=false]', WALL('west'))).toBe(true)
+    expect(isSamePlacement(SWITCH('stone_button', 'floor', 'north', true), placeState('button'))).toBe(true)
+    expect(isSamePlacement(SWITCH('stone_button', 'wall', 'south', true), placeState('button', o('wall', 'south')))).toBe(true)
+  })
+
+  it('向きが違えば偽 (違う向きを選んで押すと置き直す)', () => {
+    expect(isSamePlacement(LEVER_OFF, placeState('lever', o('wall', 'north')))).toBe(false)
+    expect(isSamePlacement(WALL('north'), placeState('lever', o('wall', 'east')))).toBe(false)
+    expect(isSamePlacement(WALL('north'), placeState('lever'))).toBe(false)
+    expect(isSamePlacement(BUTTON_OFF, placeState('button', o('wall', 'north')))).toBe(false)
+    expect(isSamePlacement(SWITCH('stone_button', 'wall', 'north'), placeState('button', o('wall', 'east')))).toBe(false)
+    // 向きが同じでもブロックが違えば偽 (レバーとボタン)
+    expect(isSamePlacement(LEVER_OFF, placeState('button'))).toBe(false)
+  })
+
+  it('向きを持たないブロックは名前だけで比べる。名前が違えば偽、何も無いマスどうしは真', () => {
+    expect(isSamePlacement(DUST_LINE(15), placeState('dust'))).toBe(true)
+    expect(isSamePlacement(LAMP(true), placeState('lamp'))).toBe(true)
+    expect(isSamePlacement('stone', placeState('stone'))).toBe(true)
+    expect(isSamePlacement('stone', placeState('lamp'))).toBe(false)
+    expect(isSamePlacement(LEVER_OFF, placeState('stone'))).toBe(false)
+    expect(isSamePlacement(undefined, placeState('stone'))).toBe(false)
+    expect(isSamePlacement('stone', undefined)).toBe(false)
+    expect(isSamePlacement(undefined, undefined)).toBe(true)
+    expect(isSamePlacement('air', undefined)).toBe(true)
   })
 })
 
@@ -312,8 +435,8 @@ describe('見る (名前の一覧・全部切れか)', () => {
   it('1 つでも点いていれば false (レバーとボタンの powered=true・ダストの power が 0 でない・ランプの lit=true)', () => {
     expect(isAllOff(boardWith({ '0,1,0': LEVER_ON }))).toBe(false)
     for (const name of ['stone_button', 'oak_button']) {
-      expect(isAllOff(boardWith({ '0,1,0': BUTTON(name, true) })), name).toBe(false)
-      expect(isAllOff(boardWith({ '0,1,0': BUTTON(name, false) })), name).toBe(true)
+      expect(isAllOff(boardWith({ '0,1,0': SWITCH(name, 'floor', 'north', true) })), name).toBe(false)
+      expect(isAllOff(boardWith({ '0,1,0': SWITCH(name, 'floor', 'north', false) })), name).toBe(true)
     }
     expect(isAllOff(boardWith({ '1,1,0': DUST_LINE(1) }))).toBe(false)
     expect(isAllOff(boardWith({ '1,1,0': DUST_LINE(15) }))).toBe(false)

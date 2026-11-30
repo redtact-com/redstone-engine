@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { ABI_STATUS, ENGINE_STATUS, Engine, EngineError, RustWorld, type RseExports } from '@redstone-engine/engine-js'
 import { GENERATED_DIR, loadEngineFromFiles } from '@redstone-engine/engine-js/node'
-import { applyChanges, cellKey, createBoard, type Board, type CellChange, type Tool } from '@redstone-engine/board'
+import { applyChanges, cellKey, createBoard, type Board, type CellChange, type Orientation, type Tool } from '@redstone-engine/board'
 import { PICK_PASS_THROUGH, type IsometricViewHandle } from '@redstone-engine/view-3d'
 import { pickRoleOf } from './App'
 import { PRELOAD_NAMES, type EngineSource } from './bridge'
@@ -205,6 +205,35 @@ describe('再生器 (player.ts)', () => {
     expect(createWorld).toHaveBeenCalledTimes(2)
     player.stop()
   })
+
+  // レバー (5,1,4) の南の石 (5,1,5) の先にランプ A (5,1,6)、西の石 (4,1,4) の先にランプ B (3,1,4)。
+  // 壁付きのレバーが強く入れるのは支え (facing の逆の隣) だけ (V09 §3.1・§4.1)。ランプはどちらもレバーの隣ではない
+  const cases: [Orientation['facing'], P3, P3][] = [['north', [5, 1, 6], [3, 1, 4]], ['east', [3, 1, 4], [5, 1, 6]]]
+  for (const [facing, lit, dark] of cases) {
+    it(`壁付きのレバー (${facing}) を開始の後に入れると、支えの石だけが強く入り、その先のランプ (${lit.join(',')}) だけが点く`, async () => {
+      const editor = new Editor(fileSource())
+      await editor.ready()
+      const wall: Orientation = { face: 'wall', facing }
+      const parts: [Tool, P3][] = [['stone', [5, 1, 5]], ['stone', [4, 1, 4]], ['lamp', [5, 1, 6]], ['lamp', [3, 1, 4]]]
+      for (const [tool, pos] of parts) {
+        expect(editor.edit(tool, ...pos)).toBe('changed')
+      }
+      expect(editor.edit('lever', 5, 1, 4, wall)).toBe('changed')
+      const design = editor.board
+      editor.dispose()
+      expect(design.blocks.get(cellKey(5, 1, 4))).toBe(`lever[face=wall,facing=${facing},powered=false]`)
+
+      const player = await started(new Player({ engine: async () => engine }), design)
+      player.use(5, 1, 4)
+      player.step()
+      const board = player.getSnapshot().board as Board
+      expect(board.blocks.get(cellKey(5, 1, 4))).toBe(`lever[face=wall,facing=${facing},powered=true]`)
+      expect(board.blocks.get(cellKey(...lit))).toBe('redstone_lamp[lit=true]')
+      expect(board.blocks.get(cellKey(...dark))).toBe('redstone_lamp[lit=false]')
+      expect(player.getSnapshot().status).toBe(0)
+      player.stop()
+    })
+  }
 
   it('動かしている間の開始は false で、世界も tick もそのまま', async () => {
     const design = await designOf(readFixture('lever-wire-lamp'))

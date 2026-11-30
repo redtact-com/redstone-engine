@@ -14,7 +14,7 @@
 //   (簡易表示では、ランプの点灯もダストの強さも絵に出ない)。e2e と違い、手元の外を塞がない
 // - 台本の中で、盤面を窓口で確かめ、外れたら止める (絵だけ撮って中身が違う GIF を作らない)
 // - 台本は `--scenario` で選ぶ (下の SCENARIOS。#34)。待つ tick の数は、どれも fixture の inputs と expect から作る
-//   - lamp-off-delay (既定): レバー → ダスト 6 → ランプ。入れて点く → 戻す → +1 tick ずつ消えるまで。
+//   - lamp-off-delay (既定): 石 → 向きを選んだ壁付きのレバー → ダスト 6 → ランプ。入れて点く → 戻す → +1 tick ずつ消えるまで。
 //     消えるまでの tick の数は、fixture lamp-off-delay の、レバーを戻した tick からランプが消える tick まで
 //   - stone-button: 石のボタン → ダスト 6 → ランプ。押して点く → 押されている間にもう一度押す (延びない) → +1 tick ずつ、
 //     ボタンが戻るまで → ランプが消えるまで。ボタンが戻るまでの tick の数は、fixture stone-button の、押した tick からボタンが
@@ -47,17 +47,26 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const WIDTH = 900
 const HEIGHT = 720
 
-/** 回路: レバー (ボタンの台本ではボタン) → ダスト 6 → ランプ を、盤面の真ん中の列 (z=7) に置く */
+/**
+ * 回路: 壁付きのレバー (ボタンの台本では床置きのボタン) → ダスト 6 → ランプ を、盤面の真ん中の列 (z=7) に置く (#31・#34)。
+ * レバーは北の石 (z=6) に付けた南向き (支えは facing の逆の隣。V09 §3.1)。3D の既定のカメラは南西から見るので、
+ * 石はレバーの向こうにあり、押す点を隠さない
+ */
 const Z = 7
 const LEVER_X = 3
 const LAMP_X = 10
+/** レバーの支えの石 */
+const STONE = [LEVER_X, 1, Z - 1]
+/** レバーの置きたい状態 (棚の向きを R で 3 回回す: 床置き → 北 → 東 → 南) */
+const LEVER_FACING = 'south'
+const LEVER_OFF = `lever[face=wall,facing=${LEVER_FACING},powered=false]`
 /**
  * ボタンの台本の回路は、レバーの台本より 2 マス東 (x=5〜12) に置く。3D で 2 回寄ると、手前の西の端が画面の外へ寄っていくので、
  * 東へずらして収める (床の石の上の石のボタンは小さく、色も床と同じなので、2 回寄らないと見えない)
  */
 const BUTTON_X = LEVER_X + 2
 const BUTTON_LAMP_X = LAMP_X + 2
-/** ボタンの台本の、棚の「ボタン」が置く状態 (packages/board の PLACE_STATES.button と同じ。床置き・north) */
+/** ボタンの台本の、棚の「ボタン」が置く状態 (packages/board の placeState('button') と同じ。床置きの north で、向きは回さない) */
 const BUTTON_OFF = 'stone_button[face=floor,facing=north,powered=false]'
 /** ボタンの台本で、押されている間にもう一度押す tick (押した後の tick の数) */
 const PRESS_AGAIN_AT = 10
@@ -304,19 +313,32 @@ async function zoomTo(page, cells, { deltaY, share = null, steps = 30, margin = 
   if (out.length > 0) throw new Error(`寄ると canvas からはみ出る: ${out.map(c => `(${c.join(',')})`).join(' ')}`)
 }
 
-/** 最初の画面 → 2D で置く → 開始 (3D) → レバーを入れて点く → 戻す → +1 tick ずつ消えるまで */
+/** 最初の画面 → 2D を回路の範囲に寄せる → 石を置き、向きを選んで壁付きのレバーを置く → ダスト・ランプ → 開始 (3D) → 寄る → レバーを入れて点く → 戻す → +1 tick ずつ消えるまで */
 async function scenario({ page, shot, delay }) {
   const lever = [LEVER_X, 1, Z]
   const lamp = [LAMP_X, 1, Z]
   const dusts = []
   for (let x = LEVER_X + 1; x < LAMP_X; x++) dusts.push([x, 1, Z])
 
-  await shot('最初の画面', 1200)
+  await shot('最初の画面', 1000)
+  // 2D を回路の範囲 (支えの石・レバー・ダスト 6・ランプ。x=3〜10) に寄せる。wheel の 1 回は寄りが 0.9 倍
+  await zoomTo(page, [STONE, lever, ...dusts, lamp], { deltaY: -100, share: 0.4 })
 
+  await page.getByTestId('tool-stone').click()
+  await clickCell(page, STONE)
+  await check(page, '石を置く', 'designAt', STONE, s => s === 'stone')
+  await shot('石', 600)
   await page.getByTestId('tool-lever').click()
+  await shot('レバー (床置き)', 700)
+  for (const facing of ['north', 'east', 'south']) {
+    await page.keyboard.press('r')
+    const got = await page.getByTestId('btn-orientation').getAttribute('data-facing')
+    if (got !== facing) throw new Error(`R で回した向き: ${got} (${facing} のはず)`)
+    await shot(`向き ${facing}`, facing === LEVER_FACING ? 900 : 500)
+  }
   await clickCell(page, lever)
-  await check(page, 'レバーを置く', 'designAt', lever, s => s?.startsWith('lever[') === true && s?.includes('powered=false') === true)
-  await shot('レバー', 500)
+  await check(page, 'レバーを置く', 'designAt', lever, s => s === LEVER_OFF)
+  await shot('レバー', 700)
   await page.getByTestId('tool-dust').click()
   for (const pos of dusts) {
     await clickCell(page, pos)
@@ -334,17 +356,21 @@ async function scenario({ page, shot, delay }) {
   await page.locator('[data-mode="run"]').waitFor()
   await page.getByTestId('tick-counter').filter({ hasText: /^tick 0$/ }).waitFor()
   await check(page, '開始', 'runAt', lamp, s => s === 'redstone_lamp[lit=false]')
-  await shot('開始 (3D)', 1200)
+  await shot('開始 (3D)', 800)
+  // 3D も少し寄る (wheel の deltaY -30 の 1 回で、距離が 1.5 縮む)。開始の 3D は 2D の距離を引き継ぐ (view-3d の useCamera) ので、
+  // 2D をもっと寄せると 3D も近くなり、手前の西の端 (石とレバー) が外に出る (zoomTo が止める)
+  await zoomTo(page, [STONE, lever, ...dusts, lamp], { deltaY: -30, steps: 1 })
+  await shot('寄る (3D)', 900)
 
   await clickCell(page, lever)
-  await check(page, 'レバーを入れる', 'runAt', lever, s => s?.includes('powered=true') === true)
+  await check(page, 'レバーを入れる', 'runAt', lever, s => s === LEVER_OFF.replace('powered=false', 'powered=true'))
   await check(page, 'ランプが点く', 'runAt', lamp, s => s === 'redstone_lamp[lit=true]')
   await check(page, 'ランプが点く (描く側)', 'drawnAt', lamp, s => s === 'redstone_lamp[lit=true]')
   await check(page, 'レバーの隣のダスト', 'runAt', dusts[0], s => s?.includes('power=15') === true)
   await shot('レバーを入れる → ランプが点く', 1600)
 
   await clickCell(page, lever)
-  await check(page, 'レバーを戻す', 'runAt', lever, s => s?.includes('powered=false') === true)
+  await check(page, 'レバーを戻す', 'runAt', lever, s => s === LEVER_OFF)
   await check(page, 'レバーを戻した直後', 'runAt', lamp, s => s === 'redstone_lamp[lit=true]')
   await shot('レバーを戻す', 900)
 

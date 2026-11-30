@@ -5,24 +5,41 @@
  * - 編集の間は設計図を `board` の props で渡す。動かす間は開始の盤面 (`opened`) を渡したままにし、変化は再生器が
  *   `viewRef.applyChanges` へ同期で渡す (main.tsx)
  * - 押せる物は状態表の振る舞いが `Lever` か `Button` の状態だけ (`pickRoleOf`)。`preloadNames` は最初から渡す
+ * - 向きのある道具 (レバーとボタン) は、置く前に棚の「向き」(`btn-orientation`) か R キーで向きを回す (#28 の決め事 5)。
+ *   向きは道具ごとに覚え、今の向きを棚に出す。矢印は真上の 2D での向き (北が画面の上。x が右・z が下)。
+ *   R は編集の間だけ受け、Ctrl・Alt・Meta つき (再読み込みほか) と、押したままの繰り返しは受けない
  * - 開始が準備を待つ間 (starting) も「編集に戻る」を出し、待っている開始を取り消せる。盤面を押されたら理由を状態の行に出す
  * - ボタンと tick の表示に data-testid、エンジンの準備と状態コードに data 属性を付ける (7 本目の e2e が使う)
  * - 画面の流れは redstone-sim の app/src/EditorPage.tsx を参考にした (編集は 2D・動かす時は 3D・開始・連続 100 ms・編集に戻る)
  */
 
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type * as React from 'react'
-import { EDIT_Y, TOOLS, type PickRoleFn, type Pos3, type Tool } from '@redstone-engine/board'
+import {
+  EDIT_Y, TOOLS, defaultOrientation, nextOrientation,
+  type Facing, type Orientation, type PickRoleFn, type PlaceTool, type Pos3, type Tool,
+} from '@redstone-engine/board'
 import type { StateTable } from '@redstone-engine/engine-js'
 import { IsometricView, pickRoleFrom, type IsometricViewHandle } from '@redstone-engine/view-3d'
 import { PRELOAD_NAMES } from './bridge'
-import { TOOL_LABELS, type Editor, type EngineState } from './editor'
+import { TOOL_LABELS, orientationLabel, type Editor, type EngineState } from './editor'
 import type { Player } from './player'
 
 /** 非公式の一文 (docs/ip-policy.md §3。tools/ip-hygiene.test.ts が、この文が apps/web にあることを見る) */
 export const DISCLAIMER = '非公式。Mojang / Microsoft とは無関係'
 
 const ENGINE_LABELS: Readonly<Record<EngineState, string>> = { loading: '読み込み中', ready: '準備済み', failed: '失敗' }
+
+/** 壁付きの向きの矢印 (真上の 2D で、素子が向く側。北が画面の上) */
+const FACING_ARROWS: Readonly<Record<Facing, string>> = { north: '↑', east: '→', south: '↓', west: '←' }
+
+/** R キーで回すか (修飾つき・繰り返し・文字を打つ所への入力は受けない) */
+function isRotateKey(e: KeyboardEvent): boolean {
+  if (e.key !== 'r' && e.key !== 'R') return false
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.isComposing) return false
+  const t = e.target
+  return !(t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName)))
+}
 
 /**
  * 押せる物 (動かす時の 3D)。状態表の振る舞いが `Lever` か `Button` の状態だけを target にし、残りは描く側の素通りの一覧で分ける。
@@ -48,6 +65,9 @@ export function App({ editor, player, viewRef }: AppProps) {
   const ed = useSyncExternalStore(editor.subscribe, editor.getSnapshot)
   const pl = useSyncExternalStore(player.subscribe, player.getSnapshot)
   const [tool, setTool] = useState<Tool>('dust')
+  // 道具ごとの、選んだ向き (選んでいなければ候補の先頭)
+  const [chosen, setChosen] = useState<Readonly<Partial<Record<PlaceTool, Orientation>>>>({})
+  const orientation = tool === 'eraser' ? null : (chosen[tool] ?? defaultOrientation(tool))
 
   const running = pl.phase === 'paused' || pl.phase === 'playing'
   const board = running && pl.opened !== null ? pl.opened : ed.board
@@ -61,10 +81,32 @@ export function App({ editor, player, viewRef }: AppProps) {
         return
       }
       if (pl.phase === 'starting') player.notifyBusy()
-      else editor.edit(button === 'right' ? 'eraser' : tool, x, y, z)
+      else if (button === 'right') editor.edit('eraser', x, y, z)
+      else editor.edit(tool, x, y, z, orientation)
     },
-    [running, pl.phase, tool, editor, player],
+    [running, pl.phase, tool, orientation, editor, player],
   )
+
+  /** 今の道具の向きを 1 つ回す (向きを持たない道具では何もしない) */
+  const rotate = useCallback(() => {
+    if (tool === 'eraser') return
+    setChosen(prev => {
+      const current = prev[tool] ?? defaultOrientation(tool)
+      return current === null ? prev : { ...prev, [tool]: nextOrientation(tool, current) }
+    })
+  }, [tool])
+
+  // R キー (編集の間だけ)
+  useEffect(() => {
+    if (running) return
+    const onKey = (e: KeyboardEvent) => {
+      if (!isRotateKey(e)) return
+      e.preventDefault()
+      rotate()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [running, rotate])
 
   const onStart = useCallback(() => {
     void player.start(editor.board)
@@ -109,6 +151,17 @@ export function App({ editor, player, viewRef }: AppProps) {
                 {TOOL_LABELS[t]}
               </button>
             ))}
+            {orientation !== null && (
+              <button
+                data-testid="btn-orientation"
+                data-face={orientation.face}
+                data-facing={orientation.facing}
+                title="向きを回す (R)"
+                onClick={rotate}
+              >
+                向き (R): {orientationLabel(orientation)}{orientation.face === 'wall' ? ` ${FACING_ARROWS[orientation.facing]}` : ''}
+              </button>
+            )}
             <span style={{ flex: 1 }} />
             {ed.engine === 'failed' && (
               <button data-testid="btn-retry" onClick={() => void editor.recover().catch(() => {})}>読み直す</button>

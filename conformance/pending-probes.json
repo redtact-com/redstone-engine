@@ -1,0 +1,3 @@
+[
+  {"memo": "V01-§2.4", "at": "crates/rse-core/src/input.rs", "item": "同じ境界 (tick N の B4 と tick N+1 の B4 の間) に入ったコマンド (区間 C) とプレイヤーの操作 (区間 A) の前後。26.3 の読みでは C が先 (到着の順に依らない) だが、実機で確かめていない", "interim": "sort_by_section が同じ tick の入力を区間の順 (C が先・A が後) に安定に並べる。fixture の実行器は 1.21 の版で撮った fixture には当てず、inputs の並びのまま適用する (V01 §2.4 の残りの 2)", "probes": ["P14", "P17"], "answer": null, "simCommit": "90454ed"}
+]

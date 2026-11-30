@@ -124,7 +124,7 @@ pub struct MarkedInput {
 /// 同じ tick の入力を、区間の順に安定に並べる (19 §4.1。fixture の実行器が使う)。
 /// 同じ区間の中は、元の並びを保つ。アプリの対話の入力は並べ替えず、呼んだ順に適用する。
 ///
-/// UNVERIFIED: コマンド (C) とプレイヤーの操作 (A) の前後は [要実機] のまま (19 §4.1)。
+/// UNVERIFIED(V01-§2.4): コマンド (C) とプレイヤーの操作 (A) の前後は [要実機] のまま (19 §4.1。台帳は conformance/pending-probes.json)。
 /// ここでは V01 §2.4 の時刻順 (C が先) に並べる。
 pub fn sort_by_section(inputs: &mut [MarkedInput]) {
     inputs.sort_by_key(|i| i.section);
@@ -142,9 +142,12 @@ pub struct InputOutcome {
 impl<R: Rules> Level<R> {
     /// 入力を 1 件適用する。戻った時点で、近隣更新の連鎖は全部終わっている。
     ///
-    /// 区間の印は順を変えない (呼んだ順に適用する)。trace を入れる時に、事象へ付ける。
+    /// 区間の印は順を変えない (呼んだ順に適用する)。trace の feature で組むと、入力の事象と、
+    /// この入力の連鎖の中で記録した事象に付ける ([`crate::trace`] の「区間の印」)。
     pub fn input(&mut self, section: InputSection, input: Input) -> InputOutcome {
         let _ = section;
+        #[cfg(feature = "trace")]
+        self.trace.enter_input(section, input);
         let accepted = match input {
             Input::Use { pos } => {
                 let state = self.world.get(pos);
@@ -158,6 +161,8 @@ impl<R: Rules> Level<R> {
             // 範囲は確かめない (冒頭の注)。
             Input::Break { pos } => self.remove_block(pos, false),
         };
+        #[cfg(feature = "trace")]
+        self.trace.leave_input();
         InputOutcome {
             accepted,
             status: self.take_status(),

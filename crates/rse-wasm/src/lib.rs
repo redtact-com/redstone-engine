@@ -40,6 +40,13 @@ mod tests;
 
 pub use exports::*;
 
+// 配る版に trace を入れない (docs/architecture.md §3)。cargo の feature の合流で trace の入った rse-core が混ざると、
+// ここで組めなくなる (`cargo test --workspace --features rse-cli/trace` や、trace を既定に入れた時)。
+const _: () = assert!(
+    !rse_engine::rse_core::TRACE,
+    "配る版 (rse-wasm) に trace の feature を入れない"
+);
+
 /// 窓口の版。JS 側は読み込んだ wasm がこの版と合うかを確かめる。
 /// 関数の形・記録の並び・状態コードのビット・種類 / 区間 / 型の番号 (`input_kind`・区間の印・`load_mode`)・
 /// ハンドルの形を変えたら上げる。
