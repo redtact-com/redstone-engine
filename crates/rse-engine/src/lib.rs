@@ -432,6 +432,81 @@ mod tests {
         }
     }
 
+    /// 面に付く素子の 3 種 (レバーと、ボタン 2 種)。振り分けは、どれも同じ腕へ渡す。
+    #[cfg(feature = "redstone")]
+    const SWITCHES: [&str; 3] = ["lever", "stone_button", "oak_button"];
+
+    // 振り分けの撤去の腕: 入ったレバーとボタンを壊すと、撤去フックが自分の 6 隣 → 支えの 6 隣へ NC を出す (V09 §4.1。ボタンも
+    // 同じ。§4.2)。ランプは支えの石の先にあり、素子の 6 隣に入らない。書き込み (フラグ 3) の NC は素子の 6 隣にしか出ないので、
+    // ランプへ届くのは撤去フックの NC だけである (点いた素子を壊すと撤去フックから届くことは V15 §5.5 も書く)。
+    // ピストンの移動 (moved) の時は出さない。切れた素子を壊しても出さない。
+    #[cfg(feature = "redstone")]
+    #[test]
+    fn removing_a_powered_switch_reaches_past_its_support() {
+        for name in SWITCHES {
+            for (powered, moved) in [(true, false), (true, true), (false, false)] {
+                let case = format!("{name} powered={powered} moved={moved}");
+                let mut world = new_world(Config::default());
+                // 石 (1, 1, 0) の西に付けた素子 (支えは東の隣) と、石の東のランプ。
+                let (switch, lamp) = (Pos::new(0, 1, 0), Pos::new(2, 1, 0));
+                world.set_state_raw(switch.offset(Dir::East), block::STONE.default_state());
+                let state = format!("{name}[face=wall,facing=west,powered={powered}]");
+                world.set_state_raw(switch, parse(&state));
+                world.set_state_raw(lamp, parse("redstone_lamp[lit=true]"));
+                assert_eq!(world.has_neighbor_signal(lamp), powered, "{case}");
+                assert!(world.remove_block(switch, moved), "{case}");
+                assert_eq!(world.get_state(switch), StateId::AIR, "{case}");
+                // NC の届いたランプは、信号が無いので 4 gt の消灯を積む (V11 §4.1)。
+                let reached = world.has_scheduled_tick(lamp, block::REDSTONE_LAMP);
+                assert_eq!(reached, powered && !moved, "{case}");
+                assert!(world.take_status().is_ok(), "{case}");
+            }
+        }
+    }
+
+    // 振り分けの NC の腕: レバーとボタンは NC に反応しない。取り付けも見ない (V09 §4.1 の末尾。ボタンも neighborChanged を
+    // 持たない)。支えがフラグ 16 つきの書き込み (SU を出さない) で消えると、周りへ NC が届いても素子は残る。入っているかも、
+    // 予約の有無も変わらない。壊れるのは、次に支えの向きから SU が届いた時である。ほかの 5 方向からの SU では壊れない。
+    #[cfg(feature = "redstone")]
+    #[test]
+    fn switches_ignore_neighbor_changes_even_without_support() {
+        for name in SWITCHES {
+            for (props, support) in [
+                ("face=floor,facing=east", Dir::Down),
+                ("face=wall,facing=north", Dir::South),
+                ("face=wall,facing=west", Dir::East),
+            ] {
+                for powered in [false, true] {
+                    let case = format!("{name}[{props},powered={powered}]");
+                    let state = parse(&case);
+                    let mut world = new_world(Config::default());
+                    let switch = Pos::new(0, 1, 0);
+                    let below = switch.offset(support);
+                    world.set_state_raw(below, block::STONE.default_state());
+                    world.set_state_raw(switch, state);
+                    let quiet = UpdateFlags(UpdateFlags::ALL.0 | UpdateFlags::KNOWN_SHAPE.0);
+                    assert!(world.set_block(below, StateId::AIR, quiet), "{case}");
+                    assert_eq!(world.get_state(switch), state, "{case} 支えの書き込みの NC");
+                    world.neighbor_changed(switch, block::STONE, None);
+                    assert_eq!(world.get_state(switch), state, "{case} 直の NC");
+                    assert_eq!(world.scheduled_tick_count(), 0, "{case}");
+                    // SU は、支えの向きから届いた時だけ取り付けを見る。
+                    let shape = |world: &mut World, dir: Dir| {
+                        let other = switch.offset(dir);
+                        let flags = UpdateFlags::ALL;
+                        world.neighbor_shape_changed(dir, StateId::AIR, switch, other, flags, 8);
+                        world.get_state(switch)
+                    };
+                    for dir in Dir::ALL.into_iter().filter(|dir| *dir != support) {
+                        assert_eq!(shape(&mut world, dir), state, "{case} {dir:?} からの SU");
+                    }
+                    assert_eq!(shape(&mut world, support), StateId::AIR, "{case} 支えの SU");
+                    assert!(world.take_status().is_ok(), "{case}");
+                }
+            }
+        }
+    }
+
     // 族を外した組み立て: 族の素子は黙って動かない形にならず、UNIMPLEMENTED を返す (docs/architecture.md §3)。
     #[cfg(not(feature = "redstone"))]
     #[test]
