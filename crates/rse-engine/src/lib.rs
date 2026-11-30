@@ -95,7 +95,8 @@ impl Rules for Engine {
         // - ダストの下 (支えの判定): 運ばれた状態で判定し、世界の今の真下は読まない (V06 §4.6)。
         // - ダストの水平と上: 自分で周りを読むので、運ばれた状態は判定に使わない (V06 §4.6・§4.7)。
         // - レバー: 運ばれた状態は使わず、世界の今の支えを読む (V09 §4.1)。
-        // - リピーターの下 (足場の判定): 運ばれた状態で判定する。左右と上下の locked は、世界の今の側面を読む (V07 §4.15)。
+        // - リピーターの下 (足場の判定): 運ばれた状態で判定する (メモに無い仮置き。repeater の update_shape の注)。
+        //   左右と上下の locked は、世界の今の側面を読む (V07 §4.15)。
         let _ = (pos, dir, other_pos, other);
         match state.behavior() {
             Behavior::Inert => state,
@@ -691,7 +692,11 @@ mod tests {
     }
 
     // 読み込んだ (更新を出さずに置いた) 入ったリピーターは、前へ 15 を出す。前の石を強充電し、その先のランプが読める。
-    // 入力が無いので、NC が届けば OFF を積む。どこでも状態コードは立たない。
+    // ランプは石の先にあり、リピーターの周り 6 マスに入らない。届くのは前方更新 (前の周りの 5 件) だけである。
+    // - 使う (出力の変わらない delay の変化) でも、設置フックの前方更新が届き、読み込んだまま消えていたランプが点く (V07 §4.12)。
+    // - 入力が無いので、NC が届けば OFF を積む。
+    // - 壊すと、撤去フックの前方更新が届き、ランプが 4 gt の消灯を積む (V07 §4.13)。
+    // どこでも状態コードは立たない。
     #[cfg(all(feature = "redstone", feature = "diode"))]
     #[test]
     fn loaded_repeater_outputs_at_once() {
@@ -703,10 +708,17 @@ mod tests {
         world.set_state_raw(stone, block::STONE.default_state());
         world.set_state_raw(lamp, block::REDSTONE_LAMP.default_state());
         assert_eq!(world.direct_signal_to(stone), 15);
-        world.neighbor_changed(lamp, block::STONE, None);
+        assert!(world.has_neighbor_signal(lamp));
+        let used = world.input(InputSection::A, Input::Use { pos: repeater });
+        assert!(used.accepted && used.status.is_ok());
         assert_eq!(world.get_state(lamp).to_string(), "redstone_lamp[lit=true]");
+        assert_eq!(world.scheduled_tick_count(), 0);
         world.neighbor_changed(repeater, block::STONE, None);
-        assert_eq!(world.scheduled_tick_count(), 1);
+        assert!(world.has_scheduled_tick(repeater, block::REPEATER));
+        assert!(!world.has_scheduled_tick(lamp, block::REDSTONE_LAMP));
+        let broke = world.input(InputSection::A, Input::Break { pos: repeater });
+        assert!(broke.accepted && broke.status.is_ok());
+        assert!(world.has_scheduled_tick(lamp, block::REDSTONE_LAMP));
         assert!(world.take_status().is_ok());
     }
 

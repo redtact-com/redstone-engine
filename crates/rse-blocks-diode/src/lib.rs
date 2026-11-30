@@ -150,7 +150,7 @@ mod tests {
     use super::*;
     use crate::testing::*;
     use rse_core::state::block;
-    use rse_core::{TickPriority, UpdateFlags};
+    use rse_core::{Config, Status, TickPriority, UpdateFlags};
 
     const REPEATER: BlockId = block::REPEATER;
 
@@ -321,8 +321,8 @@ mod tests {
     // V07 §7.3 の (2): 前方更新は「1 件」と「5 件」の 2 つで更新器に渡す。
     // - 最外: 1 件目 (F) が連鎖ごと走り切ってから、5 件が始まる。F の NC の中で積んだ NC も、5 件より先に走る。
     // - 5 件は 1 つの更新で、1 件ずつ取り出される。途中の 1 件が積んだ NC は、残りより先に走る (深さ優先)。
-    // - 更新の中: 2 つとも「この層で足した分」に積まれ、今の 1 件が戻った後に、積んだ順に走る。5 件を先に渡したり、
-    //   F を 5 件とまとめて 1 つで渡したりすると、F の連鎖と 5 件の並びが変わる。
+    // - 更新の中: 2 つとも「この層で足した分」に積まれ、今の 1 件が戻った後に、積んだ順に走る。
+    // - 更新器が数えるのは 2 件 (V04 §4.3 の、上限の数え方)。1 件ずつ 6 つで渡しても届く順は同じだが、連鎖の上限で割れる。
     #[test]
     fn v07_7_3_2_front_update_is_one_then_five() {
         let nc = |pos| Ev::Nc(pos, REPEATER);
@@ -367,6 +367,24 @@ mod tests {
         expect.extend(around.map(nc));
         expect.push(mark(31));
         assert_eq!(lv.rules.take_log(), expect);
+
+        // 数え方。30 への NC が 1 件目、F が 2 件目、5 件が 3 件目。上限 3 なら全部届き、上限 2 なら 5 件がまとめて捨てられる。
+        for (limit, status) in [(3, Status::OK), (2, Status::CHAIN_LIMIT)] {
+            let mut lv = floored_with(Config {
+                max_chained_updates: limit,
+                ..Config::default()
+            });
+            put(&mut lv, P, repeater(1, false, false));
+            lv.rules
+                .on_nc(start, vec![Act::Set(P, repeater(1, false, true), quiet)]);
+            lv.neighbor_changed(start, block::STONE, None);
+            let mut expect = vec![mark(30), Ev::Place(P), nc(FRONT)];
+            if status.is_ok() {
+                expect.extend(around.map(nc));
+            }
+            assert_eq!(lv.rules.take_log(), expect, "上限 {limit}");
+            assert_eq!(lv.take_status(), status, "上限 {limit}");
+        }
     }
 
     // 足場 (V07 §3.3・§5.10): 真下の上面が RIGID。石とランプの上には立ち、空気・ダスト・レバー・リピーターの上には立たない。

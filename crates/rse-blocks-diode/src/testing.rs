@@ -207,7 +207,12 @@ pub type World = Level<Bench>;
 
 /// 石の床 (y=0) を敷いた世界。x と z は -3 から 3 まで。
 pub fn floored() -> World {
-    let mut lv = Level::new(Bench::default(), Config::default());
+    floored_with(Config::default())
+}
+
+/// 設定を替えた、石の床の世界。
+pub fn floored_with(config: Config) -> World {
+    let mut lv = Level::new(Bench::default(), config);
     for x in -3..=3 {
         for z in -3..=3 {
             put(&mut lv, Pos::new(x, 0, z), stone());

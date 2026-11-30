@@ -469,6 +469,24 @@ mod tests {
         }
     }
 
+    // tick が「点くべきか」を読むのは、書く前の 1 回だけ (V07 §4.10 の手順 2)。ON の書き込みの連鎖の中で入力が変わっても、
+    // OFF を積むかどうかは変わらない。
+    #[test]
+    fn tick_reads_the_input_before_writing() {
+        let quiet = UpdateFlags::CLIENTS | UpdateFlags::KNOWN_SHAPE;
+        for (before, expect) in [(true, vec![]), (false, vec![(P, 3, VeryHigh)])] {
+            let mut lv = bench(repeater(1, false, false), before);
+            // 前の NC が、後ろのレバーを逆にする (NC は出さない)。
+            lv.rules
+                .on_nc(FRONT, vec![Act::Set(BACK, lever(!before), quiet)]);
+            lv.schedule_tick(P, REPEATER, 1, Normal);
+            tick_only(&mut lv);
+            assert!(is_powered(lv.get_state(P)));
+            assert_eq!(lv.get_state(BACK), lever(!before));
+            assert_eq!(queue(&lv), expect, "{before}");
+        }
+    }
+
     // tick の中の OFF の予約は、優先 (前のダイオード) を見ない。いつも -2 (V07 §4.10)。
     #[test]
     fn self_off_ignores_the_diode_ahead() {
