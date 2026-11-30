@@ -568,8 +568,11 @@ describe('編集の流れ (editor.ts)', () => {
       return Math.floor((seed / 2 ** 32) * n)
     }
     const SIZE = 5
+    const HIGH = 11
     /** 手の数: 使った・なぞって通った (同じ置き方で、押し始めでない)・違う向きへ置き直した */
     const count = { used: 0, passed: 0, turned: 0 }
+    /** 盤面の端のマスで、設計図が変わった手の数 (低い側 = x か z が 0・高い側 = x か z が 15) */
+    const edge = { low: 0, high: 0 }
     const delays = new Set<string>()
     const tools = new Set<string>()
     for (let round = 0; round < 60; round++) {
@@ -592,8 +595,10 @@ describe('編集の流れ (editor.ts)', () => {
       }
       const step = vi.spyOn(RustWorld.prototype, 'step')
       const hands: string[] = []
+      // 3 本に 1 本は、窓を盤面の高い側の角 (x と z が 11〜15) に置く。残りは低い側の角 (0〜4)
+      const corner = round % 3 === 2 ? HIGH : 0
       for (let i = 0; i < 80; i++) {
-        const [x, z] = [below(SIZE), below(SIZE)]
+        const [x, z] = [corner + below(SIZE), corner + below(SIZE)]
         const here = editor.board.blocks.get(cellKey(x, 1, z)) ?? 'air'
         // リピーターのあるマスでは、4 回に 2 回は同じ向き (使う)、1 回は違う向き (置き直す)、1 回はほかのマスと同じ乱数の道具
         const facing = here.startsWith('repeater[') ? prop(here, 'facing') : undefined
@@ -610,6 +615,8 @@ describe('編集の流れ (editor.ts)', () => {
         const result = editor.edit(tool, x, 1, z, o, start)
         expect(editor.getSnapshot().status, what).toBe(0)
         expect(isAllOff(editor.board), what).toBe(true)
+        if (result === 'changed' && (x === 0 || z === 0)) edge.low++
+        if (result === 'changed' && (x === 15 || z === 15)) edge.high++
         const same = tool === 'repeater' && facing !== undefined && facing === o?.facing
         if (same && start) {
           count.used++
@@ -669,10 +676,12 @@ describe('編集の流れ (editor.ts)', () => {
       loaded.dispose()
       editor.dispose()
     }
-    // 乱数が素通りしていない: 使った・なぞって通った・向きを替えた回数・4 向き × 4 遅延の全部・全部の素子が最後の設計図に出た
+    // 乱数が素通りしていない: 使った・なぞって通った・向きを替えた回数・盤面の端の両側・4 向き × 4 遅延の全部・全部の素子が最後の設計図に出た
     expect(count.used).toBeGreaterThan(200)
     expect(count.passed).toBeGreaterThan(60)
     expect(count.turned).toBeGreaterThan(150)
+    expect(edge.low).toBeGreaterThan(400)
+    expect(edge.high).toBeGreaterThan(200)
     expect(delays.size).toBe(16)
     expect([...tools].sort()).toEqual(['lever', 'redstone_lamp', 'redstone_wire', 'repeater', 'stone', 'stone_button'])
   })

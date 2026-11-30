@@ -261,7 +261,7 @@ describe('道具ごとの置きたい状態', () => {
       expect(ORIENTATIONS[tool], tool).toEqual([o('floor', 'north'), o('wall', 'north'), o('wall', 'east'), o('wall', 'south'), o('wall', 'west')])
       expect(defaultOrientation(tool), tool).toEqual(o('floor', 'north'))
     }
-    // ボタンの候補はレバーと同じ (取り付けと置いた時の状態の決め方が同じ親の物。V09 §4.1・§4.2)
+    // ボタンの候補はレバーと同じ (取り付けと置いた時の状態の決め方が同じ親の物。V09 §3.1・§4.1)
     expect(ORIENTATIONS.button).toBe(ORIENTATIONS.lever)
   })
 

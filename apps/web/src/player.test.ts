@@ -174,8 +174,9 @@ function thrownStatus(f: () => unknown): number {
 
 describe('再生器 (player.ts)', () => {
   it('道具で組むリピーターの fixture は 12 本 (repeater-lock のほかの全部)', () => {
-    expect(REPEATER_FIXTURES).toHaveLength(12)
-    expect(REPEATER_FIXTURES).not.toContain('repeater-lock')
+    const hint = 'fixture を足したら、道具で組めるかを見る。組めるなら本数を直し、組めない物は REPEATER_FIXTURES の選ぶ条件から外す'
+    expect(REPEATER_FIXTURES, hint).toHaveLength(12)
+    expect(REPEATER_FIXTURES, hint).not.toContain('repeater-lock')
   })
 
   for (const name of ['lever-wire-lamp', 'lamp-off-delay', 'stone-button', ...REPEATER_FIXTURES]) {
