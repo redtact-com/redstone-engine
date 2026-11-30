@@ -899,7 +899,8 @@ fn abi_matches_the_engine_with_place_and_break() {
             assert_eq!(got, want.status.0, "tick {t} {input:?}");
             let after = direct.get_state(pos);
             if kind == input_kind::USE && before.behavior() == Behavior::Repeater {
-                // 遅延だけが 1 つ進む (4 の次は 1。V07 §4.14)。ほかのプロパティは変わらない。
+                // 遅延だけが 1 つ進む (V07 §4.14)。ほかのプロパティは変わらない。この列で通るのは、遅延 1 と 2 からだけで、
+                // ロック中は通らない。4 の次が 1 になることとロック中は、rse-blocks-diode の試験が見る。
                 assert!(want.accepted, "tick {t} {input:?}");
                 assert_eq!(after, before.cycle(delay), "tick {t} {input:?}");
                 turned += 1;

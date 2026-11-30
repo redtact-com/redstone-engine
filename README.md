@@ -78,7 +78,8 @@ npm run e2e
 ```
 
 - trace (事象の記録と順序の指紋) は、使う 3 つの crate だけを選んで組む。golden (conformance/golden.tsv) の決まりと書き直し方は CLAUDE.md の「確かめるコマンド」と docs/architecture.md §6 にある。
-- e2e は本番の束 (vite preview) を立て、chromium で回す。手元の外への取得は全部塞ぐので、いつも単色の簡易表示で描く。
+- e2e は本番の束 (vite preview) を立て、chromium で回す。手元の外への取得は全部塞ぐので、いつも単色の簡易表示で描く
+  (3D の当たりの 1 本だけ、描く側の JSON の取得に試験用の形を答えて、形のある絵で描く)。
 - e2e のポート (既定 4330) が使われていたら、`E2E_PORT=<番号> npm run e2e` で回す。前に立てたサーバは使わない。
 - 動作 GIF の撮り直しは `npm run demo-gif` (手元だけ。テクスチャの取れる所で撮る)。台本は `-- --scenario <名前>` で選ぶ (lamp-off-delay・stone-button・repeater。既定は lamp-off-delay)。GIF は PR の本文に貼る物で、ここには載せない。
 

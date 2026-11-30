@@ -120,7 +120,7 @@ rse-java → rse-core → rse-blocks-*  ┐
 
 | 予約を積む所 | 優先度 | 場所 | 典拠 | 固める試験 |
 |---|---:|---|---|---|
-| リピーター: 近隣更新。前の 1 マスが別のダイオード (リピーターかコンパレーター) で、その後ろか側面に入る (ON でも OFF でも) | -3 | rse-blocks-diode の repeater.rs の `check_tick_on_neighbor` と lib.rs の `should_prioritize` | V07 §4.7 | `neighbor_update_schedules_by_the_priority_table`・`priority_depends_on_the_diode_ahead` |
+| リピーター: 近隣更新。前の 1 マスが別のダイオード (リピーターかコンパレーター) で、その後ろか側面に入る (ON でも OFF でも) | -3 | rse-blocks-diode の repeater.rs の `check_tick_on_neighbor` と lib.rs の `should_prioritize` | V07 §4.7 | `neighbor_update_schedules_by_the_priority_table`・`priority_depends_on_the_diode_ahead`。コンパレーターの分は、状態表に行が無いので試験はまだ無い (26.3 の実機で確かめた。段 3 で足す)。ダイオードがこの 2 つだけであることは、rse-core の `diode_kinds` |
 | 同じ所: 上に当たらず、ON → OFF | -2 | 同上 | V07 §4.7 | 同上 |
 | 同じ所: 上に当たらず、OFF → ON | -1 | 同上 | V07 §4.7 | 同上 |
 | リピーター: 予約 tick の中で積む OFF (前のダイオードを見ない) | -2 | repeater.rs の `scheduled_tick` | V07 §4.10・§5.3 | `self_off_ignores_the_diode_ahead`・`tick_follows_the_four_row_table` |
@@ -186,7 +186,8 @@ rse-java → rse-core → rse-blocks-*  ┐
   - **golden を変える PR は挙動の変更として扱い、典拠のメモの節を本文に書く** (19 §4.4)。最適化の PR は golden を変えない。
   - golden は自分の実装の記録で、正しさは保証しない。正しさは fixture の expect で決める。fixture を足した時は、golden も書き直す。
   - trace あり・なしの組み立てが同じ golden の状態の列と合うことで、2 つの組み立ての全 fixture の毎 tick の状態の要約が同じだと確かめる (19 §4.4)。
-- e2e は手元の外への取得を起動の引数 (`--host-resolver-rules`) で全部塞ぎ、いつも簡易表示で描く。盤面の状態はテスト用の窓口から読み、
+- e2e は手元の外への取得を起動の引数 (`--host-resolver-rules`) で全部塞ぎ、いつも簡易表示で描く
+  (3D の当たりの 1 本だけ、描く側の JSON の取得に試験用の形を答えて、形のある絵で描く)。盤面の状態はテスト用の窓口から読み、
   画面の確かめは描けたかどうか (pngjs で画素を数える。基準画像は使わない) だけにする。期待は fixture の blocks と expect から作る。
   時計の回数・trap・編集の世界の読み込み (`rse_load`) の例外は、init script で wasm の書き出しを包んで数える・起こす。
   wasm の取得の失敗と、取得を止めるのは page.route。どちらもアプリに数える口や壊す口を足さない。
