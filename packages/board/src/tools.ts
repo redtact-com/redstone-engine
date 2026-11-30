@@ -165,9 +165,9 @@ export function placeState(tool: PlaceTool, o?: Orientation | null): string {
       return `${ATTACHED_NAMES[tool]}[face=${face},facing=${facing},powered=false]`
     }
     case 'repeater': {
-      const orientation = o ?? DIODE_ORIENTATIONS[0]
-      indexOf(tool, orientation)
-      return `repeater[delay=1,facing=${orientation.facing},locked=false,powered=false]`
+      const chosen = o ?? DIODE_ORIENTATIONS[0]
+      indexOf(tool, chosen)
+      return `repeater[delay=1,facing=${chosen.facing},locked=false,powered=false]`
     }
     case 'dust':
     case 'lamp':
