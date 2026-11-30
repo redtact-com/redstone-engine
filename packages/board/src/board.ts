@@ -157,12 +157,14 @@ export function blockNamesOf(board: Board): string[] {
 
 /**
  * 全部切れか (試験用)。点いている物が 1 つも無ければ true:
- * レバーは `powered=true` でない・ダストは `power` が 0 か無い・ランプは `lit=true` でない。ほかのブロックは見ない
+ * レバーとボタンは `powered=true` でない・ダストは `power` が 0 か無い・ランプは `lit=true` でない。ほかのブロックは見ない
  */
 export function isAllOff(board: Board): boolean {
   for (const state of board.blocks.values()) {
     switch (blockNameOf(state)) {
       case 'lever':
+      case 'stone_button':
+      case 'oak_button':
         if (propOf(state, 'powered') === 'true') return false
         break
       case 'redstone_wire': {

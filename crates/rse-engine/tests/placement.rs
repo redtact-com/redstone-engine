@@ -226,6 +226,71 @@ fn powered_lever_requests_are_placed_off() {
     assert_eq!(at(&world, a), "lever[face=floor,facing=north,powered=true]");
 }
 
+// ボタン (石・樫) は、レバーと同じ親の置いた時の状態を使う (V09 §4.1・§4.2): face と facing は要求のまま使い、
+// powered は要求によらず偽にする。要求の向きに支えが無ければ、別の向きを探さずに置かない。
+// 置いても予約を積まず、置いたマスのほかは何も変わらない (setPlacedBy は V04 §4.13 の上書きするクラスの表に無く、
+// 設置フックが無いことは V09 §5)。
+#[test]
+fn buttons_keep_the_requested_face_and_facing_and_are_placed_off() {
+    for name in ["stone_button", "oak_button"] {
+        let mut world = floored(5);
+        // 石の柱 (2, 1, 2) の 4 つの横・上と、床 (y=0) の下に付ける。
+        let pillar = Pos::new(2, 1, 2);
+        placed(&mut world, pillar, "stone");
+        world.drain_changes();
+        for (pos, props) in [
+            (Pos::new(2, 1, 1), "face=wall,facing=north"),
+            (Pos::new(3, 1, 2), "face=wall,facing=east"),
+            (Pos::new(2, 1, 3), "face=wall,facing=south"),
+            (Pos::new(1, 1, 2), "face=wall,facing=west"),
+            (Pos::new(2, 2, 2), "face=floor,facing=west"),
+            (Pos::new(2, -1, 2), "face=ceiling,facing=south"),
+        ] {
+            let expect = format!("{name}[{props},powered=false]");
+            placed(&mut world, pos, &format!("{name}[{props},powered=true]"));
+            assert_eq!(at(&world, pos), expect);
+            let changed: Vec<(Pos, String)> = world
+                .drain_changes()
+                .iter()
+                .map(|c| (c.pos, c.state.to_string()))
+                .collect();
+            assert_eq!(changed, [(pos, expect.clone())], "{expect}");
+            assert_eq!(world.scheduled_tick_count(), 0, "{expect}");
+        }
+        // 支えの無い向き: 北の隣 (2, 1, 0) は空気。壁の south (支えは北の隣)・壁の east (支えは西の隣)・天井 (支えは真上) は置かない。
+        // 床置きなら、真下の床が支えるので置ける。
+        let spot = Pos::new(2, 1, 0);
+        for props in [
+            "face=wall,facing=south",
+            "face=wall,facing=east",
+            "face=ceiling,facing=north",
+        ] {
+            let request = format!("{name}[{props},powered=false]");
+            assert_eq!(place(&mut world, spot, &request), REFUSED, "{request}");
+            assert_eq!(at(&world, spot), "air");
+        }
+        assert!(world.drain_changes().is_empty());
+        placed(
+            &mut world,
+            spot,
+            &format!("{name}[face=floor,facing=north,powered=false]"),
+        );
+        // ボタンの上には何も付かない (当たり判定が無く、面の支えが 18 個とも偽。V09 §3.6)。
+        let above = Pos::new(2, 2, 0);
+        for text in [
+            "stone_button[face=floor,facing=north,powered=false]",
+            LEVER_OFF,
+            "redstone_wire",
+        ] {
+            assert_eq!(
+                place(&mut world, above, text),
+                REFUSED,
+                "{name} の上に {text}"
+            );
+        }
+    }
+}
+
 // 受電した所に置いたランプは、点いた状態で置かれる。予約は積まない (V11 §4.1)。
 // 入ったレバーの横に置いたダストは、設置フックでその場で給電される (V06 §4.14)。
 #[test]

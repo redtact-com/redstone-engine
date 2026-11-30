@@ -4,6 +4,8 @@
 //! 族の関数を呼ぶ。外した族の素子は「未実装」の状態コードを返す (docs/architecture.md §3)。
 //!
 //! - 振り分けはこのファイルの match だけにある。族の crate は素子ごとの関数を持つだけで、互いを知らない。
+//! - レバーとボタンの同じ所 (信号・取り付け・置いた時の状態・形状更新・撤去。V09 §4.2 の「レバーと同じ」) は、
+//!   2 つの腕を 1 つにまとめ、族の attached の関数へ渡す。違うのは「使う」と予約 tick だけ。
 //! - フックを呼ぶ条件と順は骨格が持つ。ここは「どの素子の関数へ渡すか」だけを決める。
 //! - 族の腕には feature の条件を付ける。feature を外すと、その腕は末尾の「未実装」の腕に落ちる。
 //!   まだ族の crate が無い種類 (リピーター・ピストンほか) も、同じ腕に落ちる。
@@ -30,7 +32,7 @@ pub use rse_core::{
 };
 
 #[cfg(feature = "redstone")]
-use rse_blocks_redstone::{RedstoneRules, RedstoneState, lamp, lever, wire};
+use rse_blocks_redstone::{RedstoneRules, RedstoneState, attached, button, lamp, lever, wire};
 use rse_core::{Level, Orientation, Rules};
 
 /// 配る版の世界。
@@ -73,9 +75,9 @@ impl Rules for Engine {
             Behavior::Inert => {}
             #[cfg(feature = "redstone")]
             Behavior::Wire => wire::neighbor_changed(lv, pos, state),
-            // レバーは NC に反応しない。取り付けは SU で確かめる (V09 §4.1)。
+            // レバーとボタンは NC に反応しない。取り付けは SU で確かめる (V09 §4.1。ボタンも同じ親を使う)。
             #[cfg(feature = "redstone")]
-            Behavior::Lever => {}
+            Behavior::Lever | Behavior::Button => {}
             #[cfg(feature = "redstone")]
             Behavior::Lamp => lamp::neighbor_changed(lv, pos, state),
             _ => lv.raise(Status::UNIMPLEMENTED),
@@ -93,14 +95,14 @@ impl Rules for Engine {
         // 運ばれた相手の状態 (積んだ時点の物。V04 §5.5) を使うのは、ダストの下の腕だけ。
         // - ダストの下 (支えの判定): 運ばれた状態で判定し、世界の今の真下は読まない (V06 §4.6)。
         // - ダストの水平と上: 自分で周りを読むので、運ばれた状態は判定に使わない (V06 §4.6・§4.7)。
-        // - レバー: 運ばれた状態は使わず、世界の今の支えを読む (V09 §4.1)。
+        // - レバーとボタン: 運ばれた状態は使わず、世界の今の支えを読む (V09 §4.1)。
         let _ = (pos, dir, other_pos, other);
         match state.behavior() {
             Behavior::Inert => state,
             #[cfg(feature = "redstone")]
             Behavior::Wire => wire::update_shape(lv, pos, state, dir, other),
             #[cfg(feature = "redstone")]
-            Behavior::Lever => lever::update_shape(lv, pos, state, dir),
+            Behavior::Lever | Behavior::Button => attached::update_shape(lv, pos, state, dir),
             // ランプは形を持たない。受電は SU では決まらない (V11 §5.2)。
             #[cfg(feature = "redstone")]
             Behavior::Lamp => state,
@@ -125,7 +127,7 @@ impl Rules for Engine {
             #[cfg(feature = "redstone")]
             Behavior::Wire => wire::update_indirect_shapes(lv, pos, state, flags, left),
             #[cfg(feature = "redstone")]
-            Behavior::Lever | Behavior::Lamp => {}
+            Behavior::Lever | Behavior::Button | Behavior::Lamp => {}
             _ => lv.raise(Status::UNIMPLEMENTED),
         }
     }
@@ -136,9 +138,9 @@ impl Rules for Engine {
             Behavior::Inert => {}
             #[cfg(feature = "redstone")]
             Behavior::Wire => wire::on_place(lv, pos, state, old),
-            // レバーとランプは設置フックを持たない (V09 §4.1・V11 §4.1)。
+            // レバー・ボタン・ランプは設置フックを持たない (V09 §4.1・§5・V11 §4.1)。
             #[cfg(feature = "redstone")]
-            Behavior::Lever | Behavior::Lamp => {}
+            Behavior::Lever | Behavior::Button | Behavior::Lamp => {}
             _ => lv.raise(Status::UNIMPLEMENTED),
         }
     }
@@ -149,8 +151,9 @@ impl Rules for Engine {
             Behavior::Inert => {}
             #[cfg(feature = "redstone")]
             Behavior::Wire => wire::on_remove(lv, pos, old, moved),
+            // 入っていた時だけ周りへ更新を出す。ボタンもレバーと同じ (V09 §4.2)。
             #[cfg(feature = "redstone")]
-            Behavior::Lever => lever::on_remove(lv, pos, old, moved),
+            Behavior::Lever | Behavior::Button => attached::on_remove(lv, pos, old, moved),
             #[cfg(feature = "redstone")]
             Behavior::Lamp => {}
             _ => lv.raise(Status::UNIMPLEMENTED),
@@ -166,6 +169,9 @@ impl Rules for Engine {
             Behavior::Wire | Behavior::Lever => {}
             #[cfg(feature = "redstone")]
             Behavior::Lamp => lamp::scheduled_tick(lv, pos, state),
+            // ボタンは、押した時に積んだ予約で戻る (V09 §4.2)。
+            #[cfg(feature = "redstone")]
+            Behavior::Button => button::scheduled_tick(lv, pos, state),
             _ => lv.raise(Status::UNIMPLEMENTED),
         }
     }
@@ -174,9 +180,9 @@ impl Rules for Engine {
         let _ = (pos, a, b);
         match state.behavior() {
             Behavior::Inert => false,
-            // 縦切りの 3 素子はブロックイベントを使わない。
+            // 族の 4 素子はブロックイベントを使わない。
             #[cfg(feature = "redstone")]
-            Behavior::Wire | Behavior::Lever | Behavior::Lamp => false,
+            Behavior::Wire | Behavior::Lever | Behavior::Button | Behavior::Lamp => false,
             _ => {
                 lv.raise(Status::UNIMPLEMENTED);
                 false
@@ -192,6 +198,9 @@ impl Rules for Engine {
             Behavior::Wire => wire::use_block(lv, pos, state),
             #[cfg(feature = "redstone")]
             Behavior::Lever => lever::use_block(lv, pos, state),
+            // 押されている間は何もしない (延ばさない。V09 §4.2)。
+            #[cfg(feature = "redstone")]
+            Behavior::Button => button::use_block(lv, pos, state),
             #[cfg(feature = "redstone")]
             Behavior::Lamp => false,
             _ => {
@@ -212,9 +221,11 @@ impl Rules for Engine {
             // ダストは要求のプロパティを読まず、周りから形を決める。power は 0 (V06 §4.4)。
             #[cfg(feature = "redstone")]
             Behavior::Wire => Placement::State(wire::placement_state(lv, pos)),
-            // レバーは face と facing を要求のまま使い、powered は要求によらず偽にする (V09 §4.1)。
+            // レバーとボタンは face と facing を要求のまま使い、powered は要求によらず偽にする (V09 §4.1。同じ親)。
             #[cfg(feature = "redstone")]
-            Behavior::Lever => Placement::State(lever::placement_state(requested)),
+            Behavior::Lever | Behavior::Button => {
+                Placement::State(attached::placement_state(requested))
+            }
             // ランプは、置く位置が受電していれば点いて置かれる (V11 §4.1)。
             #[cfg(feature = "redstone")]
             Behavior::Lamp => Placement::State(lamp::placement_state(lv, pos)),
@@ -230,7 +241,7 @@ impl Rules for Engine {
             #[cfg(feature = "redstone")]
             Behavior::Wire => wire::can_survive(lv, pos),
             #[cfg(feature = "redstone")]
-            Behavior::Lever => lever::can_survive(lv, pos, state),
+            Behavior::Lever | Behavior::Button => attached::can_survive(lv, pos, state),
             // ランプも上書きしない。宙にも置ける (V11 §4.1)。
             #[cfg(feature = "redstone")]
             Behavior::Lamp => true,
@@ -245,9 +256,9 @@ impl Rules for Engine {
         match state.behavior() {
             // 材料は Block の既定 (空) のまま (V04 §4.13 の表)。
             Behavior::Inert => {}
-            // レバー・ダスト・ランプも上書きしない (同じ表)。
+            // レバー・ボタン・ダスト・ランプも上書きしない (同じ表)。
             #[cfg(feature = "redstone")]
-            Behavior::Wire | Behavior::Lever | Behavior::Lamp => {}
+            Behavior::Wire | Behavior::Lever | Behavior::Button | Behavior::Lamp => {}
             // 未実装の種類は置けないので、置く手順からはここへ来ない。来た時は黙って捨てない。
             _ => lv.raise(Status::UNIMPLEMENTED),
         }
@@ -259,7 +270,7 @@ impl Rules for Engine {
             #[cfg(feature = "redstone")]
             Behavior::Wire => wire::signal(lv, pos, state, dir),
             #[cfg(feature = "redstone")]
-            Behavior::Lever => lever::signal(state),
+            Behavior::Lever | Behavior::Button => attached::signal(state),
             // 材料・ランプは自分の信号を持たない。未実装の種類もここへ落ちる (冒頭の注)。
             _ => 0,
         }
@@ -271,7 +282,7 @@ impl Rules for Engine {
             #[cfg(feature = "redstone")]
             Behavior::Wire => wire::direct_signal(lv, pos, state, dir),
             #[cfg(feature = "redstone")]
-            Behavior::Lever => lever::direct_signal(state, dir),
+            Behavior::Lever | Behavior::Button => attached::direct_signal(state, dir),
             _ => 0,
         }
     }
@@ -293,6 +304,8 @@ mod tests {
 
     use super::*;
     use rse_core::state::block;
+    #[cfg(feature = "redstone")]
+    use std::format;
     #[cfg(feature = "redstone")]
     use std::string::ToString;
 
@@ -343,19 +356,65 @@ mod tests {
         assert!(world.is_signal_source(world.get_state(wire)));
     }
 
+    // 族を入れた組み立て: 石のボタン → ダストが、振り分けを通して動く。押すと入り、20 gt 後の予約 tick で戻る。
+    // 押されている間に押しても延びない (V09 §4.2)。樫のボタンは 30 gt (V09 §3.4)。
+    #[cfg(feature = "redstone")]
+    #[test]
+    fn button_is_dispatched() {
+        for (name, ticks) in [("stone_button", 20), ("oak_button", 30)] {
+            let (mut world, button, wire, _) = lever_wire_lamp();
+            world.set_state_raw(
+                button,
+                parse(&format!("{name}[face=floor,facing=north,powered=false]")),
+            );
+            let pressed = format!("{name}[face=floor,facing=north,powered=true]");
+            let outcome = world.input(InputSection::A, Input::Use { pos: button });
+            assert!(outcome.accepted && outcome.status.is_ok(), "{name}");
+            assert_eq!(world.get_state(button).to_string(), pressed);
+            assert_eq!(
+                world.get_state(wire).to_string(),
+                "redstone_wire[east=side,north=none,power=15,south=none,west=side]"
+            );
+            assert!(world.has_scheduled_tick(button, parse(name).block()));
+            for t in 1..ticks {
+                assert!(world.tick().is_ok());
+                if t == 5 {
+                    let again = world.input(InputSection::A, Input::Use { pos: button });
+                    assert!(!again.accepted && again.status.is_ok(), "{name}");
+                }
+                assert_eq!(world.get_state(button).to_string(), pressed, "{name} t{t}");
+            }
+            assert!(world.tick().is_ok());
+            assert_eq!(
+                world.get_state(button).to_string(),
+                format!("{name}[face=floor,facing=north,powered=false]")
+            );
+            assert_eq!(
+                world.get_state(wire).to_string(),
+                "redstone_wire[east=side,north=none,power=0,south=none,west=side]"
+            );
+            // ボタンも信号源 (V09 §3.6)。
+            assert!(world.is_signal_source(world.get_state(button)));
+        }
+    }
+
     // 族を外した組み立て: 族の素子は黙って動かない形にならず、UNIMPLEMENTED を返す (docs/architecture.md §3)。
     #[cfg(not(feature = "redstone"))]
     #[test]
     fn family_blocks_are_unimplemented_without_the_feature() {
         let (mut world, lever, wire, lamp) = lever_wire_lamp();
-        // 入力。
-        for pos in [lever, wire, lamp] {
+        // 入力。ボタンも族の素子なので同じ (押さず、予約も積まない)。
+        let button = Pos::new(0, 1, 1);
+        world.set_state_raw(button.offset(Dir::Down), block::STONE.default_state());
+        world.set_state_raw(button, parse("stone_button[face=floor]"));
+        for pos in [lever, wire, lamp, button] {
             let before = world.get_state(pos);
             let outcome = world.input(InputSection::A, Input::Use { pos });
             assert!(!outcome.accepted);
             assert_eq!(outcome.status, Status::UNIMPLEMENTED);
             assert_eq!(world.get_state(pos), before);
         }
+        assert_eq!(world.scheduled_tick_count(), 0);
         // NC。
         for pos in [lever, wire, lamp] {
             world.neighbor_changed(pos, block::STONE, None);
@@ -370,7 +429,13 @@ mod tests {
             assert_eq!(world.take_status(), Status::UNIMPLEMENTED, "{text} の撤去");
         }
         // 置く入力: 族の素子は書かずに UNIMPLEMENTED。壊す入力は、撤去フックで UNIMPLEMENTED が立つ (消えはする)。
-        for text in ["lever[face=floor]", "redstone_wire", "redstone_lamp"] {
+        for text in [
+            "lever[face=floor]",
+            "redstone_wire",
+            "redstone_lamp",
+            "stone_button[face=floor]",
+            "oak_button[face=floor]",
+        ] {
             let place = Input::Place {
                 pos: spot,
                 state: parse(text),

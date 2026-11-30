@@ -1,4 +1,4 @@
-//! 手で書いた状態表 (縦切りの 5 種と、リピーター)。
+//! 手で書いた状態表 (縦切りの 5 種と、リピーター・ボタン 2 種)。
 //!
 //! 後の PR で、生成器 (19 §3.1 の「生成の手順」) の出力に置き換える。表の形 ([`BlockDef`]) は、欄を足す時の
 //! ほかは変えない。足した欄は 1 つで、ダストの接続先の規則 (`wire`。#32) である。
@@ -8,7 +8,9 @@
 //! - 値は実機の値の並びで書く。真偽は true → false、整数は昇順、face は floor → wall → ceiling、
 //!   水平の向きは north → south → west → east (水平の反復の順 北・東・南・西 とは違う)。
 //! - 既定の状態は、値の添字の列で書く (V05 §3.4 の表)。
-//! - 面の支えは V05 §4.7.5 の表のとおり。石とランプは 6 面 × 3 種とも支え、空気・レバー・ダストは支えない。
+//! - 面の支えは、縦切りの 5 種は V05 §4.7.5 の表のとおり (石とランプは 6 面 × 3 種とも支え、空気・レバー・ダストは支えない)。
+//!   ボタンは、その表に無い。当たり判定が無い (V09 §3.6) ので、同じ節の求め方 (支えの形は当たり判定の形で、空なら
+//!   どの面も空) で、18 個とも偽になる。
 //!   リピーターの値は、答えのメモが develop に入るまで、印を付けて置いてある (下の `REPEATER_SUPPORT`)。
 //! - ダストの接続先の規則は V06 §4.1 の表のとおり。上書きを持つのはダスト・リピーター・オブザーバーだけで、
 //!   ほかは既定 (信号源なら、向きのある問い合わせに真)。
@@ -26,6 +28,23 @@ const ATTACH_FACE: &[&str] = &["floor", "wall", "ceiling"];
 const HORIZONTAL_FACING: &[&str] = &["north", "south", "west", "east"];
 /// リピーターの遅延 (V07 §3.1)。
 const DELAY: &[&str] = &["1", "2", "3", "4"];
+
+/// 面に付く入力の素子 (レバーとボタン) のプロパティ。名前順に face・facing・powered (V09 §3.1)。
+/// 2 つの素子で添字が同じことを、族の共通の関数 (rse-blocks-redstone の attached) が前提にする。
+const ATTACHED_SWITCH: &[PropDef] = &[
+    PropDef {
+        name: "face",
+        values: ATTACH_FACE,
+    },
+    PropDef {
+        name: "facing",
+        values: HORIZONTAL_FACING,
+    },
+    PropDef {
+        name: "powered",
+        values: BOOL,
+    },
+];
 
 /// 当たり判定がちょうど 1 ブロックの、ふつうの立方体。既定の導体の判定で導体になる (V05 §4.4.1)。
 const FULL_CUBE: u16 = flag::CONDUCTOR | flag::FULL_COLLISION | flag::SOLID;
@@ -49,7 +68,7 @@ const REPEATER_SUPPORT: u32 = support::bit(Dir::Down, SupportType::Full)
     | support::bit(Dir::Down, SupportType::Rigid);
 
 /// ブロックの一覧。添字が BlockId になる。番号はエンジンの内部だけの物で、実機の ID とは合わせない (19 §3.1)。
-pub const BLOCKS: [BlockDef; 6] = [
+pub const BLOCKS: [BlockDef; 8] = [
     // 空気。置き換えられる (V05 §4.7.1)。
     BlockDef {
         name: "air",
@@ -74,20 +93,7 @@ pub const BLOCKS: [BlockDef; 6] = [
     // 信号源 (V05 §4.3)。当たり判定が無いので非導体で、legacy solid も偽 (V05 §4.7.2)。
     BlockDef {
         name: "lever",
-        props: &[
-            PropDef {
-                name: "face",
-                values: ATTACH_FACE,
-            },
-            PropDef {
-                name: "facing",
-                values: HORIZONTAL_FACING,
-            },
-            PropDef {
-                name: "powered",
-                values: BOOL,
-            },
-        ],
+        props: ATTACHED_SWITCH,
         default: &[1, 0, 1],
         behavior: Behavior::Lever,
         flags: flag::SIGNAL_SOURCE,
@@ -169,5 +175,27 @@ pub const BLOCKS: [BlockDef; 6] = [
         flags: flag::SIGNAL_SOURCE,
         support: REPEATER_SUPPORT,
         wire: WireConnect::FacingAxis,
+    },
+    // 石のボタン。24 状態。プロパティと既定 (wall・north・false) はレバーと同じ (V09 §3.1・V05 §3.4)。
+    // 信号源 (V05 §4.3)。当たり判定が無いので非導体で、面の支えも 18 個とも偽 (V09 §3.6・V05 §4.7.5)。
+    // legacy solid も偽 (V05 §4.7.2)。押されたままでいる長さは 20 gt で、振る舞いの族が持つ (V09 §3.3・§3.4)。
+    BlockDef {
+        name: "stone_button",
+        props: ATTACHED_SWITCH,
+        default: &[1, 0, 1],
+        behavior: Behavior::Button,
+        flags: flag::SIGNAL_SOURCE,
+        support: support::NONE,
+        wire: WireConnect::Source,
+    },
+    // 樫のボタン。性質は石のボタンと同じで、押されたままでいる長さだけが 30 gt (木系。V09 §3.3・§3.4)。
+    BlockDef {
+        name: "oak_button",
+        props: ATTACHED_SWITCH,
+        default: &[1, 0, 1],
+        behavior: Behavior::Button,
+        flags: flag::SIGNAL_SOURCE,
+        support: support::NONE,
+        wire: WireConnect::Source,
     },
 ];

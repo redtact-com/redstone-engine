@@ -44,7 +44,7 @@ export const keyOf = ([x, y, z]: readonly number[]) => `${x},${y},${z}`
 export const blockName = (state: string) => (state.includes('[') ? state.slice(0, state.indexOf('[')) : state)
 
 /** 置く道具 (画面の道具の棚の data-testid は `tool-<道具>`)。fixture の素子の名前から引く */
-const TOOL_OF: Readonly<Record<string, string>> = { lever: 'lever', redstone_wire: 'dust', redstone_lamp: 'lamp' }
+const TOOL_OF: Readonly<Record<string, string>> = { lever: 'lever', stone_button: 'button', redstone_wire: 'dust', redstone_lamp: 'lamp' }
 
 /** fixture の素子の段 (y=1) のブロックを、置く道具と一緒に並べる (並びは fixture のまま) */
 export function placementsOf(f: Fixture): { pos: P3; block: string; tool: string }[] {

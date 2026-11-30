@@ -423,7 +423,7 @@ pub struct BlockId(pub u16);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct StateId(pub u16);
 
-/// 表のブロックの BlockId (縦切りの 5 種と、リピーター)。
+/// 表のブロックの BlockId (縦切りの 5 種と、リピーター・ボタン 2 種)。
 pub mod block {
     use super::BlockId;
     pub const AIR: BlockId = BlockId(0);
@@ -432,6 +432,8 @@ pub mod block {
     pub const REDSTONE_WIRE: BlockId = BlockId(3);
     pub const REDSTONE_LAMP: BlockId = BlockId(4);
     pub const REPEATER: BlockId = BlockId(5);
+    pub const STONE_BUTTON: BlockId = BlockId(6);
+    pub const OAK_BUTTON: BlockId = BlockId(7);
 }
 
 impl BlockId {
@@ -668,7 +670,9 @@ mod tests {
                 "lever",
                 "redstone_wire",
                 "redstone_lamp",
-                "repeater"
+                "repeater",
+                "stone_button",
+                "oak_button"
             ]
         );
         assert_eq!(block::AIR.name(), "air");
@@ -677,6 +681,8 @@ mod tests {
         assert_eq!(block::REDSTONE_WIRE.name(), "redstone_wire");
         assert_eq!(block::REDSTONE_LAMP.name(), "redstone_lamp");
         assert_eq!(block::REPEATER.name(), "repeater");
+        assert_eq!(block::STONE_BUTTON.name(), "stone_button");
+        assert_eq!(block::OAK_BUTTON.name(), "oak_button");
         assert_eq!(StateId::AIR, block::AIR.default_state());
     }
 
@@ -689,7 +695,9 @@ mod tests {
         assert_eq!(block::REDSTONE_WIRE.state_count(), 1296);
         assert_eq!(block::REDSTONE_LAMP.state_count(), 2);
         assert_eq!(block::REPEATER.state_count(), 64);
-        assert_eq!(STATE_COUNT, 1 + 1 + 24 + 1296 + 2 + 64);
+        assert_eq!(block::STONE_BUTTON.state_count(), 24);
+        assert_eq!(block::OAK_BUTTON.state_count(), 24);
+        assert_eq!(STATE_COUNT, 1 + 1 + 24 + 1296 + 2 + 64 + 24 + 24);
     }
 
     // 表の書き方の決まり: プロパティは名前の辞書順で、既定の値は範囲の内 (V05 §3.3 の 1)。
@@ -759,6 +767,29 @@ mod tests {
             "redstone_wire[east=none,north=none,power=0,south=none,west=none]"
         );
         assert_eq!(StateId::AIR.to_string(), "air");
+    }
+
+    // ボタンの行 (V09 §3.1・V05 §3.4): プロパティはレバーと同じ face・facing・powered で、添字も同じ。
+    // 既定は wall・north・false (添字 9)。振る舞いは石も樫も Button。
+    #[test]
+    fn button_rows_match_notes() {
+        let names = |b: BlockId| -> Vec<&str> { b.def().props.iter().map(|p| p.name).collect() };
+        for (button, name) in [
+            (block::STONE_BUTTON, "stone_button"),
+            (block::OAK_BUTTON, "oak_button"),
+        ] {
+            assert_eq!(names(button), ["face", "facing", "powered"]);
+            assert_eq!(names(button), names(block::LEVER));
+            for (p, q) in button.def().props.iter().zip(block::LEVER.def().props) {
+                assert_eq!(p.values, q.values, "{name}.{}", p.name);
+            }
+            assert_eq!(
+                button.default_state().to_string(),
+                format!("{name}[face=wall,facing=north,powered=false]")
+            );
+            assert_eq!(button.default_state().index_in_block(), 9);
+            assert_eq!(button.behavior(), Behavior::Button);
+        }
     }
 
     // リピーターの行 (V07 §3.1・V05 §3.4): プロパティは名前順に delay・facing・locked・powered で 64 状態。
@@ -904,6 +935,14 @@ mod tests {
             let state = StateId(repeater.first_state().0 + i);
             assert_eq!(state.flags(), flag::SIGNAL_SOURCE, "{state}");
         }
+        // ボタンの 24 状態 × 2 種: 信号源 (powered によらない。V09 §3.6)。当たり判定が無いので非導体で、
+        // legacy solid も偽 (V05 §4.7.2)。BE もアナログ出力も持たない。置き換えられない。
+        for button in [block::STONE_BUTTON, block::OAK_BUTTON] {
+            for i in 0..button.state_count() {
+                let state = StateId(button.first_state().0 + i);
+                assert_eq!(state.flags(), flag::SIGNAL_SOURCE, "{state}");
+            }
+        }
     }
 
     // 一覧は 1 ビットずつで、番号の順に隙間なく並ぶ。表のどの状態の性質も、一覧のビットだけでできている。
@@ -918,7 +957,8 @@ mod tests {
     }
 
     // 面の支え (V05 §4.7.5 の「縦切りの 5 種の値」)。
-    // 石とランプは 6 面 × 3 種とも真。空気・レバー (24 状態)・ダスト (1296 状態) は 18 個とも偽。
+    // 石とランプは 6 面 × 3 種とも真。空気・レバー (24 状態)・ダスト (1296 状態)・ボタン (24 状態 × 2 種) は 18 個とも偽
+    // (ボタンは当たり判定が無い。V09 §3.6)。
     // リピーター (64 状態) は、下面の 3 種だけが真 (table.rs の UNVERIFIED の仮の値)。
     #[test]
     fn face_support_of_blocks() {
@@ -1027,11 +1067,11 @@ mod tests {
         assert!(FacingDigit::of(block::REDSTONE_WIRE.def()).is_none());
     }
 
-    // 規則が既定か「いつも」の行 (縦切りの 5 種) の接続先は、列にする前の式のまま (V06 §4.1): ダストはいつも真。
-    // ほかは、信号源の印を持ち、向きがある時だけ真。レバーは 6 方向とも真で、空気・石・ランプはどれも偽。
+    // 規則が既定か「いつも」の行 (縦切りの 5 種とボタン 2 種) の接続先は、列にする前の式のまま (V06 §4.1): ダストはいつも真。
+    // ほかは、信号源の印を持ち、向きがある時だけ真。レバーとボタンは 6 方向とも真で (V09 §3.6)、空気・石・ランプはどれも偽。
     // 向きを見る規則の行 (リピーター・オブザーバー) は、この式に当たらないので外す。
     #[test]
-    fn wire_connections_of_five_blocks_are_unchanged() {
+    fn source_and_always_rules_keep_the_plain_formula() {
         let dirs = || Dir::ALL.into_iter().map(Some).chain([None]);
         let mut blocks = Vec::new();
         for s in 0..STATE_COUNT as u16 {
@@ -1059,10 +1099,16 @@ mod tests {
                 block::STONE,
                 block::LEVER,
                 block::REDSTONE_WIRE,
-                block::REDSTONE_LAMP
+                block::REDSTONE_LAMP,
+                block::STONE_BUTTON,
+                block::OAK_BUTTON
             ]
         );
         assert!(!block::LEVER.default_state().connects_to_wire(None));
+        for button in [block::STONE_BUTTON, block::OAK_BUTTON] {
+            assert!(button.default_state().connects_to_wire(Some(Dir::West)));
+            assert!(!button.default_state().connects_to_wire(None));
+        }
         assert!(
             !block::STONE
                 .default_state()

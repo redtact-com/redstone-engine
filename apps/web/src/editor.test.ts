@@ -25,7 +25,7 @@ interface FixtureJson {
 const readFixture = (name: string) => JSON.parse(readFileSync(new URL(`${name}.json`, FIXTURES), 'utf-8')) as FixtureJson
 
 /** fixture のブロックの名前 → 置く道具 */
-const TOOL_OF: Record<string, Tool> = { lever: 'lever', redstone_wire: 'dust', redstone_lamp: 'lamp' }
+const TOOL_OF: Record<string, Tool> = { lever: 'lever', stone_button: 'button', redstone_wire: 'dust', redstone_lamp: 'lamp' }
 
 /** 入力の種類の番号 (engine-js の INPUT_KIND) */
 const KIND_PLACE = 2
@@ -96,6 +96,7 @@ const sorted = (board: Board) => [...board.blocks].sort()
 
 const wall = (facing: Orientation['facing']): Orientation => ({ face: 'wall', facing })
 const WALL_LEVER = (facing: string) => `lever[face=wall,facing=${facing},powered=false]`
+const BUTTON = (face: string, facing: string) => `stone_button[face=${face},facing=${facing},powered=false]`
 /** 壁付きの facing ごとの、支えのマスへのずれ (facing の逆。V09 §3.1) */
 const SUPPORT_OFFSET: Readonly<Record<Orientation['facing'], readonly [number, number]>> = {
   north: [0, 1], east: [-1, 0], south: [0, -1], west: [1, 0],
@@ -134,7 +135,7 @@ describe('編集の流れ (editor.ts)', () => {
     editor.dispose()
   })
 
-  for (const name of ['lever-wire-lamp', 'lamp-off-delay']) {
+  for (const name of ['lever-wire-lamp', 'lamp-off-delay', 'stone-button']) {
     it(`道具で置いた盤面が ${name} の初めの盤面を region の中で文字列まで再現する (並べる順を逆にしても)`, async () => {
       const f = readFixture(name)
       for (const reverse of [false, true]) {
@@ -475,6 +476,58 @@ describe('編集の流れ (editor.ts)', () => {
     })
   }
 
+  for (const facing of ['north', 'east', 'south', 'west'] as const) {
+    it(`壁付きのボタン (${facing}): レバーと同じく、支えの無い時の文 (全文) → 石の隣に置くと、設計図の face と facing が選んだとおり (V09 §3.1)`, async () => {
+      const editor = new Editor(fileSource())
+      await editor.ready()
+      const [dx, dz] = SUPPORT_OFFSET[facing]
+      const button: [number, number, number] = [7, 1, 7]
+      const label = `壁付き・${({ north: '北', east: '東', south: '南', west: '西' })[facing]}向きのボタン`
+      expect(editor.edit('button', ...button, wall(facing))).toBe('unchanged')
+      // 文の形はレバーと同じで、名前だけが違う
+      expect(editor.getSnapshot()).toMatchObject({ status: 0, message: REFUSED_AT_777[facing].replace('レバー', 'ボタン') })
+      expect(editor.edit('stone', 7 + dx, 1, 7 + dz)).toBe('changed')
+      expect(editor.edit('button', ...button, wall(facing))).toBe('changed')
+      expect(editor.board.blocks.get(cellKey(...button))).toBe(BUTTON('wall', facing))
+      expect(editor.getSnapshot()).toMatchObject({ status: 0, message: `(7, 1, 7) に${label}を置いた` })
+      expect(isAllOff(editor.board)).toBe(true)
+      expect(editor.edit('button', ...button, wall(facing))).toBe('same')
+      // 支えの石を壊すと落ち、落ちた物を向きまで言う (ボタンも支えの形状更新で壊れる。V09 §4.1)
+      expect(editor.edit('eraser', 7 + dx, 1, 7 + dz)).toBe('changed')
+      expect(editor.board.blocks.has(cellKey(...button))).toBe(false)
+      expect(editor.getSnapshot().message).toBe(`(${7 + dx}, 1, ${7 + dz}) を消した。(7, 1, 7) の${label}も落ちた (支えが無くなった)`)
+      editor.dispose()
+    })
+  }
+
+  it('ボタンの床置き → 壁付き → 支えの無い向き は置き直し・戻しになり、レバーとボタンの置き換えは違うブロックとして壊して置く', async () => {
+    const editor = new Editor(fileSource())
+    await editor.ready()
+    const breakBlock = vi.spyOn(RustWorld.prototype, 'breakBlock')
+    expect(editor.edit('stone', 3, 1, 4)).toBe('changed')
+    expect(editor.edit('button', 3, 1, 3)).toBe('changed')                      // 床置き (向きを省けば候補の先頭)
+    expect(editor.board.blocks.get(cellKey(3, 1, 3))).toBe(BUTTON('floor', 'north'))
+    expect(editor.edit('button', 3, 1, 3, ORIENTATIONS.button[0])).toBe('same')
+    expect(editor.edit('button', 3, 1, 3, wall('north'))).toBe('changed')       // 南に石がある
+    expect(breakBlock).toHaveBeenCalledTimes(1)
+    expect(editor.board.blocks.get(cellKey(3, 1, 3))).toBe(BUTTON('wall', 'north'))
+    // 西向き (支えは東の隣。何も無い): 向きを変えられず、前の向きのまま
+    const north = editor.board
+    expect(editor.edit('button', 3, 1, 3, wall('west'))).toBe('unchanged')
+    expect(editor.board).toBe(north)
+    expect(editor.getSnapshot().message)
+      .toBe('(3, 1, 3) のボタンの向きを変えられなかった: 支えにする東の隣 (4, 1, 3) に、こちらを向いた頑丈な面が無い。前の向きのまま')
+    // 同じ向きでも、レバーとボタンは違うブロック (壊す → 置く)
+    const placed = breakBlock.mock.calls.length
+    expect(editor.edit('lever', 3, 1, 3, wall('north'))).toBe('changed')
+    expect(breakBlock).toHaveBeenCalledTimes(placed + 1)
+    expect(editor.board.blocks.get(cellKey(3, 1, 3))).toBe(WALL_LEVER('north'))
+    expect(editor.edit('button', 3, 1, 3, wall('north'))).toBe('changed')
+    expect(editor.board.blocks.get(cellKey(3, 1, 3))).toBe(BUTTON('wall', 'north'))
+    expect(isAllOff(editor.board)).toBe(true)
+    editor.dispose()
+  })
+
   it('支えの無い向きには置かれず (エンジンが確かめる)、状態の行に支えの側を出す', async () => {
     const editor = new Editor(fileSource())
     await editor.ready()
@@ -608,6 +661,7 @@ describe('編集の流れ (editor.ts)', () => {
     const place = vi.spyOn(RustWorld.prototype, 'place')
     expect(() => editor.edit('dust', 2, 1, 2, wall('north'))).toThrow(RangeError)
     expect(() => editor.edit('lever', 2, 1, 2, { face: 'floor', facing: 'east' })).toThrow(RangeError)
+    expect(() => editor.edit('button', 2, 1, 2, { face: 'floor', facing: 'east' })).toThrow(RangeError)
     expect(place).not.toHaveBeenCalled()
     // 消しゴムは向きを読まない
     expect(editor.edit('eraser', 2, 1, 2, wall('north'))).toBe('same')

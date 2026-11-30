@@ -1,6 +1,6 @@
 [package]
 name = "rse-blocks-redstone"
-description = "素子の族: レバー・ダスト・ランプ (縦切り)"
+description = "素子の族: レバー・ボタン・ダスト・ランプ"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
