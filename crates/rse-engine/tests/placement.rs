@@ -4,6 +4,7 @@
 //! 試験が固めている。ここは、族の関数と組んだ時の盤面を見る。
 //!
 //! 族の素子を使うので、feature (redstone) を外した組み立てでは空になる。外した時の答えは src/lib.rs の試験にある。
+//! リピーターの試験 (末尾の `repeaters`) は、feature (diode) も要る。
 #![cfg(feature = "redstone")]
 
 use rse_engine::{Config, Input, InputOutcome, InputSection, Pos, StateId, Status, World};
@@ -567,6 +568,469 @@ fn same_layout_in_any_order_gives_the_same_board() {
                     world.get_state(pos),
                     "履歴 {case} {pos:?}"
                 );
+            }
+        }
+    }
+}
+
+// ---- リピーター (V07 §4.13) ----
+
+#[cfg(feature = "diode")]
+mod repeaters {
+    use super::*;
+    use rse_engine::{Dir, rse_core::TickPriority, rse_core::state::block};
+    use std::collections::BTreeSet;
+
+    /// リピーターの文字列 (locked と powered は偽)。
+    fn repeater(facing: &str, delay: u8) -> String {
+        format!("repeater[delay={delay},facing={facing},locked=false,powered=false]")
+    }
+
+    fn used(world: &mut World, pos: Pos) {
+        let out = world.input(InputSection::A, Input::Use { pos });
+        assert!(out.accepted, "{pos:?} を使えない");
+        assert!(out.status.is_ok(), "{pos:?}: {:?}", out.status);
+    }
+
+    /// 待っている予約の (位置, 発火する時刻, 優先度)。
+    fn queue(world: &World) -> Vec<(Pos, i64, TickPriority)> {
+        world
+            .scheduled_ticks()
+            .iter()
+            .map(|t| (t.pos, t.trigger, t.priority))
+            .collect()
+    }
+
+    // 置いた時の状態 (V07 §4.13 の手順 1): facing は要求のまま、locked はその場で読む、powered は偽。
+    // delay は 1 のまま (仮置き。repeater の placement_state の注)。
+    // 入力の無い所では予約を積まず、置いたマスのほかは何も変わらない。
+    #[test]
+    fn placed_repeater_keeps_only_the_requested_facing() {
+        for facing in FACINGS {
+            let mut world = floored(3);
+            let pos = Pos::new(1, 1, 1);
+            let request = format!("repeater[delay=3,facing={facing},locked=true,powered=true]");
+            placed(&mut world, pos, &request);
+            let changed: Vec<(Pos, String)> = world
+                .drain_changes()
+                .iter()
+                .map(|c| (c.pos, c.state.to_string()))
+                .collect();
+            assert_eq!(changed, [(pos, repeater(facing, 1))]);
+            assert_eq!(world.sub_tick(), 0);
+            // 使うと、遅延が 2 → 3 → 4 → 1 と回る (V07 §4.14)。予約は積まない。
+            for delay in [2, 3, 4, 1] {
+                used(&mut world, pos);
+                assert_eq!(at(&world, pos), repeater(facing, delay));
+            }
+            assert_eq!(world.sub_tick(), 0);
+        }
+    }
+
+    // 足場は、真下の上面が RIGID (V07 §3.3・§5.10)。石とランプの上に置ける。宙・ダスト・レバー・リピーターの上には置けない。
+    // リピーターの上と横には、面の支えを求める物が付かない (V07 §3.4)。支えを求めない石は置ける。
+    #[test]
+    fn repeater_needs_a_rigid_top_and_supports_nothing_above_or_beside() {
+        let mut world = floored(4);
+        let up = |pos: Pos| pos.offset(Dir::Up);
+        let spots = [0, 1, 2].map(|x| Pos::new(x, 1, 0));
+        for (pos, text) in spots
+            .into_iter()
+            .zip(["redstone_wire", LEVER_OFF, "repeater"])
+        {
+            placed(&mut world, pos, text);
+            assert_eq!(place(&mut world, up(pos), "repeater"), REFUSED, "{text}");
+            assert_eq!(at(&world, up(pos)), "air");
+        }
+        assert_eq!(place(&mut world, Pos::new(0, 3, 3), "repeater"), REFUSED);
+        placed(&mut world, Pos::new(0, 1, 2), "redstone_lamp");
+        placed(&mut world, up(Pos::new(0, 1, 2)), "repeater");
+
+        // (2, 1, 0) のリピーターの上と、東・南の横。
+        let on = spots[2];
+        for (pos, text) in [
+            (up(on), "redstone_wire"),
+            (up(on), LEVER_OFF),
+            (on.offset(Dir::East), "lever[face=wall,facing=east]"),
+            (on.offset(Dir::South), "lever[face=wall,facing=south]"),
+        ] {
+            assert_eq!(place(&mut world, pos, text), REFUSED, "{pos:?} {text}");
+        }
+        placed(&mut world, up(on), "stone");
+        assert_eq!(world.sub_tick(), 0);
+    }
+
+    // setPlacedBy (V07 §4.13 の手順 4): 入力のある所に置いた時だけ、遅延 1 gt・優先度 0 の予約を積む。
+    // 入力がダスト・レバー・強充電された石のどれでも同じ。要求の遅延は効かず、置いた 1 gt 後に点く。
+    #[test]
+    fn placing_on_a_live_input_schedules_one_gt() {
+        // 入力の源 (0, 1, 1) と、その東に置くリピーター (1, 1, 1)。後ろは西 (facing=west)。
+        let (source, pos) = (Pos::new(0, 1, 1), Pos::new(1, 1, 1));
+        let lever_on = "lever[face=floor,facing=north,powered=true]";
+        for kind in ["lever", "wire", "stone"] {
+            let mut world = floored(3);
+            match kind {
+                "lever" => assert!(world.set_state_raw(source, parse(lever_on))),
+                "wire" => {
+                    let wire = wire(true, false, true, false, 15);
+                    assert!(world.set_state_raw(source, parse(&wire)));
+                    assert!(world.set_state_raw(source.offset(Dir::North), parse(lever_on)));
+                }
+                _ => {
+                    assert!(world.set_state_raw(source, parse("stone")));
+                    assert!(world.set_state_raw(source.offset(Dir::Up), parse(lever_on)));
+                }
+            }
+            placed(&mut world, pos, "repeater[delay=4,facing=west]");
+            assert_eq!(queue(&world), [(pos, 1, TickPriority::Normal)], "{kind}");
+            assert_eq!(at(&world, pos), repeater("west", 1), "{kind}");
+        }
+        // ダスト越し: レバーを入れてから置く。次の tick に点き、前のダストへ 15 を出す。
+        let mut world = floored(4);
+        placed(&mut world, Pos::new(0, 1, 0), LEVER_OFF);
+        placed(&mut world, Pos::new(1, 1, 0), "redstone_wire");
+        placed(&mut world, Pos::new(3, 1, 0), "redstone_wire");
+        used(&mut world, Pos::new(0, 1, 0));
+        let pos = Pos::new(2, 1, 0);
+        placed(&mut world, pos, "repeater[delay=4,facing=west]");
+        assert_eq!(queue(&world), [(pos, 1, TickPriority::Normal)]);
+        assert!(world.tick().is_ok());
+        assert_eq!(
+            at(&world, pos),
+            "repeater[delay=1,facing=west,locked=false,powered=true]"
+        );
+        assert_eq!(
+            at(&world, Pos::new(3, 1, 0)),
+            wire(false, true, false, true, 15)
+        );
+        // 同じ所でも、向きが違って後ろに入力が無ければ積まない (後ろは東のダスト。レバーの源とは逆)。
+        let mut world = floored(4);
+        placed(&mut world, Pos::new(0, 1, 0), LEVER_OFF);
+        placed(&mut world, Pos::new(1, 1, 0), "redstone_wire");
+        used(&mut world, Pos::new(0, 1, 0));
+        for facing in ["east", "north", "south"] {
+            placed(&mut world, pos, &repeater(facing, 1));
+            assert_eq!(world.sub_tick(), 0, "{facing}");
+            broke(&mut world, pos);
+        }
+    }
+
+    // ロックされる所に置いても、入力があれば 1 gt の予約を積む (ロックは見ない)。1 gt 後の tick は何もしない。
+    // 入力が無ければ、ロックされていても積まない。locked は置いた時に真になる。
+    #[test]
+    fn placing_ignores_the_lock() {
+        let pos = Pos::new(1, 1, 1);
+        // 北の隣に、出力が南 (pos) を向いた、入ったリピーター (facing=north) と、その後ろのレバー。
+        let side = Pos::new(1, 1, 0);
+        let lever_on = parse("lever[face=floor,facing=north,powered=true]");
+        for input in [true, false] {
+            let mut world = floored(3);
+            assert!(world.set_state_raw(Pos::new(1, 0, -1), parse("stone")));
+            assert!(world.set_state_raw(Pos::new(1, 1, -1), lever_on));
+            assert!(world.set_state_raw(side, parse("repeater[facing=north,powered=true]")));
+            if input {
+                assert!(world.set_state_raw(Pos::new(0, 1, 1), lever_on));
+            }
+            placed(&mut world, pos, "repeater[facing=west]");
+            let locked = "repeater[delay=1,facing=west,locked=true,powered=false]";
+            assert_eq!(at(&world, pos), locked);
+            let expect = if input {
+                vec![(pos, 1, TickPriority::Normal)]
+            } else {
+                vec![]
+            };
+            assert_eq!(queue(&world), expect);
+            assert!(world.tick().is_ok());
+            assert_eq!(at(&world, pos), locked);
+            assert_eq!(world.scheduled_tick_count(), 0);
+            // ロックが外れると、側面の前方更新が届き、予約が積まれる (V07 §4.10 の末尾)。
+            broke(&mut world, side);
+            assert_eq!(at(&world, pos), repeater("west", 1));
+            assert_eq!(world.has_scheduled_tick(pos, block::REPEATER), input);
+        }
+    }
+
+    // 性質の試験。上の主張 (最後の盤面は「どのマスに何があるか」だけで決まる) を、リピーターと石を混ぜた盤面に広げる。
+    //
+    // 範囲 (これより広い盤面には主張しない):
+    // - 素子は 1 層 (y=1) だけ。真下 (y=0) は全部石で、真上 (y=2) は空気。
+    // - 素子はダスト・レバー (床置きと壁付き。4 つの facing・切れている)・ランプ・石・リピーター (4 つの facing・4 つの遅延)。
+    //   壁付きのレバーは、facing の逆側の隣が石かランプの時だけ置ける。その隣を壊すと、一緒に壊れる (V09 §4.1)。
+    // - 全部切れている。「使う」を送るのはリピーターだけ (遅延を回す。アプリの編集で使えるのもリピーターだけ。#28 の決め事 4)。
+    //
+    // 一緒に確かめること: 全部切れの盤面では、置く・壊す・使うのどれも予約を 1 つも積まない (積もうともしない)。
+    // リピーターが置いた時に予約を積むのは入力がある時だけ (V07 §4.13 の手順 4) で、全部切れなら入力がどこにも無い。
+    // アプリの編集の世界 (docs/architecture.md §1 の「19 から外した所」) は、この性質に依っている。
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Cell {
+        Piece(Piece),
+        Stone,
+        /// 壁付きのレバー。値は facing の添字。
+        WallLever(usize),
+        /// facing の添字と、遅延 (1〜4)。
+        Repeater(usize, u8),
+    }
+
+    impl Cell {
+        /// 置く入力で運ぶ状態。リピーターの遅延は、置いた後の「使う」で決める。
+        fn request(self) -> String {
+            match self {
+                Cell::Piece(piece) => piece.request(),
+                Cell::Stone => "stone".into(),
+                Cell::WallLever(facing) => {
+                    format!("lever[face=wall,facing={},powered=false]", FACINGS[facing])
+                }
+                Cell::Repeater(facing, _) => format!("repeater[facing={}]", FACINGS[facing]),
+            }
+        }
+
+        /// 隣のダストが、東西 (偽なら南北) の向きで接続するか (V06 §4.1・V07 §4.16)。
+        fn connects(self, east_west: bool) -> bool {
+            match self {
+                Cell::Piece(Piece::Wire | Piece::Lever(_)) | Cell::WallLever(_) => true,
+                // FACINGS は 北・南・西・東。前後の軸だけ。
+                Cell::Repeater(facing, _) => (facing >= 2) == east_west,
+                Cell::Piece(Piece::Lamp) | Cell::Stone => false,
+            }
+        }
+    }
+
+    /// 壁付きのレバーの支えのマス (facing の逆側の隣)。FACINGS は 北・南・西・東。
+    fn support_of(x: i32, z: i32, facing: usize) -> (i32, i32) {
+        match facing {
+            0 => (x, z + 1),
+            1 => (x, z - 1),
+            2 => (x + 1, z),
+            _ => (x - 1, z),
+        }
+    }
+
+    /// 盤面の写し。置けたかどうかと、使った回数だけで更新する。
+    #[derive(Clone)]
+    struct Board([[Option<Cell>; SIZE as usize]; SIZE as usize]);
+
+    impl Board {
+        fn get(&self, x: i32, z: i32) -> Option<Cell> {
+            ((0..SIZE).contains(&x) && (0..SIZE).contains(&z))
+                .then(|| self.0[z as usize][x as usize])
+                .flatten()
+        }
+
+        /// (x, z) に `cell` を置けるか (空いているかは見ない)。支えを求めるのは、真下 (いつも石) を除けば壁付きのレバーだけ。
+        fn supports(&self, x: i32, z: i32, cell: Cell) -> bool {
+            let Cell::WallLever(facing) = cell else {
+                return true;
+            };
+            let (sx, sz) = support_of(x, z, facing);
+            matches!(
+                self.get(sx, sz),
+                Some(Cell::Stone | Cell::Piece(Piece::Lamp))
+            )
+        }
+
+        /// 壊した後に、支えの無くなった壁付きのレバーを消す。レバーは何も支えないので、1 回で済む。
+        fn drop_unsupported(&mut self) {
+            for (x, z) in cells() {
+                if let Some(cell) = self.get(x, z)
+                    && !self.supports(x, z, cell)
+                {
+                    self.0[z as usize][x as usize] = None;
+                }
+            }
+        }
+
+        /// そのマスの期待の文字列。配置だけから作る (ダストの延長は、上の Model と同じ規則)。
+        fn expect(&self, x: i32, z: i32) -> String {
+            let connects =
+                |x, z, east_west| self.get(x, z).is_some_and(|cell| cell.connects(east_west));
+            match self.get(x, z) {
+                None => "air".into(),
+                Some(Cell::Piece(Piece::Wire)) => {
+                    let (n, s) = (connects(x, z - 1, false), connects(x, z + 1, false));
+                    let (e, w) = (connects(x + 1, z, true), connects(x - 1, z, true));
+                    let (ns_empty, ew_empty) = (!n && !s, !e && !w);
+                    wire(
+                        n || ew_empty,
+                        e || ns_empty,
+                        s || ew_empty,
+                        w || ns_empty,
+                        0,
+                    )
+                }
+                Some(Cell::Piece(Piece::Lamp)) => "redstone_lamp[lit=false]".into(),
+                Some(Cell::Repeater(facing, delay)) => repeater(FACINGS[facing], delay),
+                Some(cell) => cell.request(),
+            }
+        }
+
+        /// 世界が、写しから作った期待と文字列まで同じで、8 tick 変わらないこと。予約が 1 つも無いこと。
+        fn assert_settled(&self, world: &mut World, case: &str) {
+            for (x, z) in cells() {
+                assert_eq!(
+                    at(world, Pos::new(x, 1, z)),
+                    self.expect(x, z),
+                    "{case} ({x}, 1, {z})"
+                );
+                assert_eq!(at(world, Pos::new(x, 0, z)), "stone", "{case}");
+                assert_eq!(at(world, Pos::new(x, 2, z)), "air", "{case}");
+            }
+            assert_eq!(world.sub_tick(), 0, "{case}");
+            world.drain_changes();
+            for _ in 0..8 {
+                assert!(world.tick().is_ok(), "{case}");
+            }
+            assert!(world.drain_changes().is_empty(), "{case}");
+            assert_eq!(world.sub_tick(), 0, "{case}");
+        }
+
+        /// 写しの文字列を、更新を出さずに置いた世界 (settled の読み込み)。
+        fn load(&self) -> World {
+            let mut world = floored(SIZE);
+            for (x, z) in cells() {
+                assert!(world.set_state_raw(Pos::new(x, 1, z), parse(&self.expect(x, z))));
+            }
+            world
+        }
+
+        /// 何も無い世界へ、マスの並びの順に置いた世界。リピーターは、置いたすぐ後に遅延を回す。
+        /// 壁付きのレバーは、支えが先に要るので、支えのマスがまだ空いていれば、支えを置いたすぐ後に置く。
+        fn build(&self, order: &[(i32, i32)]) -> World {
+            let mut world = floored(SIZE);
+            let mut waiting: Vec<(i32, i32)> = Vec::new();
+            for (x, z) in order {
+                waiting.push((*x, *z));
+                waiting.retain(|(x, z)| {
+                    let pos = Pos::new(*x, 1, *z);
+                    let Some(cell) = self.get(*x, *z) else {
+                        return false;
+                    };
+                    if let Cell::WallLever(facing) = cell {
+                        let (sx, sz) = support_of(*x, *z, facing);
+                        if world.get_state(Pos::new(sx, 1, sz)) == StateId::AIR {
+                            return true;
+                        }
+                    }
+                    placed(&mut world, pos, &cell.request());
+                    if let Cell::Repeater(_, delay) = cell {
+                        (1..delay).for_each(|_| used(&mut world, pos));
+                    }
+                    false
+                });
+            }
+            // 支えを最後に置いた時の分 (支えは壁付きのレバーでないので、1 回で済む)。
+            for (x, z) in waiting {
+                let cell = self.get(x, z).unwrap();
+                placed(&mut world, Pos::new(x, 1, z), &cell.request());
+            }
+            world
+        }
+    }
+
+    fn cells() -> Vec<(i32, i32)> {
+        (0..SIZE)
+            .flat_map(|z| (0..SIZE).map(move |x| (x, z)))
+            .collect()
+    }
+
+    /// 置く・壊す・使うを `steps` 回、乱数の順で入れる。置けたか・壊せたかも写しと比べる。どの手でも予約を積まない。
+    fn run_history(rng: &mut Lcg, steps: usize) -> (World, Board) {
+        let mut world = floored(SIZE);
+        let mut board = Board([[None; SIZE as usize]; SIZE as usize]);
+        for step in 0..steps {
+            let (x, z) = (rng.below(SIZE as u64) as i32, rng.below(SIZE as u64) as i32);
+            let pos = Pos::new(x, 1, z);
+            let had = board.get(x, z);
+            let (out, accepted) = match (rng.below(8), had) {
+                (0 | 1, _) => {
+                    board.0[z as usize][x as usize] = None;
+                    board.drop_unsupported();
+                    let out = world.input(InputSection::A, Input::Break { pos });
+                    (out, had.is_some())
+                }
+                (_, Some(Cell::Repeater(facing, delay))) => {
+                    let next = Cell::Repeater(facing, delay % 4 + 1);
+                    board.0[z as usize][x as usize] = Some(next);
+                    (world.input(InputSection::A, Input::Use { pos }), true)
+                }
+                _ => {
+                    let piece = match rng.below(12) {
+                        0..=3 => Cell::Piece(Piece::Wire),
+                        4 => Cell::Piece(Piece::Lamp),
+                        5 => Cell::Piece(Piece::Lever(rng.below(4) as usize)),
+                        6 | 7 => Cell::Stone,
+                        8 => Cell::WallLever(rng.below(4) as usize),
+                        _ => Cell::Repeater(rng.below(4) as usize, 1),
+                    };
+                    let accepted = had.is_none() && board.supports(x, z, piece);
+                    if accepted {
+                        board.0[z as usize][x as usize] = Some(piece);
+                    }
+                    (place(&mut world, pos, &piece.request()), accepted)
+                }
+            };
+            let expect = InputOutcome {
+                accepted,
+                status: Status::OK,
+            };
+            assert_eq!(out, expect, "{step} 手目 {pos:?}");
+            assert_eq!(world.sub_tick(), 0, "{step} 手目 {pos:?}");
+        }
+        (world, board)
+    }
+
+    // 乱数の履歴 2000 本 × 48 手。種は固定。最後の盤面を、写しから作った期待と比べ、同じ写しを settled で読んだ世界とも
+    // 全マスを比べる。どちらも 8 tick 変わらない。
+    #[test]
+    fn repeater_boards_depend_only_on_what_is_where() {
+        let mut rng = Lcg(0x5EED_0035);
+        let mut seen = BTreeSet::new();
+        let mut walls = BTreeSet::new();
+        for case in 0..2000 {
+            let (mut world, board) = run_history(&mut rng, 48);
+            let mut loaded = board.load();
+            for (x, z) in cells() {
+                for y in 0..=2 {
+                    let pos = Pos::new(x, y, z);
+                    assert_eq!(
+                        world.get_state(pos),
+                        loaded.get_state(pos),
+                        "履歴 {case} {pos:?}"
+                    );
+                }
+                match board.get(x, z) {
+                    Some(Cell::Repeater(facing, delay)) => {
+                        seen.insert((facing, delay));
+                    }
+                    Some(Cell::WallLever(facing)) => {
+                        walls.insert(facing);
+                    }
+                    _ => {}
+                }
+            }
+            board.assert_settled(&mut world, &format!("履歴 {case}"));
+            board.assert_settled(&mut loaded, &format!("履歴 {case} の読み込み"));
+        }
+        // リピーターの 4 つの facing と 4 つの遅延の全部の組と、壁付きのレバーの 4 つの facing が、最後の盤面に出ている。
+        assert_eq!(seen.len(), 16);
+        assert_eq!(walls.len(), 4);
+    }
+
+    // 同じ配置を、違う順で組む: 乱数の履歴の最後の配置を、何も無い世界へ行の順・逆の順・乱数の順で置き直す。
+    #[test]
+    fn same_repeater_layout_in_any_order_gives_the_same_board() {
+        let mut rng = Lcg(0x0D0E_5735);
+        for case in 0..300 {
+            let (_, board) = run_history(&mut rng, 48);
+            let forward = cells();
+            let backward: Vec<(i32, i32)> = forward.iter().rev().copied().collect();
+            let mut shuffled = forward.clone();
+            for i in (1..shuffled.len()).rev() {
+                shuffled.swap(i, rng.below(i as u64 + 1) as usize);
+            }
+            for (name, order) in [("行", forward), ("逆", backward), ("乱数", shuffled)] {
+                let mut world = board.build(&order);
+                board.assert_settled(&mut world, &format!("履歴 {case} {name}の順"));
             }
         }
     }

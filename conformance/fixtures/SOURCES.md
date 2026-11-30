@@ -10,12 +10,25 @@
 | attenuation-15-16.json | packages/sim/test/fixtures/attenuation-15-16.json | efc4357 (追加) | 1.21.1 | 9a74a47 | レバーに続くダスト 16 本。t2 に入れると、同じ tick に x=1〜15 が 15〜1 になり、x=16 は 0 のまま。t8 に戻すと、同じ tick に全部 0 へ戻る |
 | instant-wire.json | packages/sim/test/fixtures/instant-wire.json | 1ac0949 (追加) | 1.21.1 | 7b1126e | レバーに続くダスト 15 本。t2 に入れると、同じ tick に全部が最後の値 (15〜1) になる (ダストは予約 tick を使わない)。t8 に戻すと、同じ tick に全部 0 へ戻る |
 | stone-button.json | packages/sim/test/fixtures/stone-button.json | b3bbf16 (追加)・b9fea6a (説明文の直し) | 1.21.1 | 34b8261 | 床置きの石のボタン → ダスト 3 本。t2 に押すと、同じ tick にダストが 15・14・13 になる。20 gt 後の予約 tick (t22) でボタンが戻り、同じ tick に全部 0 へ戻る |
+| dust-block-repeater.json | packages/sim/test/fixtures/dust-block-repeater.json | efc4357 (追加)・f56ba59 (skipUntil を外した) | 1.21.1 | 98db35a | レバー → ダスト 2 本 → 石 → リピーター (遅延 1) → ダスト。t2 に入れると、ダストが指す石の充電をリピーターが読み、t4 に点く。t10 に戻すと t12 に消える |
+| dust-line-powering.json | packages/sim/test/fixtures/dust-line-powering.json | a97c779 | 1.21.1 | cc63d3d | リピーター (遅延 1) の先の、直線のダスト 1 本。延長の端のランプは t4 に点いて t16 に消え、直線の横のランプ 2 つは消えたまま |
+| pulse-2gt-repeater-d2.json | packages/sim/test/fixtures/pulse-2gt-repeater-d2.json | 78da522 | 1.21.1 | 5a562a2 | 2 gt のパルス (t2・t4) を遅延 2 (4 gt) のリピーターに入れる。t6 に点き、パルスは遅延と同じ 4 gt に伸びて t10 に消える |
+| repeater-chain-off.json | packages/sim/test/fixtures/repeater-chain-off.json | 78da522 | 1.21.1 | 252bc2d | 遅延 1 のリピーター 2 段。t2 に入れると t4・t6 に点き、t10 に戻すと t12・t14 に消える |
+| repeater-delay-1.json | packages/sim/test/fixtures/repeater-delay-1.json | efc4357 | 1.21.1 | fc4f203 | レバー → ダスト → リピーター (遅延 1) → ダスト 2 本。t2 に入れ、t10 に戻す。点くのも消えるのも 2 gt 後 (t4・t12) |
+| repeater-delay-2.json | packages/sim/test/fixtures/repeater-delay-2.json | efc4357 | 1.21.1 | b975947 | 同じ回路の遅延 2。4 gt 後 (t6・t14) |
+| repeater-delay-3.json | packages/sim/test/fixtures/repeater-delay-3.json | efc4357 | 1.21.1 | 70b5eae | 同じ回路の遅延 3。6 gt 後 (t8・t16) |
+| repeater-delay-4.json | packages/sim/test/fixtures/repeater-delay-4.json | efc4357 | 1.21.1 | 9221896 | 同じ回路の遅延 4。8 gt 後 (t10・t18)。点くのと、レバーを戻す入力が同じ t10 |
+| repeater-lock.json | packages/sim/test/fixtures/repeater-lock.json | e49eac0 | 1.21.1 | 5cdeae9 | 側面の入ったリピーターがロックしている。t2 に入力を入れても動かず、t12 に側面の入力を切ると、t14 に側面が消えてロックが外れ (locked が偽になる)、t16 に点く |
+| repeater-lock-memory.json | packages/sim/test/fixtures/repeater-lock-memory.json | 7218316 | 1.21.1 | 1e76964 | ロックで状態を覚える。t8 に側面が点いてロックし (locked が真になる)、t10 に入力を切っても点いたまま。t20 に側面が消えると、t22 に消える |
+| repeater-nc-own-tick.json | packages/sim/test/fixtures/repeater-nc-own-tick.json | 87215d9 | 1.21.1 | fa99443 | リピーターの予約が走る t4 に、優先度 -3 のリピーターの前方更新が先に届く。実行待ちの予約がある間は積まないので、二重の予約は残らず、t7 に消える |
+| repeater-pulse-train-101.json | packages/sim/test/fixtures/repeater-pulse-train-101.json | 7694c30 | 1.21.1 | c69031e | 背中合わせのリピーター 2 段と 3 段に、2 gt 刻みの 101 (t2・t4・t6・t8) を入れる。優先度 -3 の点灯が、最後の段の自分の OFF (-2) より先に走り、最後の段が 111 に伸びる |
+| short-pulse-repeater.json | packages/sim/test/fixtures/short-pulse-repeater.json | efc4357 | 1.21.1 | e14233c | 1 gt のパルス (t2・t3) を遅延 1 のリピーターが 2 gt に整える (t4 に点き、t6 に消える) |
 
-- 写した時の redstone-sim の develop は、lever-wire-lamp と lamp-off-delay が 69cdfc1、attenuation-15-16 と instant-wire が 90454ed (#29)、
-  stone-button も 90454ed (#34)。
+- 写した時の redstone-sim の develop は、lever-wire-lamp と lamp-off-delay が 69cdfc1、attenuation-15-16 と instant-wire が 90454ed (#29)、stone-button も 90454ed (#34)、
+  リピーター系の 13 本 (dust-block-repeater から下) が 72cf4c5 (#35)。
   blob の列は、その時の `git rev-parse origin/develop:<path>` の先頭 7 桁である。写しが元と同じかは、`git hash-object <ファイル>` と比べて確かめられる。
-- 5 本とも 1.21.1 の実機で撮った。lever-wire-lamp と lamp-off-delay は、26.3 のオラクル (redstone-sim#440) で撮り直すと、expect は文字列まで同じだった。26.3 の正解として使う。
-- attenuation-15-16・instant-wire・stone-button は、26.3 で撮り直していない。redstone-sim の docs/vanilla の V19 §6.6 で「そのまま使える」群 (A1) に入っているので、
+- どれも 1.21.1 の実機で撮った。lever-wire-lamp と lamp-off-delay は、26.3 のオラクル (redstone-sim#440) で撮り直すと、expect は文字列まで同じだった。26.3 の正解として使う。
+- attenuation-15-16・instant-wire・stone-button と、リピーター系の 13 本は、26.3 で撮り直していない。redstone-sim の docs/vanilla の V19 §6.6 で「そのまま使える」群 (A1) に入っているので、
   #28 の決め事 3 のとおり、1.21.1 の写しで合否を決める。同じ名前の 26.3 の写し (redstone-sim のオラクル O3) が入ったら替える (#28 の PR 9)。
 
 ## 決まり

@@ -30,6 +30,11 @@ jobs:
         run: cargo test --workspace
       - name: 族を外した組み立て (族の素子が UNIMPLEMENTED を返す)
         run: cargo test -p rse-engine --no-default-features
+      # 既定に族が 2 つ (redstone と diode) 入ったので、片方の族だけの組み立てで走る枝 (外した族の腕が無ければ UNIMPLEMENTED) は、ほかの段では走らない
+      - name: redstone の族だけの組み立て (リピーターが UNIMPLEMENTED を返す)
+        run: cargo test -p rse-engine --no-default-features --features redstone
+      - name: diode の族だけの組み立て (レバー・ボタン・ダスト・ランプが UNIMPLEMENTED を返す)
+        run: cargo test -p rse-engine --no-default-features --features diode
       # trace は既定にも配る版にも入れない (docs/architecture.md §3)。上の段は trace なしで組む。trace ありは、使う 3 つの
       # crate だけを選んで別に組む (ワークスペースの全部に入れると、feature の合流で rse-wasm に混ざり、rse-wasm が組めなくなる)
       - name: trace ありの lint
