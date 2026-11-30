@@ -443,7 +443,8 @@ async function expectWholeStatus(page: Page, what: string): Promise<number> {
     takers: lines > 1 ? ['CANVAS'] : [],
   })
   expect(Number.isInteger(lines) && lines >= 1, `${what} の行の数 ${lines}`).toBe(true)
-  // 絵でも: どの行にも、状態の行の背景と文の画素がある (重なった行が、canvas の下に隠れたり、切り取られたりしていない)
+  // 絵でも: どの行にも、状態の行の背景と文の画素がある (重なった行が、canvas の下に隠れたり、切り取られたりしていない)。
+  // 背景は半分より多い (隠れた行でも、場所に掛かる 1/3 は背景の色になる。見えていれば、字の多い行でも 6 割を超える)
   const png = readPng(await page.screenshot({ clip: got.clip }))
   const pad = (STATUS.place - STATUS.line) / 2
   for (let n = 0; n < lines; n++) {
@@ -451,7 +452,7 @@ async function expectWholeStatus(page: Page, what: string): Promise<number> {
     const from = (pad + n * STATUS.line) * png.width
     const to = from + STATUS.line * png.width
     for (let i = from; i < to; i++) if (STATUS.background.every((v, c) => png.data[4 * i + c] === v)) plain++
-    expect(plain / (to - from), `${what} の ${n + 1} 行目の背景`).toBeGreaterThan(0.3)
+    expect(plain / (to - from), `${what} の ${n + 1} 行目の背景`).toBeGreaterThan(0.5)
     expect(to - from - plain, `${what} の ${n + 1} 行目の文`).toBeGreaterThan(0)
   }
   return lines
