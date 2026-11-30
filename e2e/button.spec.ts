@@ -151,6 +151,11 @@ test('向きを選んで壁付きのボタンを置く → 開始 → 3D で押�
   await clickCell(page, FAR_LAMP)
   await expect.poll(() => readCell(page, 'designAt', FAR_LAMP)).toBe('redstone_lamp[lit=false]')
 
+  // ── 向きは道具ごとに覚える: 先にレバーを北向きにしておく (ボタンの向きに移らず、ボタンを回した後もこのまま) ──
+  await page.getByTestId('tool-lever').click()
+  await page.keyboard.press('r')
+  await expect(orientation).toHaveText('向き (R): 壁付き・北向き ↑')
+
   // ── ボタンの向き: レバーと同じ候補 (床置き → 壁付きの北 → 東 → 南 → 西)。R で南にし、石の南に置く ──
   await page.getByTestId('tool-button').click()
   await expect(orientation).toHaveText('向き (R): 床置き')
@@ -165,6 +170,9 @@ test('向きを選んで壁付きのボタンを置く → 開始 → 3D で押�
   expect(await readCell(page, 'drawnAt', WALL_BUTTON)).toBe(wallButton(false))
   await expect(page.getByTestId('status-line')).toContainText('(7, 1, 8) に壁付き・南向きのボタンを置いた')
   await expect(root).toHaveAttribute('data-engine-status', '0')
+  // レバーの向きは、ボタンを回して置いた後も北向きのまま
+  await page.getByTestId('tool-lever').click()
+  await expect(orientation).toHaveText('向き (R): 壁付き・北向き ↑')
 
   // ── 開始 (3D) → ボタンを押す → 支え (石) の先のランプが点く ──
   await page.getByTestId('btn-start').click()
