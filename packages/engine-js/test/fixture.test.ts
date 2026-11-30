@@ -285,7 +285,7 @@ describe('fixture を wasm で回す', () => {
     const plain = sources.map(([, json]) => runFixtureJson(json, engine))
     const got = marked.map(([, json]) => runFixtureJson(json, engine))
     expect(got.map(formatReport)).toEqual(plain.map(formatReport))
-    expect(got.map(passed)).toEqual([true, true, true, true, false])
+    expect(got.map(passed)).toEqual([...FIXTURES.map(() => true), false])
     const run = native(writeCases(marked))
     expect(run.status, run.stderr).toBe(1)
     expect(run.stdout.trimEnd()).toBe(plain.map(formatReport).join('\n'))
