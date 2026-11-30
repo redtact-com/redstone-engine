@@ -14,8 +14,9 @@
  *   1 回だけで、押し始めかは描く側 (`onBlockClick` の `start`) が知らせる。ここでは見分けない (editor.ts が使う)
  * - 開始が準備を待つ間 (starting) も「編集に戻る」を出し、待っている開始を取り消せる。盤面を押されたら理由を状態の行に出す
  * - ボタンと tick の表示に data-testid、エンジンの準備と状態コードに data 属性を付ける (7 本目の e2e が使う)
- * - 状態の行は、文の長さによらず 1 行 (はみ出しは隠し、title に全文)。折り返すと、幅の狭い画面では 1 回押すたびに canvas の高さが
- *   変わり、盤面が約 1 マスずれて、同じ点の次の押しが隣のマスに入る (#36 の見直し)
+ * - 状態の行の場所は、文の長さによらず 1 行分。文は折り返し、1 行に収まらない分は上 (canvas の下の端) へ重ねて、全部出す。
+ *   重なった所の押しは canvas に届く。場所ごと増やすと、幅の狭い画面では 1 回押すたびに canvas の高さが変わり、盤面が約 1 マスずれて、
+ *   同じ点の次の押しが隣のマスに入る。隠すと、断りの理由や落ちた物の後ろが、スマホの縦の幅では読めない (#36 の見直し)
  * - 画面の流れは redstone-sim の app/src/EditorPage.tsx を参考にした (編集は 2D・動かす時は 3D・開始・連続 100 ms・編集に戻る)
  */
 
@@ -200,8 +201,10 @@ export function App({ editor, player, viewRef }: AppProps) {
       </main>
 
       <footer data-testid="status-line" style={statusBar}>
-        <span data-testid="engine-state" style={{ flexShrink: 0 }}>エンジン: {ENGINE_LABELS[ed.engine]}</span>
-        <span data-testid="status-message" title={message} style={statusText}>{message}</span>
+        <div data-testid="status-text" style={statusText}>
+          <span data-testid="engine-state" style={{ marginRight: 8 }}>エンジン: {ENGINE_LABELS[ed.engine]}</span>
+          <span data-testid="status-message">{message}</span>
+        </div>
       </footer>
     </div>
   )
@@ -212,7 +215,11 @@ const bar: React.CSSProperties = {
   background: '#26262a', borderBottom: '1px solid #3a3a40', flexWrap: 'wrap',
 }
 const selected: React.CSSProperties = { background: '#3d6a3d', borderColor: '#6aa06a' }
-/** 状態の行。高さを文の長さと字の種類で変えない (折り返さない・行の高さを決める) */
-const statusBar: React.CSSProperties = { ...bar, flexWrap: 'nowrap', fontSize: 12, lineHeight: '18px', whiteSpace: 'nowrap', color: '#c4c4c4' }
-const statusText: React.CSSProperties = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }
+/** 状態の行の場所。いつも 1 行分 (下の文の 1 行の高さ 18 + 上下の余白 6 ずつ) */
+const statusBar: React.CSSProperties = { position: 'relative', flexShrink: 0, height: 30, background: bar.background }
+/** 状態の行の文。場所の下の端から上へ伸びる (高さは場所に効かない)。押しは下の canvas に通す */
+const statusText: React.CSSProperties = {
+  position: 'absolute', left: 0, right: 0, bottom: 0, padding: '6px 10px', fontSize: 12, lineHeight: '18px',
+  background: bar.background, color: '#c4c4c4', overflowWrap: 'anywhere', pointerEvents: 'none',
+}
 const tickStyle: React.CSSProperties = { fontVariantNumeric: 'tabular-nums', minWidth: 80, color: '#ffb340' }

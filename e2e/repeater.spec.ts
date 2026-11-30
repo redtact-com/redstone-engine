@@ -1,11 +1,12 @@
 /**
- * リピーターの流れ (#36)。簡易表示で回す。
+ * リピーターの流れ (#36)。簡易表示で回す (7 本目の「絵の形がある時」だけは、描く側の JSON の取得に試験用の形を答えて、形のある絵で描く)。
  * 1 本目: 棚で向きを選ぶ (名前と矢印は信号の流れる向き・data-facing は blockstate の facing)。4 向きに置き、設計図の文字列を見る。
  * 2 本目: 遅延 2 のリピーターを組む (置いて、同じ道具でもう一度押す) → 開始 → 3D でレバーを入れる → 4 tick 後に先のダストが 15
  *   (fixture repeater-delay-2 の t2 → t6) → 3D でリピーターを押すと遅延が回る。
  * 3 本目: なぞった時の守り。1 回の押し (pointerdown から pointerup まで) で遅延が回るのは、押し始めのマスの 1 回だけ。
  * 4 本目: 左を押したままの右押し (消した物を同じ押しで置き直さない) と、マウスの戻る・進む (押し始めにしない)。
- * 5 本目: スマホの幅。同じ点を 2 回押すと、置く → 使う (状態の文が変わっても canvas の高さが変わらない)。
+ * 5 本目: スマホの幅。同じ点を 2 回押すと、置く → 使う (状態の文が変わっても、折り返しても、canvas の高さが変わらない。文は全部見え、
+ *   canvas に重なった所の押しは canvas に届く)。
  * 6 本目: タッチ。タップで置き、もう一度のタップで遅延が回る。
  * 7 本目: 3D でレバーの手前にリピーターがある時に、どちらに当たるか (絵の形がある時と、簡易表示の時)。
  *
@@ -17,7 +18,8 @@
 import { test, expect, type Page } from '@playwright/test'
 import {
   appRoot, blockName, callsOf, canvasOf, clickCell, colorAt, diffPixels, expectTick, expectedAt, grab, keyOf, openReady, placementsOf,
-  pointOf, probeWasm, propOf, readCell, readCells, readFixture, regionCells, sameHue, solidColor, twoFrames, viewer, watchPage, type P3,
+  pointOf, probeWasm, propOf, readCell, readCells, readFixture, readPng, regionCells, sameHue, solidColor, twoFrames, viewer, watchPage,
+  type P3, type RGB,
 } from './support'
 
 const FIXTURE = readFixture('repeater-delay-2')
@@ -399,8 +401,64 @@ async function placedCells(page: Page): Promise<Record<string, string>> {
   return Object.fromEntries(Object.entries(got).filter((e): e is [string, string] => e[1] !== null))
 }
 
+/** 状態の行の場所の高さ (1 行分) と、文の 1 行の高さ (px)・背景の色。App.tsx の statusBar・statusText・bar */
+const STATUS = { place: 30, line: 18, background: [38, 38, 42] as RGB }
+
+/**
+ * 状態の行の文が、切れずに全部見えている。文の行の数を返す。
+ * (a) 頁の幅が増えていない (b) 文が切れていない (c) 場所は 1 行分のまま (d) 場所より上に重なった所でも、文が見え、押しを受けるのは canvas
+ */
+async function expectWholeStatus(page: Page, what: string): Promise<number> {
+  const got = await page.evaluate(() => {
+    const el = (id: string): HTMLElement => {
+      const found = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+      if (found === null) throw new Error(`${id} が無い`)
+      return found
+    }
+    const text = el('status-text')
+    const place = el('status-line').getBoundingClientRect()
+    const box = text.getBoundingClientRect()
+    /** 重なった所 (文の箱のうち、場所より上) の点を受ける要素 */
+    const takers = new Set<string>()
+    for (let y = box.top + 1; y < place.top; y += 4) {
+      for (let x = box.left + 1; x < box.right; x += 4) takers.add(document.elementFromPoint(x, y)?.tagName ?? '無し')
+    }
+    const screen = document.documentElement
+    return {
+      page: { width: screen.scrollWidth - window.innerWidth, height: screen.scrollHeight - window.innerHeight },
+      cut: { width: text.scrollWidth - text.clientWidth, height: text.scrollHeight - text.clientHeight },
+      place: { height: place.height, bottom: window.innerHeight - place.bottom },
+      box: { left: box.left, right: window.innerWidth - box.right, bottom: window.innerHeight - box.bottom },
+      clip: { x: box.left, y: box.top, width: box.width, height: box.height },
+      takers: [...takers],
+    }
+  })
+  const lines = 1 + (got.clip.height - STATUS.place) / STATUS.line
+  expect({ ...got, clip: null }, what).toEqual({
+    page: { width: 0, height: 0 },
+    cut: { width: 0, height: 0 },
+    place: { height: STATUS.place, bottom: 0 },
+    box: { left: 0, right: 0, bottom: 0 },
+    clip: null,
+    takers: lines > 1 ? ['CANVAS'] : [],
+  })
+  expect(Number.isInteger(lines) && lines >= 1, `${what} の行の数 ${lines}`).toBe(true)
+  // 絵でも: どの行にも、状態の行の背景と文の画素がある (重なった行が、canvas の下に隠れたり、切り取られたりしていない)
+  const png = readPng(await page.screenshot({ clip: got.clip }))
+  const pad = (STATUS.place - STATUS.line) / 2
+  for (let n = 0; n < lines; n++) {
+    let plain = 0
+    const from = (pad + n * STATUS.line) * png.width
+    const to = from + STATUS.line * png.width
+    for (let i = from; i < to; i++) if (STATUS.background.every((v, c) => png.data[4 * i + c] === v)) plain++
+    expect(plain / (to - from), `${what} の ${n + 1} 行目の背景`).toBeGreaterThan(0.3)
+    expect(to - from - plain, `${what} の ${n + 1} 行目の文`).toBeGreaterThan(0)
+  }
+  return lines
+}
+
 for (const width of [350, 390, 414]) {
-  test(`幅 ${width} (スマホ): 同じ点を 2 回押すと、置く → 使う。状態の文が変わっても、状態の行は 1 行で、canvas の高さは変わらない (編集でも、動かす時でも)`, async ({ page }) => {
+  test(`幅 ${width} (スマホ): 同じ点を 2 回押すと、置く → 使う。状態の文が変わっても折り返しても、canvas の高さは変わらず、文は全部見える (編集でも、動かす時でも)`, async ({ page }) => {
     await page.setViewportSize({ width, height: 780 })
     const log = watchPage(page)
     await openReady(page)
@@ -412,7 +470,6 @@ for (const width of [350, 390, 414]) {
     await page.getByTestId('tool-repeater').click()
     const p = await pointOf(page, A)
     const before = await heights()
-    expect(before.line).toBeLessThan(40)
     for (const delay of [1, 2, 3]) {
       // 盤面の点を読み直さずに、同じ点を押す
       await page.mouse.click(p.x, p.y)
@@ -420,20 +477,38 @@ for (const width of [350, 390, 414]) {
       await twoFrames(page)
       expect(await heights(), `遅延 ${delay} の後`).toEqual(before)
       expect(await pointOf(page, A), '盤面の絵も動かない').toEqual(p)
+      await expect(message).toHaveText(delay === 1 ? '(9, 1, 6) に東向きのリピーターを置いた (遅延 1。押すたびに回る)' : `(9, 1, 6) の東向きのリピーターの遅延を ${delay} にした`)
+      await expectWholeStatus(page, `遅延 ${delay} の後`)
     }
-    // 長い文 (範囲の外・置き直し) でも同じ。はみ出しは隠し、全文は title にある
-    const full = '(9, 1, 6) の東向きのリピーターの遅延を 3 にした'
-    await expect(message).toHaveText(full)
-    await expect(message).toHaveAttribute('title', full)
-    expect((await message.boundingBox())?.width).toBeLessThan(width)
+
+    // ── 断りの長い文 (壁付きのレバー): 2 行以上に折り返しても、canvas の高さも盤面の点も変わらない ──
+    // 道具を替えると棚の折り返しが変わるので (盤面の押しでは変わらない)、替えた後の高さと比べる
+    const B: P3 = [4, 1, 10]
+    await page.getByTestId('tool-lever').click()
+    await page.keyboard.press('r')
+    await expect(page.getByTestId('btn-orientation')).toHaveText('向き (R): 壁付き・北向き ↑')
+    await twoFrames(page)
+    const b = await pointOf(page, B)
+    const lever = await heights()
+    expect(lever.line).toBe(before.line)
+    for (const nth of ['1 回目', '2 回目']) {
+      await page.mouse.click(b.x, b.y)
+      await expect(message).toHaveText('(4, 1, 10) には壁付き・北向きのレバーを置けなかった: 支えにする南の隣 (4, 1, 11) に、こちらを向いた頑丈な面が無い')
+      await twoFrames(page)
+      expect(await expectWholeStatus(page, `断りの文 ${nth}`)).toBeGreaterThanOrEqual(2)
+      expect(await heights(), `断りの文 ${nth}`).toEqual(lever)
+      expect(await pointOf(page, B)).toEqual(b)
+      expect(await placedCells(page)).toEqual({ [keyOf(A)]: repeater('west', 3) })
+    }
 
     // ── 動かす時: 開始の文から、最初の 1 押しでも変わらない ──
     await page.getByTestId('btn-start').click()
     await expect(appRoot(page)).toHaveAttribute('data-player', 'paused')
-    await expect(message).toHaveAttribute('title', '開始した (tick 0)。レバー・ボタン・リピーターを押す・+1 tick・連続')
+    await expect(message).toHaveText('開始した (tick 0)。レバー・ボタン・リピーターを押す・+1 tick・連続')
     const q = await pointOf(page, A)
     const running = await heights()
     expect(running.line).toBe(before.line)
+    expect(await expectWholeStatus(page, '開始の文')).toBeGreaterThanOrEqual(2)
     for (const delay of ['4', '1']) {
       await page.mouse.click(q.x, q.y)
       await expect.poll(async () => propOf(await readCell(page, 'runAt', A), 'delay')).toBe(delay)
@@ -441,6 +516,16 @@ for (const width of [350, 390, 414]) {
       await twoFrames(page)
       expect(await heights()).toEqual(running)
       expect(await pointOf(page, A)).toEqual(q)
+      await expectWholeStatus(page, `押した後 (遅延 ${delay})`)
+    }
+
+    // 切れ目の無い長い語 (読み込みの失敗の理由の URL ほか) でも折り返し、頁の幅は増えない。文が空なら 1 行。
+    // 字の幅 (書体) によらずに見るため、文はページの中で書き入れる
+    for (const [text, least, most] of [['x'.repeat(400), 4, 99], ['', 1, 1]] as const) {
+      await message.evaluate((el, t) => { el.textContent = t }, text)
+      const lines = await expectWholeStatus(page, `${text.length} 字の語`)
+      expect(lines >= least && lines <= most, `${text.length} 字の語の行の数 ${lines}`).toBe(true)
+      expect(await heights()).toEqual(running)
     }
     expect(log.errors).toEqual([])
   })
