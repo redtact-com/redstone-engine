@@ -15,6 +15,7 @@ use crate::rules::Rules;
 use crate::state::BlockId;
 use crate::status::Status;
 use alloc::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
+use alloc::vec::Vec;
 use core::cmp::Reverse;
 use rse_java::Pos;
 
@@ -169,6 +170,28 @@ impl<K: Copy + Ord> LevelTicks<K> {
         self.chunks.values().map(|c| c.queue.len()).sum()
     }
 
+    /// 入れ物にある予約の全部を、キューの鍵の順 (発火 tick・優先度・予約順。1 つの入れ物から取り出す順。V02 §2.4) で返す。
+    /// 予約順は世界の中で重ならないので、並びは中身だけで決まる。今 tick 分の列は含まない (tick の境目では空。V02 §4.4)。
+    /// 読むだけで、挙動には使わない (状態の要約が読む)。
+    pub fn scheduled(&self) -> Vec<ScheduledTick<K>> {
+        let mut out: Vec<ScheduledTick<K>> = self
+            .chunks
+            .values()
+            .flat_map(|c| c.queue.iter())
+            .map(
+                |Reverse((trigger, priority, sub, key, kind))| ScheduledTick {
+                    kind: *kind,
+                    pos: Pos::new(key.0, key.1, key.2),
+                    trigger: *trigger,
+                    priority: *priority,
+                    sub: *sub,
+                },
+            )
+            .collect();
+        out.sort_by_key(|t| (t.trigger, t.priority, t.sub));
+        out
+    }
+
     /// 集める (V02 §4.3。LevelTicks.collectTicks)。発火 tick が `now` 以下の予約を、上限まで今 tick 分へ移す。
     ///
     /// 1. 先頭の発火 tick が `now` 以下のチャンクを候補にする。
@@ -293,6 +316,16 @@ impl<R: Rules> Level<R> {
         self.block_ticks.scheduled_count()
     }
 
+    /// 入れ物にあるブロックの予約の全部 (キューの鍵の順。[`LevelTicks::scheduled`])。読むだけ。
+    pub fn scheduled_ticks(&self) -> Vec<ScheduledTick<BlockId>> {
+        self.block_ticks.scheduled()
+    }
+
+    /// 予約順のカウンター。次に積む予約が受け取る予約順 (V02 §3.6)。読むだけ。
+    pub fn sub_tick(&self) -> i64 {
+        self.sub_tick
+    }
+
     /// ブロックの予約 tick の相 (V02 §2.3)。集める → 回す。
     ///
     /// 集め終えてから実行するので、実行中に積まれた予約は今 tick には走らない (V02 §7.2 の 2)。
@@ -305,6 +338,12 @@ impl<R: Rules> Level<R> {
         while let Some(tick) = self.block_ticks.pop_run_now() {
             let state = self.world.get(tick.pos);
             if state.block() == tick.kind {
+                #[cfg(feature = "trace")]
+                self.trace.record(crate::trace::Event::Tick {
+                    pos: tick.pos,
+                    state,
+                    priority: tick.priority,
+                });
                 R::scheduled_tick(self, tick.pos, state);
             }
         }

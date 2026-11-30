@@ -142,9 +142,12 @@ pub struct InputOutcome {
 impl<R: Rules> Level<R> {
     /// 入力を 1 件適用する。戻った時点で、近隣更新の連鎖は全部終わっている。
     ///
-    /// 区間の印は順を変えない (呼んだ順に適用する)。trace を入れる時に、事象へ付ける。
+    /// 区間の印は順を変えない (呼んだ順に適用する)。trace の feature で組むと、入力の事象と、
+    /// この入力の連鎖の中で記録した事象に付ける ([`crate::trace`] の「区間の印」)。
     pub fn input(&mut self, section: InputSection, input: Input) -> InputOutcome {
         let _ = section;
+        #[cfg(feature = "trace")]
+        self.trace.enter_input(section, input);
         let accepted = match input {
             Input::Use { pos } => {
                 let state = self.world.get(pos);
@@ -158,6 +161,8 @@ impl<R: Rules> Level<R> {
             // 範囲は確かめない (冒頭の注)。
             Input::Break { pos } => self.remove_block(pos, false),
         };
+        #[cfg(feature = "trace")]
+        self.trace.leave_input();
         InputOutcome {
             accepted,
             status: self.take_status(),

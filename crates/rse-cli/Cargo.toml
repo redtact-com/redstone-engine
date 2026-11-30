@@ -10,6 +10,11 @@ publish.workspace = true
 name = "rse"
 path = "src/main.rs"
 
+[features]
+# 順序の指紋 (golden) と事象の列のコマンド (src/golden.rs)。既定に入れない。入れないと、`rse golden check` は
+# 状態の要約の列だけを確かめる (trace あり・なしの状態の要約が同じかを、golden を介して見るため。docs/architecture.md §6)
+trace = ["rse-engine/trace"]
+
 [dependencies]
 rse-engine = { path = "../rse-engine" }
 # fixture の JSON を読む。serde はこの crate だけで使う (docs/architecture.md §1)

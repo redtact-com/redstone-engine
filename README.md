@@ -61,6 +61,9 @@ npm run dev
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo clippy -p rse-core -p rse-engine -p rse-cli --all-targets --features rse-core/trace,rse-engine/trace,rse-cli/trace -- -D warnings
+cargo test -p rse-core -p rse-engine -p rse-cli --features rse-core/trace,rse-engine/trace,rse-cli/trace
+cargo run -p rse-cli --features trace -- golden check conformance/golden.tsv conformance/fixtures/*.json
 cargo build -p rse-wasm --target wasm32-unknown-unknown --release
 npm ci
 npm ls --all
@@ -71,6 +74,7 @@ npx playwright install --only-shell chromium   # 初めての時と、@playwrigh
 npm run e2e
 ```
 
+- trace (事象の記録と順序の指紋) は、使う 3 つの crate だけを選んで組む。golden (conformance/golden.tsv) の決まりと書き直し方は CLAUDE.md の「確かめるコマンド」と docs/architecture.md §6 にある。
 - e2e は本番の束 (vite preview) を立て、chromium で回す。手元の外への取得は全部塞ぐので、いつも単色の簡易表示で描く。
 - e2e のポート (既定 4330) が使われていたら、`E2E_PORT=<番号> npm run e2e` で回す。前に立てたサーバは使わない。
 - 動作 GIF の撮り直しは `npm run demo-gif` (手元だけ。テクスチャの取れる所で撮る)。GIF は PR の本文に貼る物で、ここには載せない。

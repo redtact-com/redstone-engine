@@ -1,0 +1,64 @@
+# 順序の指紋 (golden。19 §4.4)。手で直さない。書くのは
+# `cargo run -p rse-cli --features trace -- golden write conformance/golden.tsv conformance/fixtures/*.json`。
+# 1 行は fixture の 1 tick。state[t] を読む時点までの分 (tick t の相と、tick t の入力)。
+# order: 事象の列のハッシュ (rse-core の trace の正規の文を 1 件 1 行で並べた字の FNV-1a 64)。
+# state: 状態の要約 (空気でないマスの全部・時刻とカウンター・設定・予約 tick の中身・ブロックイベントの列の FNV-1a 64)。
+# nc〜input: 事象の種類ごとの件数。
+# golden を変える PR は挙動の変更として扱い、典拠のメモの節を本文に書く (docs/architecture.md §6)。
+fixture	t	order	state	nc	su	cu	tick	event	input
+attenuation-15-16	0	cbf29ce484222325	9d759ffff5f3b629	0	0	0	0	0	0
+attenuation-15-16	1	cbf29ce484222325	cd20c3ed746f2171	0	0	0	0	0	0
+attenuation-15-16	2	2020087b45fb7039	cbe5acd571cc5ad6	648	96	0	0	0	1
+attenuation-15-16	3	cbf29ce484222325	16ea21282f10437e	0	0	0	0	0	0
+attenuation-15-16	4	cbf29ce484222325	f79ca7ac9a79e1aa	0	0	0	0	0	0
+attenuation-15-16	5	cbf29ce484222325	7d411ea6ff09f6a2	0	0	0	0	0	0
+attenuation-15-16	6	cbf29ce484222325	38bf2db1fe86c6b6	0	0	0	0	0	0
+attenuation-15-16	7	cbf29ce484222325	06db76013dee349e	0	0	0	0	0	0
+attenuation-15-16	8	213996ecc2360245	1fbde2fd62b22019	2706	390	0	0	0	1
+attenuation-15-16	9	cbf29ce484222325	1771027d8d407171	0	0	0	0	0	0
+attenuation-15-16	10	cbf29ce484222325	953757cec9e57bcb	0	0	0	0	0	0
+attenuation-15-16	11	cbf29ce484222325	a71ef6292f7a96d5	0	0	0	0	0	0
+attenuation-15-16	12	cbf29ce484222325	acd62ab158359f7f	0	0	0	0	0	0
+instant-wire	0	cbf29ce484222325	fb7ff0b462620645	0	0	0	0	0	0
+instant-wire	1	cbf29ce484222325	ac2f2231f68b20cd	0	0	0	0	0	0
+instant-wire	2	c7d8e97f6e86cb10	1f2989fcf8f7a6fc	648	96	0	0	0	1
+instant-wire	3	cbf29ce484222325	c277b4741ae33014	0	0	0	0	0	0
+instant-wire	4	cbf29ce484222325	9a470bc31129b420	0	0	0	0	0	0
+instant-wire	5	cbf29ce484222325	cdff76d6958dd7e8	0	0	0	0	0	0
+instant-wire	6	cbf29ce484222325	3becb4eb5c60ddc4	0	0	0	0	0	0
+instant-wire	7	cbf29ce484222325	a581ae30d937b9fc	0	0	0	0	0	0
+instant-wire	8	32ace227d2697d41	e73a194e31dca4a5	2706	390	0	0	0	1
+instant-wire	9	cbf29ce484222325	55cc1e58316468bd	0	0	0	0	0	0
+instant-wire	10	cbf29ce484222325	c3624df3a5513ab7	0	0	0	0	0	0
+instant-wire	11	cbf29ce484222325	d27117b3556135b1	0	0	0	0	0	0
+instant-wire	12	cbf29ce484222325	944efc9cc900f7db	0	0	0	0	0	0
+instant-wire	13	cbf29ce484222325	740cb3702d157b99	0	0	0	0	0	0
+instant-wire	14	cbf29ce484222325	4db931e32b322337	0	0	0	0	0	0
+lamp-off-delay	0	cbf29ce484222325	9b4b153ee2e34b12	0	0	0	0	0	0
+lamp-off-delay	1	cbf29ce484222325	007a5891eabd58aa	0	0	0	0	0	0
+lamp-off-delay	2	ae9d0892034cac37	3ff807a1f3179705	144	30	0	0	0	1
+lamp-off-delay	3	cbf29ce484222325	8735a3dd0a2055fd	0	0	0	0	0	0
+lamp-off-delay	4	cbf29ce484222325	f168df2c49082939	0	0	0	0	0	0
+lamp-off-delay	5	cbf29ce484222325	32f8ccae41d1b301	0	0	0	0	0	0
+lamp-off-delay	6	cbf29ce484222325	0b5ca3fcba10eda5	0	0	0	0	0	0
+lamp-off-delay	7	cbf29ce484222325	69d4cdef616af8bd	0	0	0	0	0	0
+lamp-off-delay	8	cbf29ce484222325	ddd49ffdde72d7f1	0	0	0	0	0	0
+lamp-off-delay	9	cbf29ce484222325	fba28f143c3ad749	0	0	0	0	0	0
+lamp-off-delay	10	d3d534dc04487b95	48300126d2d9496c	942	138	0	0	0	1
+lamp-off-delay	11	cbf29ce484222325	4b6347ebbf29a19a	0	0	0	0	0	0
+lamp-off-delay	12	cbf29ce484222325	a33c111aeb500e88	0	0	0	0	0	0
+lamp-off-delay	13	cbf29ce484222325	cd729e59ab21e492	0	0	0	0	0	0
+lamp-off-delay	14	25512fc164ccd924	458d1916f648452b	0	6	0	1	0	0
+lamp-off-delay	15	cbf29ce484222325	869a452cd7d3644d	0	0	0	0	0	0
+lamp-off-delay	16	cbf29ce484222325	915e96a9a8f49663	0	0	0	0	0	0
+lamp-off-delay	17	cbf29ce484222325	74b297df4a185791	0	0	0	0	0	0
+lamp-off-delay	18	cbf29ce484222325	84e622885635ff0b	0	0	0	0	0	0
+lever-wire-lamp	0	cbf29ce484222325	9b4b153ee2e34b12	0	0	0	0	0	0
+lever-wire-lamp	1	cbf29ce484222325	007a5891eabd58aa	0	0	0	0	0	0
+lever-wire-lamp	2	ae9d0892034cac37	3ff807a1f3179705	144	30	0	0	0	1
+lever-wire-lamp	3	cbf29ce484222325	8735a3dd0a2055fd	0	0	0	0	0	0
+lever-wire-lamp	4	cbf29ce484222325	f168df2c49082939	0	0	0	0	0	0
+lever-wire-lamp	5	cbf29ce484222325	32f8ccae41d1b301	0	0	0	0	0	0
+lever-wire-lamp	6	cbf29ce484222325	0b5ca3fcba10eda5	0	0	0	0	0	0
+lever-wire-lamp	7	cbf29ce484222325	69d4cdef616af8bd	0	0	0	0	0	0
+lever-wire-lamp	8	cbf29ce484222325	ddd49ffdde72d7f1	0	0	0	0	0	0
