@@ -955,7 +955,8 @@ mod tests {
         }
     }
 
-    // 置いた時の状態 (V07 §4.13 の手順 1): facing は要求のまま。locked は置く前の側面から。powered は偽・delay は 1。
+    // 置いた時の状態 (V07 §4.13 の手順 1): facing は要求のまま。locked は置く前の側面から。powered は偽。
+    // delay は 1 のまま (仮置き。placement_state の注)。
     #[test]
     fn placement_state_reads_only_the_facing() {
         for name in ["north", "south", "west", "east"] {

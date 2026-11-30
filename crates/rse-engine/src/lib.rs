@@ -249,7 +249,8 @@ impl Rules for Engine {
             // ランプは、置く位置が受電していれば点いて置かれる (V11 §4.1)。
             #[cfg(feature = "redstone")]
             Behavior::Lamp => Placement::State(lamp::placement_state(lv, pos)),
-            // リピーターは facing を要求のまま使い、locked はその場で読む。powered は偽、delay は 1 (V07 §4.13)。
+            // リピーターは facing を要求のまま使い、locked はその場で読む。powered は偽 (V07 §4.13)。
+            // delay は 1 のまま (仮置き。repeater の placement_state の注)。
             #[cfg(feature = "diode")]
             Behavior::Repeater => Placement::State(repeater::placement_state(lv, pos, requested)),
             _ => Placement::Unimplemented,
@@ -495,7 +496,7 @@ mod tests {
         assert!(world.is_signal_source(world.get_state(wire)));
     }
 
-    // 振り分けは、運ばれた相手の状態をダストにだけ渡す。
+    // 振り分けは、運ばれた相手の状態をダストの下の腕に渡し、レバーには渡さない。
     // ダストの下の腕は運ばれた状態で判定し (V06 §4.6)、レバーは世界の今の支えで判定する (V09 §4.1)。
     #[cfg(feature = "redstone")]
     #[test]

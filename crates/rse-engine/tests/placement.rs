@@ -601,7 +601,8 @@ mod repeaters {
             .collect()
     }
 
-    // 置いた時の状態 (V07 §4.13 の手順 1): facing は要求のまま、delay は 1、locked はその場で読む、powered は偽。
+    // 置いた時の状態 (V07 §4.13 の手順 1): facing は要求のまま、locked はその場で読む、powered は偽。
+    // delay は 1 のまま (仮置き。repeater の placement_state の注)。
     // 入力の無い所では予約を積まず、置いたマスのほかは何も変わらない。
     #[test]
     fn placed_repeater_keeps_only_the_requested_facing() {
