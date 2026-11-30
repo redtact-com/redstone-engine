@@ -208,8 +208,10 @@ pub fn use_block<R: Rules>(lv: &mut Level<R>, pos: Pos, state: StateId) -> bool 
 /// - facing: 要求のまま使う。実機は、プレイヤーの水平の向きの逆にする (手順 1)。この入力は、呼び手から受ける。
 /// - locked: 要求から読まず、置く前の世界の側面を読んで決める。
 /// - powered: 要求によらず偽。入力があっても、点くのは置いた後の予約 ([`set_placed_by`]) である。
-/// - delay: 要求によらず 1。置く状態は既定の状態から作られ、手順 1 が決めるのは上の 3 つだけである。成分 (状態の指定) を
-///   付けたアイテムだけが、書き込みの後の別の書き込み (V04 §4.13 の手順 9) で delay を変えられる。それは持たない。
+/// - delay: 要求によらず 1。V07 §4.13 は、置く時の delay を書いていない (手順 1 が書くのは上の 3 つ)。既定の 1 (V07 §3.1) の
+///   ままとした。成分 (状態の指定) を付けたアイテムの別の書き込み (V04 §4.13 の手順 9) は持たない。
+///
+/// UNVERIFIED: 置く時の delay が既定の 1 のままかは、メモに無い (上の delay の行)。
 ///
 /// 足場は見ない。置く手順が、返した状態を [`crate::can_survive`] に掛ける。
 pub fn placement_state<R: Rules>(lv: &Level<R>, pos: Pos, requested: StateId) -> StateId {
@@ -329,6 +331,34 @@ mod tests {
         assert!(lv.has_neighbor_signal(FRONT.offset(Dir::South)));
         for pos in [BACK, EAST, WEST, P.offset(Dir::Up)] {
             assert!(!lv.has_neighbor_signal(pos), "{pos:?}");
+        }
+    }
+
+    // 点くべきかは「入力が 0 より大きい」だけで、強さを見ない (V07 §4.3・§5.4)。入力 1 でも 15 でも、NC からの予約・
+    // 置いた後の予約・tick の結果が同じである。0 なら、どれも起きない。
+    #[test]
+    fn any_positive_input_is_enough() {
+        for power in 0..=15u8 {
+            let live = power > 0;
+            let dust = parse(&format!("redstone_wire[power={power}]"));
+            let state = repeater(1, false, false);
+            let mut lv = bench(state, false);
+            put(&mut lv, BACK, dust);
+            assert_eq!(should_turn_on(&lv, P, state), live, "{power}");
+            poke(&mut lv);
+            let expect = if live { vec![(P, 2, High)] } else { vec![] };
+            assert_eq!(queue(&lv), expect, "{power}");
+            tick_only(&mut lv);
+            tick_only(&mut lv);
+            assert_eq!(is_powered(lv.get_state(P)), live, "{power}");
+            // 入力があれば、OFF の予約は積まれない。
+            assert_eq!(lv.scheduled_tick_count(), 0, "{power}");
+            // 置いた後の予約。
+            let mut lv = floored();
+            put(&mut lv, BACK, dust);
+            assert!(place_at(&mut lv, P, state).accepted);
+            let expect = if live { vec![(P, 1, Normal)] } else { vec![] };
+            assert_eq!(queue(&lv), expect, "{power}");
         }
     }
 
@@ -484,6 +514,61 @@ mod tests {
             assert!(is_powered(lv.get_state(P)));
             assert_eq!(lv.get_state(BACK), lever(!before));
             assert_eq!(queue(&lv), expect, "{before}");
+        }
+    }
+
+    // tick の中の OFF の予約は、書いた後の世界を見ない (V07 §4.10 の表の 3 行目・§4.14)。連鎖の中で P が書き換わっていても、
+    // 積む (まだ ON か・まだリピーターかを確かめない)。遅延も、tick が受け取った状態の delay である (書いた後の delay ではない)。
+    #[test]
+    fn self_off_does_not_look_at_the_world_after_the_write() {
+        let quiet = UpdateFlags::CLIENTS | UpdateFlags::KNOWN_SHAPE | UpdateFlags::SKIP_ON_PLACE;
+        for (during, what) in [
+            (repeater(2, false, false), "OFF に戻った"),
+            (repeater(4, false, true), "delay が変わった"),
+            (stone(), "別のブロックになった"),
+        ] {
+            let mut lv = bench(repeater(2, false, false), false);
+            lv.rules.on_nc(FRONT, vec![Act::Set(P, during, quiet)]);
+            lv.schedule_tick(P, REPEATER, 1, Normal);
+            tick_only(&mut lv);
+            assert_eq!(lv.get_state(P), during, "{what}");
+            assert_eq!(queue(&lv), [(P, 1 + 4, VeryHigh)], "{what}");
+        }
+    }
+
+    // 予約の判定と tick は、足場を見ない (V07 §4.7・§4.10)。足場を見るのは、NC の頭 (§4.6) と、下からの形状更新 (§4.15) だけ。
+    #[test]
+    fn scheduling_and_tick_do_not_look_at_the_footing() {
+        let floating = |powered: bool, input: bool| {
+            let mut lv = bench(repeater(1, false, powered), input);
+            put(&mut lv, P.offset(Dir::Down), StateId::AIR);
+            lv
+        };
+        let mut lv = floating(false, true);
+        check_tick_on_neighbor(&mut lv, P, repeater(1, false, false));
+        assert_eq!(queue(&lv), [(P, 2, High)]);
+        for (on, want, after) in [
+            (false, true, true),
+            (false, false, true),
+            (true, false, false),
+        ] {
+            let mut lv = floating(on, want);
+            lv.schedule_tick(P, REPEATER, 1, Normal);
+            tick_only(&mut lv);
+            assert_eq!(lv.get_state(P), repeater(1, false, after), "{on} {want}");
+        }
+    }
+
+    // NC の頭で先に見るのは足場で、ロックではない (V07 §4.6 の手順 2・3)。ロックされていても、足場が無ければ壊れる。
+    #[test]
+    fn a_locked_repeater_still_loses_its_footing() {
+        for locked in [false, true] {
+            let mut lv = bench(repeater(1, locked, false), true);
+            lock(&mut lv);
+            assert!(is_locked(&lv, P, lv.get_state(P)));
+            put(&mut lv, P.offset(Dir::Down), StateId::AIR);
+            poke(&mut lv);
+            assert_eq!(at(&lv, P), "air", "{locked}");
         }
     }
 
@@ -780,6 +865,20 @@ mod tests {
         }
     }
 
+    // 使うは、ロックも入力も見ない (V07 §4.14)。側面でロックされている時も、delay が回る。
+    #[test]
+    fn use_works_while_locked() {
+        for input in [false, true] {
+            let mut lv = bench(repeater(1, true, false), input);
+            lock(&mut lv);
+            for n in [2, 3, 4, 1] {
+                assert!(is_locked(&lv, P, lv.get_state(P)));
+                assert!(use_at(&mut lv, P).accepted);
+                assert_eq!(lv.get_state(P), repeater(n, true, false), "{input}");
+            }
+        }
+    }
+
     // 形状更新 (V07 §4.15 の表): facing の軸の 2 方向は変えない。左右と上下からは、locked を今の側面の値にする。
     // 真下から届いて足場でなければ空気。
     #[test]
@@ -965,6 +1064,24 @@ mod tests {
         assert!(place_at(&mut lv, P, repeater(1, false, false)).accepted);
         assert_eq!(queue(&lv), [(P, 2, High)]);
         assert_eq!(lv.sub_tick(), 2);
+    }
+
+    // 置いた後のフックの条件は「点くべきか」だけで、powered を見ない (V07 §4.13 の手順 4)。連鎖の中で P が ON に書き換わって
+    // いても、入力があれば積む。入力が無ければ、ON でも積まない。
+    #[test]
+    fn set_placed_by_does_not_look_at_powered() {
+        let quiet = UpdateFlags::CLIENTS | UpdateFlags::KNOWN_SHAPE | UpdateFlags::SKIP_ON_PLACE;
+        for (input, expect) in [(true, vec![(P, 1, Normal)]), (false, vec![])] {
+            let mut lv = floored();
+            if input {
+                put(&mut lv, BACK, lever(true));
+            }
+            let on = repeater(1, false, true);
+            lv.rules.on_nc(FRONT, vec![Act::Set(P, on, quiet)]);
+            assert!(place_at(&mut lv, P, repeater(1, false, false)).accepted);
+            assert_eq!(lv.get_state(P), on, "{input}");
+            assert_eq!(queue(&lv), expect, "{input}");
+        }
     }
 
     // 置いた次の tick に点く (V07 §4.13 の手順 5)。壊せる。どちらも状態コードは立たない。

@@ -688,7 +688,8 @@ mod repeaters {
     //
     // 範囲 (これより広い盤面には主張しない):
     // - 素子は 1 層 (y=1) だけ。真下 (y=0) は全部石で、真上 (y=2) は空気。
-    // - 素子はダスト・床置きのレバー (4 つの facing・切れている)・ランプ・石・リピーター (4 つの facing・4 つの遅延)。
+    // - 素子はダスト・レバー (床置きと壁付き。4 つの facing・切れている)・ランプ・石・リピーター (4 つの facing・4 つの遅延)。
+    //   壁付きのレバーは、facing の逆側の隣が石かランプの時だけ置ける。その隣を壊すと、一緒に壊れる (V09 §4.1)。
     // - 全部切れている。「使う」を送るのはリピーターだけ (遅延を回す。アプリの編集で使えるのもリピーターだけ。#28 の決め事 4)。
     //
     // 一緒に確かめること: 全部切れの盤面では、置く・壊す・使うのどれも予約を 1 つも積まない (積もうともしない)。
@@ -699,6 +700,8 @@ mod repeaters {
     enum Cell {
         Piece(Piece),
         Stone,
+        /// 壁付きのレバー。値は facing の添字。
+        WallLever(usize),
         /// facing の添字と、遅延 (1〜4)。
         Repeater(usize, u8),
     }
@@ -709,6 +712,9 @@ mod repeaters {
             match self {
                 Cell::Piece(piece) => piece.request(),
                 Cell::Stone => "stone".into(),
+                Cell::WallLever(facing) => {
+                    format!("lever[face=wall,facing={},powered=false]", FACINGS[facing])
+                }
                 Cell::Repeater(facing, _) => format!("repeater[facing={}]", FACINGS[facing]),
             }
         }
@@ -716,11 +722,21 @@ mod repeaters {
         /// 隣のダストが、東西 (偽なら南北) の向きで接続するか (V06 §4.1・V07 §4.16)。
         fn connects(self, east_west: bool) -> bool {
             match self {
-                Cell::Piece(Piece::Wire | Piece::Lever(_)) => true,
+                Cell::Piece(Piece::Wire | Piece::Lever(_)) | Cell::WallLever(_) => true,
                 // FACINGS は 北・南・西・東。前後の軸だけ。
                 Cell::Repeater(facing, _) => (facing >= 2) == east_west,
                 Cell::Piece(Piece::Lamp) | Cell::Stone => false,
             }
+        }
+    }
+
+    /// 壁付きのレバーの支えのマス (facing の逆側の隣)。FACINGS は 北・南・西・東。
+    fn support_of(x: i32, z: i32, facing: usize) -> (i32, i32) {
+        match facing {
+            0 => (x, z + 1),
+            1 => (x, z - 1),
+            2 => (x + 1, z),
+            _ => (x - 1, z),
         }
     }
 
@@ -733,6 +749,29 @@ mod repeaters {
             ((0..SIZE).contains(&x) && (0..SIZE).contains(&z))
                 .then(|| self.0[z as usize][x as usize])
                 .flatten()
+        }
+
+        /// (x, z) に `cell` を置けるか (空いているかは見ない)。支えを求めるのは、真下 (いつも石) を除けば壁付きのレバーだけ。
+        fn supports(&self, x: i32, z: i32, cell: Cell) -> bool {
+            let Cell::WallLever(facing) = cell else {
+                return true;
+            };
+            let (sx, sz) = support_of(x, z, facing);
+            matches!(
+                self.get(sx, sz),
+                Some(Cell::Stone | Cell::Piece(Piece::Lamp))
+            )
+        }
+
+        /// 壊した後に、支えの無くなった壁付きのレバーを消す。レバーは何も支えないので、1 回で済む。
+        fn drop_unsupported(&mut self) {
+            for (x, z) in cells() {
+                if let Some(cell) = self.get(x, z)
+                    && !self.supports(x, z, cell)
+                {
+                    self.0[z as usize][x as usize] = None;
+                }
+            }
         }
 
         /// そのマスの期待の文字列。配置だけから作る (ダストの延長は、上の Model と同じ規則)。
@@ -789,17 +828,34 @@ mod repeaters {
         }
 
         /// 何も無い世界へ、マスの並びの順に置いた世界。リピーターは、置いたすぐ後に遅延を回す。
+        /// 壁付きのレバーは、支えが先に要るので、支えのマスがまだ空いていれば、支えを置いたすぐ後に置く。
         fn build(&self, order: &[(i32, i32)]) -> World {
             let mut world = floored(SIZE);
+            let mut waiting: Vec<(i32, i32)> = Vec::new();
             for (x, z) in order {
-                let pos = Pos::new(*x, 1, *z);
-                let Some(cell) = self.get(*x, *z) else {
-                    continue;
-                };
-                placed(&mut world, pos, &cell.request());
-                if let Cell::Repeater(_, delay) = cell {
-                    (1..delay).for_each(|_| used(&mut world, pos));
-                }
+                waiting.push((*x, *z));
+                waiting.retain(|(x, z)| {
+                    let pos = Pos::new(*x, 1, *z);
+                    let Some(cell) = self.get(*x, *z) else {
+                        return false;
+                    };
+                    if let Cell::WallLever(facing) = cell {
+                        let (sx, sz) = support_of(*x, *z, facing);
+                        if world.get_state(Pos::new(sx, 1, sz)) == StateId::AIR {
+                            return true;
+                        }
+                    }
+                    placed(&mut world, pos, &cell.request());
+                    if let Cell::Repeater(_, delay) = cell {
+                        (1..delay).for_each(|_| used(&mut world, pos));
+                    }
+                    false
+                });
+            }
+            // 支えを最後に置いた時の分 (支えは壁付きのレバーでないので、1 回で済む)。
+            for (x, z) in waiting {
+                let cell = self.get(x, z).unwrap();
+                placed(&mut world, Pos::new(x, 1, z), &cell.request());
             }
             world
         }
@@ -818,29 +874,33 @@ mod repeaters {
         for step in 0..steps {
             let (x, z) = (rng.below(SIZE as u64) as i32, rng.below(SIZE as u64) as i32);
             let pos = Pos::new(x, 1, z);
-            let cell = &mut board.0[z as usize][x as usize];
-            let (out, accepted) = match (rng.below(8), *cell) {
-                (0 | 1, had) => {
-                    *cell = None;
+            let had = board.get(x, z);
+            let (out, accepted) = match (rng.below(8), had) {
+                (0 | 1, _) => {
+                    board.0[z as usize][x as usize] = None;
+                    board.drop_unsupported();
                     let out = world.input(InputSection::A, Input::Break { pos });
                     (out, had.is_some())
                 }
                 (_, Some(Cell::Repeater(facing, delay))) => {
-                    *cell = Some(Cell::Repeater(facing, delay % 4 + 1));
+                    let next = Cell::Repeater(facing, delay % 4 + 1);
+                    board.0[z as usize][x as usize] = Some(next);
                     (world.input(InputSection::A, Input::Use { pos }), true)
                 }
-                (_, had) => {
-                    let piece = match rng.below(10) {
+                _ => {
+                    let piece = match rng.below(12) {
                         0..=3 => Cell::Piece(Piece::Wire),
                         4 => Cell::Piece(Piece::Lamp),
                         5 => Cell::Piece(Piece::Lever(rng.below(4) as usize)),
-                        6 => Cell::Stone,
+                        6 | 7 => Cell::Stone,
+                        8 => Cell::WallLever(rng.below(4) as usize),
                         _ => Cell::Repeater(rng.below(4) as usize, 1),
                     };
-                    if had.is_none() {
-                        *cell = Some(piece);
+                    let accepted = had.is_none() && board.supports(x, z, piece);
+                    if accepted {
+                        board.0[z as usize][x as usize] = Some(piece);
                     }
-                    (place(&mut world, pos, &piece.request()), had.is_none())
+                    (place(&mut world, pos, &piece.request()), accepted)
                 }
             };
             let expect = InputOutcome {
@@ -859,6 +919,7 @@ mod repeaters {
     fn repeater_boards_depend_only_on_what_is_where() {
         let mut rng = Lcg(0x5EED_0035);
         let mut seen = BTreeSet::new();
+        let mut walls = BTreeSet::new();
         for case in 0..2000 {
             let (mut world, board) = run_history(&mut rng, 48);
             let mut loaded = board.load();
@@ -871,15 +932,22 @@ mod repeaters {
                         "履歴 {case} {pos:?}"
                     );
                 }
-                if let Some(Cell::Repeater(facing, delay)) = board.get(x, z) {
-                    seen.insert((facing, delay));
+                match board.get(x, z) {
+                    Some(Cell::Repeater(facing, delay)) => {
+                        seen.insert((facing, delay));
+                    }
+                    Some(Cell::WallLever(facing)) => {
+                        walls.insert(facing);
+                    }
+                    _ => {}
                 }
             }
             board.assert_settled(&mut world, &format!("履歴 {case}"));
             board.assert_settled(&mut loaded, &format!("履歴 {case} の読み込み"));
         }
-        // 4 つの facing と 4 つの遅延の、全部の組が最後の盤面に出ている。
+        // リピーターの 4 つの facing と 4 つの遅延の全部の組と、壁付きのレバーの 4 つの facing が、最後の盤面に出ている。
         assert_eq!(seen.len(), 16);
+        assert_eq!(walls.len(), 4);
     }
 
     // 同じ配置を、違う順で組む: 乱数の履歴の最後の配置を、何も無い世界へ行の順・逆の順・乱数の順で置き直す。

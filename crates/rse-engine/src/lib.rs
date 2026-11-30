@@ -561,6 +561,21 @@ mod tests {
         // 置いた後のフックの末尾の腕。置く手順からは届かない (置いた時の状態の口が先に止める) ので、直に呼ぶ。
         Engine::set_placed_by(&mut world, spot, repeater);
         assert_eq!(world.take_status(), Status::UNIMPLEMENTED);
+        // 1 回の書き込みは、設置・撤去・間接の形状更新の腕のどれからでも UNIMPLEMENTED が立つ。どれか 1 つが黙って何も
+        // しない形になっても見分けられるように、腕を 1 つずつ直に呼ぶ。
+        let (none, flags) = (StateId::AIR, UpdateFlags::ALL);
+        Engine::on_place(&mut world, spot, repeater, none, false);
+        assert_eq!(world.take_status(), Status::UNIMPLEMENTED, "設置");
+        Engine::on_remove(&mut world, spot, repeater, false);
+        assert_eq!(world.take_status(), Status::UNIMPLEMENTED, "撤去");
+        Engine::update_indirect_shapes(&mut world, spot, repeater, flags, 8);
+        assert_eq!(world.take_status(), Status::UNIMPLEMENTED, "間接");
+        assert!(!Engine::block_event(&mut world, spot, repeater, 0, 0));
+        assert_eq!(world.take_status(), Status::UNIMPLEMENTED, "イベント");
+        // 支えは世界を書き換えられないので、置かない側に倒す (足場があっても偽)。
+        assert_eq!(world.get_state(floor), block::STONE.default_state());
+        assert!(!Engine::can_survive(&world, spot, repeater));
+        assert!(world.take_status().is_ok());
     }
 
     // ダストは、リピーターに状態表の列で接続する (V06 §4.1・V07 §4.16)。前後の軸の 2 方向だけ。ダイオードの族の腕が
@@ -722,7 +737,28 @@ mod tests {
         assert!(world.take_status().is_ok());
     }
 
-    // 振り分けは、運ばれた相手の状態を、リピーターの下の腕にも渡す (V07 §4.15)。世界の今の真下は読まない。
+    // 振り分けの撤去の腕は、「ピストンで動いたか」をそのまま渡す (V07 §4.13 の「撤去」)。上と同じ盤面で、ランプ (前の石の
+    // 先) に前方更新が届いて消灯を積むのは、ピストンの移動でない時だけである。
+    #[cfg(all(feature = "redstone", feature = "diode"))]
+    #[test]
+    fn removal_passes_the_moved_flag_to_the_repeater() {
+        for moved in [false, true] {
+            let mut world = new_world(Config::default());
+            let (repeater, lamp) = (Pos::new(0, 1, 0), Pos::new(2, 1, 0));
+            world.set_state_raw(repeater.offset(Dir::Down), block::STONE.default_state());
+            world.set_state_raw(repeater, parse("repeater[facing=west,powered=true]"));
+            world.set_state_raw(repeater.offset(Dir::East), block::STONE.default_state());
+            world.set_state_raw(lamp, parse("redstone_lamp[lit=true]"));
+            assert!(world.remove_block(repeater, moved));
+            assert_eq!(world.get_state(repeater), StateId::AIR);
+            let off = world.has_scheduled_tick(lamp, block::REDSTONE_LAMP);
+            assert_eq!(off, !moved, "moved {moved}");
+            assert!(world.take_status().is_ok());
+        }
+    }
+
+    // 振り分けは、運ばれた相手の状態を、リピーターの下の腕にも渡す。世界の今の真下は読まない
+    // (V07 §4.15 に無い仮置き。repeater の update_shape の注)。
     #[cfg(feature = "diode")]
     #[test]
     fn carried_state_reaches_the_repeater() {
