@@ -215,11 +215,14 @@ const bar: React.CSSProperties = {
   background: '#26262a', borderBottom: '1px solid #3a3a40', flexWrap: 'wrap',
 }
 const selected: React.CSSProperties = { background: '#3d6a3d', borderColor: '#6aa06a' }
-/** 状態の行の場所。いつも 1 行分 (下の文の 1 行の高さ 18 + 上下の余白 6 ずつ) */
+/** 状態の行の場所。いつも 1 行分 (下の文の 1 行の高さ 12 × 1.5 = 18 + 上下の余白 6 ずつ) */
 const statusBar: React.CSSProperties = { position: 'relative', flexShrink: 0, height: 30, background: bar.background }
-/** 状態の行の文。場所の下の端から上へ伸びる (高さは場所に効かない)。押しは下の canvas に通す */
+/**
+ * 状態の行の文。場所の下の端から上へ伸びる (高さは場所に効かない)。押しは下の canvas に通す。
+ * 行の高さは字の大きさの 1.5 倍 (px で決めると、ブラウザの「最小の字の大きさ」で字だけが大きくなり、折り返した行が重なる)
+ */
 const statusText: React.CSSProperties = {
-  position: 'absolute', left: 0, right: 0, bottom: 0, padding: '6px 10px', fontSize: 12, lineHeight: '18px',
+  position: 'absolute', left: 0, right: 0, bottom: 0, padding: '6px 10px', fontSize: 12, lineHeight: 1.5,
   background: bar.background, color: '#c4c4c4', overflowWrap: 'anywhere', pointerEvents: 'none',
 }
 const tickStyle: React.CSSProperties = { fontVariantNumeric: 'tabular-nums', minWidth: 80, color: '#ffb340' }
