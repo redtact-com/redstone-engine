@@ -19,7 +19,7 @@ import { fitDistance, maxZoomOut } from './camera'
 import { useCamera } from './renderer/useCamera'
 import { canvasPixelToBlock, FOV_F } from './renderer/coordUtils'
 import {
-  viewMatrixOf, projMatrixOf, canvasRay, pointToCanvas, pickCell, pickNearest, pickRoleFrom,
+  viewMatrixOf, projMatrixOf, canvasRay, pointToCanvas, pickTarget, pickNearest, pickRoleFrom,
   TOUCH_PICK_RADII,
 } from './renderer/picking'
 
@@ -110,7 +110,9 @@ export interface IsometricViewProps {
    * - `start` は押し始めか (#36)。2D の左は、押したまま動かす間も pointermove のたびに呼ぶ (**同じマスでも呼ぶ**)。
    *   pointerdown の 1 回だけが true で、動かす間は、マスが替わっても戻っても false。盤面の外で押して中へ入った時も false のまま
    *   (その押しに押し始めのマスは無い)。1 回の押しで 1 回だけにしたい操作は、true の時だけする。
-   *   右クリックと 3D のクリック・タップは、1 回の押しで 1 回しか呼ばないので、いつも true
+   *   右クリックと 3D のクリック・タップは、いつも true。3D は 1 回の押しで 1 回しか呼ばない。2D の右は、左を押したまま右を押すと、
+   *   左の押しの中でも呼ぶ (その後、左の押しは終わったことにして、動かしても呼ばない)。
+   *   2D のタッチのピンチ (2 本指) は、1 本目の指の pointerdown で 'left' を true で呼んだ後に、2 本目で始まる
    */
   onBlockClick?: (pos: Pos3, button: 'left' | 'right', start: boolean) => void
   /** 2D の時にクリックの判定に使う層の y (世界の座標)。省くと範囲の下から 2 段目 */
@@ -563,22 +565,23 @@ export function IsometricView({
     }
   }, [cameraRef, sizeOf, model, view])
 
-  /** 画面の点 (clientX/Y) の光線で、最初に当たる押せる素子。座標は世界の座標 */
+  /**
+   * 画面の点 (clientX/Y) の光線で、最初に当たる押せる素子。座標は世界の座標。
+   * 薄い素子 (リピーター) の上の空中が、奥のレバーやボタンを隠さないように、先に絵の高さで試す (`pickTarget`。#36)。
+   * 簡易表示 (全部が立方体) では、見えている立方体の全体が当たり
+   */
   const pick3D = useCallback(
     (clientX: number, clientY: number): Pos3 | null => {
       const view = currentView()
       if (!view) return null
       const ray = canvasRay(clientX - view.left, clientY - view.top, view.w, view.h, view.vm, view.pm)
       if (!ray) return null
-      // 役は描く盤面の文字列で決める。空のマスでは pickRole を呼ばない
-      const hit = pickCell(ray, view.size, (x, y, z) => {
-        const state = model.stateAtLocal(x, y, z)
-        return state === null ? null : pickRoleRef.current(state)
-      })
+      // 役と高さは描く盤面の文字列で決める。空のマスでは pickRole を呼ばない
+      const hit = pickTarget(ray, view.size, (x, y, z) => model.stateAtLocal(x, y, z), pickRoleRef.current, assets === 'solid')
       const { min } = view
       return hit ? [hit[0] + min[0], hit[1] + min[1], hit[2] + min[2]] : null
     },
-    [currentView, model],
+    [currentView, model, assets],
   )
 
   const blockToClient = useCallback(
@@ -664,10 +667,11 @@ export function IsometricView({
         setIsPanning(true)
         return
       }
-      if (!onBlockClick) return
+      // 押し始めにするのは左ボタンだけ (右と中はパン。マウスの戻る・進む (3・4) ほかは何もしない)
+      if (!onBlockClick || e.button !== 0) return
       isPainting.current = true
       const pos = hitBlock(e.clientX, e.clientY)
-      if (pos) onBlockClick(pos, e.button === 2 ? 'right' : 'left', true)
+      if (pos) onBlockClick(pos, 'left', true)
     },
     [interactive, topDown, panMode, onBlockClick, hitBlock, onRightMouseDown, secondary],
   )
@@ -822,6 +826,8 @@ export function IsometricView({
       if (!topDown || !onBlockClick) return
       // マウスの右押しに伴う contextmenu は、離した時に決める (右ドラッグのパンで消さない。#15)
       if (!secondary.menu()) return
+      // 左を押したままの右押し: 消した後に、同じ押しの続き (pointermove) で置き直さない
+      isPainting.current = false
       const pos = hitBlock(e.clientX, e.clientY)
       if (pos) onBlockClick(pos, 'right', true)
     },

@@ -89,7 +89,8 @@ export function pointToCanvas(
 
 /**
  * マスの扱い (`PickRole` は types.ts)。
- *  - target: 押せる素子。**1 マス全体を当たりにする** (絵が数 px のレバーも押せるように)
+ *  - target: 押せる素子。**1 マス全体を当たりにする** (絵が数 px のレバーも押せるように)。
+ *            薄い素子は、先に絵の高さで試す (`pickTarget`)
  *  - pass:   素通り。細い・透けるので奥の素子を隠さない。それ自体は押せない
  *  - block:  遮る。奥の素子は押せない (見えない物は押せない)
  *  - null:   空
@@ -131,9 +132,29 @@ export function pickRoleFrom(isTarget: (state: string) => boolean): PickRoleFn {
   }
 }
 
+/** マス全体の高さ (1 マス = 1) */
+const FULL_HEIGHT = 1
+
+/**
+ * 薄い素子の当たりの高さ (マスの床から。1 マス = 1)。名前で引く。一覧に無い名前は 1 マス全体。
+ * - repeater: 2/16 (16 × 2 × 16 の板。V07 §3.3)。どの状態でも同じ
+ *
+ * レバーとボタンは載せない (形がメモに無い。押せる絵が数 px なので、1 マス全体のまま)
+ */
+export const PICK_HEIGHTS: ReadonlyMap<string, number> = new Map([['repeater', 2 / 16]])
+
+/** 状態の文字列 (正規化した blockstate) から、当たりの高さを引く */
+export function pickHeightOf(state: string): number {
+  const open = state.indexOf('[')
+  return PICK_HEIGHTS.get(open < 0 ? state : state.slice(0, open)) ?? FULL_HEIGHT
+}
+
 /**
  * 光線に沿って格子を手前から辿り (Amanatides & Woo の DDA)、最初の target のマスを返す。
  * 先に block に当たった・盤面の箱を抜けた・箱に入らなかったときは null。
+ *
+ * `heightAt` を渡すと、target のマスは、光線がマスの中でその高さより下を通る時だけ当たりにする
+ * (上を通るなら素通り)。渡さなければ 1 マス全体が当たり。block は高さを見ない。
  *
  * まず箱 [0, size) と光線が交わる区間を求め、箱の中だけを歩く。
  * 歩数は多くても sx+sy+sz なので、256³ の盤面でも 800 歩以内に収まる。
@@ -142,6 +163,7 @@ export function pickCell(
   ray: Ray,
   size: Size3,
   roleAt: (x: number, y: number, z: number) => PickRole | null,
+  heightAt?: (x: number, y: number, z: number) => number,
 ): Cell3 | null {
   const o = ray.origin, d = ray.dir
 
@@ -178,20 +200,57 @@ export function pickCell(
   }
 
   const limit = size[0] + size[1] + size[2] + 3
+  /** 今のマスに入る所 (t) */
+  let tIn = t0
   for (let n = 0; n < limit; n++) {
     const role = roleAt(cell[0], cell[1], cell[2])
-    if (role === 'target') return [cell[0], cell[1], cell[2]]
+    if (role === 'target') {
+      const height = heightAt?.(cell[0], cell[1], cell[2]) ?? FULL_HEIGHT
+      // マスの中の光線の一番低い所 (入る点か出る点)。高さより下を通れば当たり
+      const tOut = Math.min(tMax[0], tMax[1], tMax[2], t1)
+      if (height >= FULL_HEIGHT || o[1] + d[1] * (d[1] < 0 ? tOut : tIn) < cell[1] + height) return [cell[0], cell[1], cell[2]]
+    }
     if (role === 'block') return null
     // いちばん近い境界を越えて隣のマスへ
     let a = 0
     if (tMax[1] < tMax[a]) a = 1
     if (tMax[2] < tMax[a]) a = 2
     if (tMax[a] > t1) return null
+    tIn = tMax[a]
     cell[a] += step[a]
     if (cell[a] < 0 || cell[a] >= size[a]) return null
     tMax[a] += tDelta[a]
   }
   return null
+}
+
+/**
+ * 光線が最初に当たる押せる素子。**絵の高さで試し、何にも当たらなければ 1 マス全体で試す**。
+ *
+ * 1 マス全体だけだと、薄い素子の上の空中が奥の素子を隠す。南西の上から見る既定のカメラで、床のレバーやボタンの真ん中を
+ * 押しても、手前 (南・南西・西) のリピーターが当たっていた (#36)。絵の高さで見れば、板の上の空中は素通りになる。
+ * 2 回目があるので、奥に何も無ければ、板の上の空中 (リピーターのトーチほか) を押しても、今までどおりその素子に当たる。
+ *
+ * - `stateAt` はマスの状態 (正規化した文字列。空なら null)。`pickRole` は空のマスでは呼ばない
+ * - `solid` は、全部のブロックを立方体で描いているか (簡易表示)。絵がマス全体なので、高さを見ずに 1 回だけ試す
+ */
+export function pickTarget(
+  ray: Ray,
+  size: Size3,
+  stateAt: (x: number, y: number, z: number) => string | null,
+  pickRole: PickRoleFn,
+  solid: boolean,
+): Cell3 | null {
+  const roleAt = (x: number, y: number, z: number): PickRole | null => {
+    const state = stateAt(x, y, z)
+    return state === null ? null : pickRole(state)
+  }
+  if (!solid) {
+    const heightAt = (x: number, y: number, z: number): number => pickHeightOf(stateAt(x, y, z) ?? '')
+    const hit = pickCell(ray, size, roleAt, heightAt)
+    if (hit !== null) return hit
+  }
+  return pickCell(ray, size, roleAt)
 }
 
 /** タッチの外れ補正で、押した点の周りを探す円の半径 (CSS px) */

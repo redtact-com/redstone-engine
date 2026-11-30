@@ -27,7 +27,9 @@ export function collectTexturePaths(
 
   // Step 1: blockstate から参照されているモデル名を収集
   // どの状態のモデルも集める。移す元は、リピーターの locked=true のモデル (岩盤の棒) を「ほぼ出ない」として外していて、
-  // ロックされたリピーターの棒が市松 (マゼンタ) になった (#36)。アプリではロックの回路をそのまま組んで動かせる
+  // ロックされたリピーターの棒が市松 (マゼンタ) になった (#36)。アプリではロックの回路をそのまま組んで動かせる。
+  // 外していたもう 1 つの理由は、アトラスに並ぶ絵が増えると隣の絵の色が滲むこと (UV bleeding) の抑えだが、アトラスの
+  // MIN_FILTER は NEAREST で (IsometricView)、岩盤の絵を足した前と後で比べた所では滲みは無い
   const initialRefs = new Set<string>()
   for (const fullName of blockNames) {
     const name = fullName.replace('minecraft:', '')
