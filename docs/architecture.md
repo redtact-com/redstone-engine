@@ -92,9 +92,9 @@ rse-java → rse-core → rse-blocks-*  ┐
 3. rse-engine に feature と match の腕を足す。`Rules` の口 (近隣更新・形状更新・設置と撤去のフック・予約 tick・使う・信号ほか) に加えて、
    置く入力の 2 つの口にも腕を足す (#13)。
    - 置いた時の状態 (`Rules::placement_state`。Block#getStateForPlacement に当たる。V04 §4.13 の手順 4): 要求の状態と周りから、置く状態を決める。
-     要求が運ぶのは、プレイヤーの操作で決まる値 (レバーとボタンの face と facing・リピーターの facing) だけで、
-     周りで決まる値 (ダストの形・ランプの lit・リピーターの locked ほか) と、置く時にいつも同じ値 (レバー・ボタン・リピーターの powered は偽。
-     リピーターの delay は 1。delay は、26.3 の実機でも 1 だったが、メモにはまだ無い仮置き) は要求から読まない。
+     要求が運ぶのは、置くブロックと、プレイヤーの操作で決まる値 (レバーとボタンの face と facing・リピーターの facing) だけで、
+     周りで決まる値 (ダストの形・ランプの lit・リピーターの locked ほか) と、置く時にいつも同じ値 (レバーとボタンの powered は偽で V09 §3.1・§4.1、
+     リピーターの powered も偽で V07 §4.13。リピーターの delay は 1。delay は、26.3 の実機でも 1 だったが、メモにはまだ無い仮置き) は要求から読まない。
      規則がまだ無い要求は `Placement::Unimplemented` を返す (骨格が UNIMPLEMENTED を立て、何も書かない)。黙って要求の状態を置かない。
    - 支え (`Rules::can_survive`。BlockBehaviour#canSurvive に当たる。同じ手順 5): その状態がその位置に居られるか。支えの条件を持たない素子は真。
    - どちらも世界を読むだけ (`&Level`) の関数で、族の crate に置く。腕の無い種類は rse-engine の末尾の腕に落ち、
@@ -120,21 +120,21 @@ rse-java → rse-core → rse-blocks-*  ┐
 
 | 予約を積む所 | 優先度 | 場所 | 典拠 | 固める試験 |
 |---|---:|---|---|---|
-| リピーター: 近隣更新。前の 1 マスが別のダイオードで、その後ろか側面に入る (ON でも OFF でも) | -3 | rse-blocks-diode の repeater.rs の `check_tick_on_neighbor` と lib.rs の `should_prioritize` | V07 §4.7 | `neighbor_update_schedules_by_the_priority_table`・`priority_depends_on_the_diode_ahead` |
+| リピーター: 近隣更新。前の 1 マスが別のダイオード (リピーターかコンパレーター) で、その後ろか側面に入る (ON でも OFF でも) | -3 | rse-blocks-diode の repeater.rs の `check_tick_on_neighbor` と lib.rs の `should_prioritize` | V07 §4.7 | `neighbor_update_schedules_by_the_priority_table`・`priority_depends_on_the_diode_ahead` |
 | 同じ所: 上に当たらず、ON → OFF | -2 | 同上 | V07 §4.7 | 同上 |
 | 同じ所: 上に当たらず、OFF → ON | -1 | 同上 | V07 §4.7 | 同上 |
 | リピーター: 予約 tick の中で積む OFF (前のダイオードを見ない) | -2 | repeater.rs の `scheduled_tick` | V07 §4.10・§5.3 | `self_off_ignores_the_diode_ahead`・`tick_follows_the_four_row_table` |
 | リピーター: 置いた後 (遅延 1 gt) | 0 | repeater.rs の `set_placed_by` | V07 §4.13 | `set_placed_by_schedules_one_gt_when_it_should_turn_on`・`placing_on_a_live_input_schedules_one_gt` |
 | ランプ: 消灯 | 0 | rse-blocks-redstone の lamp.rs の `neighbor_changed` | V11 §4.1 | golden |
-| ボタン: 押した後の戻り | 0 | rse-blocks-redstone の button.rs の `use_block` | V09 §3.3・§4.2 | golden |
+| ボタン: 押した後の戻り (石と樫で同じ) | 0 | rse-blocks-redstone の button.rs の `use_block` | V09 §3.3・§4.2 | `button_is_dispatched` (rse-engine) |
 
 並べ方は骨格 (rse-core の ticks.rs) が持ち、素子の PR では変わらない。
 
 | 並べ方 | 順 | 典拠 | 固める試験 |
 |---|---|---|---|
 | チャンクの中 | 発火 tick → 優先度 → 予約順 | V02 §2.4 | `same_tick_runs_by_priority_then_schedule_order`・`overdue_goes_first_within_a_chunk` |
-| チャンクの間 (各チャンクの先頭どうし) | 優先度 → 予約順 (発火 tick は見ない) | V02 §2.4・§4.3 | `merges_across_chunks` |
-| 同じ位置と種類の予約 | 先勝ち (後の予約の優先度と発火 tick では上書きしない) | V02 §4.2・§5.3 | `duplicate_is_dropped_first_wins` |
+| チャンクの間 (各チャンクの先頭どうし) | 優先度 → 予約順 (発火 tick は見ない) | V02 §2.4・§4.3・§5.4 | `merges_across_chunks`・`overdue_head_blocks_its_chunk` |
+| 同じ位置と種類の予約 | 先勝ち (後の予約の優先度と発火 tick では上書きしない) | V02 §4.2・§5.3 | `duplicate_is_dropped_first_wins`。素子では rse-blocks-diode の `v07_7_3_7_delay_and_priority_are_fixed_when_scheduled`・`placed_schedule_loses_to_one_from_the_chain` |
 
 ## 5. 典拠と書き方
 
