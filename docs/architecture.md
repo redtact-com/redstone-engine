@@ -14,7 +14,7 @@
 | crates/rse-wasm | wasm の窓口 (C ABI)。unsafe はここだけ | rse-engine |
 | crates/rse-cli | native の道具 (fixture の実行器・状態表の書き出し)。serde はここだけ | rse-engine |
 | packages/engine-js | wasm の読み込み・世界のハンドル・変化の窓・状態表 (TS)。窓口の決まりは docs/wasm-abi.md | rse-wasm の出力 (wasm)・rse-cli の出力 (状態表の JSON) |
-| packages/board | 盤面の型と、盤面の値の操作 (範囲・床・道具ごとの置きたい状態・変化の当て方・鍵・名前の一覧)。エンジンに依らない。置く・消すの結果 (ダストの形ほか) はエンジンの入力が決める。エンジンを呼ぶ編集の流れはアプリが持つ。「選ぶ」は今は無い (使う画面が入る時に足す) | なし |
+| packages/board | 盤面の型と、盤面の値の操作 (範囲・床・道具と向きから置きたい状態を作る関数・向きの候補・変化の当て方・鍵・名前の一覧)。エンジンに依らない。置く・消すの結果 (ダストの形ほか) と、選んだ向きに支えがあるか (#31) はエンジンの入力が決める。エンジンを呼ぶ編集の流れはアプリが持つ。PR #2 の方針の編集の「置く・消す・選ぶ」のうち、マスを選ぶ操作は今は無い (使う画面が入る時に足す) | なし |
 | packages/view-3d | 3D の描画と、押した座標の判定 (redstone-sim の packages/viewer を移した。#11)。窓口は blockstate の文字列の盤面 (`board`) と変化の列 (`applyChanges`) で、押せるかはアプリが `pickRole` で渡す。窓口の型 (盤面・変化・押した時の扱い) は board にあり (#14)、view-3d が書き出す型は描く側の物 (`ApplyResult` ほか) だけ | board の型・deepslate。engine-js には依らない |
 | apps/web | アプリ (React + Vite。#15)。機能のパッケージを組み立てる。編集の流れ (src/editor.ts) と再生器 (src/player.ts) も、使い手が apps/web の 1 つの間はここに置く (React を知らない形にし、`subscribe` と `getSnapshot` で画面へ見せる。依存は engine-js と board だけ)。Vite に依る書き方 (`?url`・コードでないファイルの import・`import.meta.env` ほか) は src/engine.ts だけ (packages は Vite に依らない。19 §2.6。tools/browser-typecheck.test.ts が repo の全部の TS で見張る)。e2e が読むテスト用の窓口 (src/testHook.ts の `window.__rseTest`。#19) は読む関数 4 つだけ (描く側の画面の点・設計図・動かす盤面の写し・描く側の盤面) で、置く・壊す・数える口を持たず、時計を読まない。本番の束にも入る。下の「19 から外した所」 | packages/* |
 | conformance/fixtures | 正解の fixture。出どころを SOURCES.md に書く | — |
