@@ -2,9 +2,9 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
   BOARD_BOUNDS, EDIT_Y, FLOOR_STATE, FLOOR_Y, ORIENTATIONS, TOOLS,
-  applyChanges, blockNamesOf, cellKey, cellsToLoad, createBoard, defaultOrientation, isAllOff, isEditable, isSameBlock,
-  isSamePlacement, nextOrientation, placeState, supportSideOf,
-  type Board, type CellChange, type Orientation, type PlaceTool,
+  applyChanges, blockNamesOf, cellKey, cellsToLoad, createBoard, defaultOrientation, delayOf, isAllOff, isEditable, isSameBlock,
+  isSamePlacement, nextOrientation, outputSideOf, placeState, supportSideOf,
+  type AttachedOrientation, type Board, type CellChange, type DiodeOrientation, type Facing, type Orientation, type PlaceTool,
 } from '../src/index'
 
 const LEVER_OFF = 'lever[face=floor,facing=north,powered=false]'
@@ -16,17 +16,22 @@ const WALL = (facing: string, powered = false) => `lever[face=wall,facing=${faci
 /** レバーとボタンの状態 (プロパティは face・facing・powered。V09 §3.1) */
 const SWITCH = (name: string, face: string, facing: string, powered = false) => `${name}[face=${face},facing=${facing},powered=${powered}]`
 const BUTTON_OFF = SWITCH('stone_button', 'floor', 'north')
+/** リピーターの状態 (プロパティは delay・facing・locked・powered。V07 §3.1。facing は入力側) */
+const REPEATER = (facing: string, delay = 1, powered = false, locked = false) =>
+  `repeater[delay=${delay},facing=${facing},locked=${locked},powered=${powered}]`
 
 /** 置く道具 (消しゴムのほか) */
-const PLACE_TOOLS: readonly PlaceTool[] = ['lever', 'button', 'dust', 'lamp', 'stone']
+const PLACE_TOOLS: readonly PlaceTool[] = ['lever', 'button', 'dust', 'repeater', 'lamp', 'stone']
 /** 向きのある道具と、そのブロックの名前と、その素子を床置きで持つ fixture */
 const ATTACHED: readonly { readonly tool: 'lever' | 'button'; readonly name: string; readonly fixtures: readonly string[] }[] = [
   { tool: 'lever', name: 'lever', fixtures: ['lever-wire-lamp', 'lamp-off-delay'] },
   { tool: 'button', name: 'stone_button', fixtures: ['stone-button'] },
 ]
 /** 向きを持たない道具の置きたい状態 */
-const FIXED: Readonly<Record<Exclude<PlaceTool, 'lever' | 'button'>, string>> = { dust: DUST_DOT, lamp: LAMP(false), stone: 'stone' }
-const o = (face: Orientation['face'], facing: Orientation['facing']): Orientation => ({ face, facing })
+const FIXED: Readonly<Record<Exclude<PlaceTool, 'lever' | 'button' | 'repeater'>, string>> = { dust: DUST_DOT, lamp: LAMP(false), stone: 'stone' }
+const o = (face: AttachedOrientation['face'], facing: Facing): AttachedOrientation => ({ face, facing })
+/** リピーターの向き (facing だけ) */
+const d = (facing: Facing): DiodeOrientation => ({ facing })
 /** 置ける状態の全部 (向きの候補ごと) */
 const ALL_PLACE_STATES: readonly string[] = PLACE_TOOLS.flatMap(t =>
   ORIENTATIONS[t].length === 0 ? [placeState(t)] : ORIENTATIONS[t].map(x => placeState(t, x)))
@@ -239,8 +244,8 @@ describe('エンジンへ読み込む列 (cellsToLoad)', () => {
 })
 
 describe('道具ごとの置きたい状態', () => {
-  it('道具はレバー・ボタン・ダスト・ランプ・石・消しゴムの順。向きを持たない道具は、決まった状態の文字列を作る', () => {
-    expect(TOOLS).toEqual(['lever', 'button', 'dust', 'lamp', 'stone', 'eraser'])
+  it('道具はレバー・ボタン・ダスト・リピーター・ランプ・石・消しゴムの順。向きを持たない道具は、決まった状態の文字列を作る', () => {
+    expect(TOOLS).toEqual(['lever', 'button', 'dust', 'repeater', 'lamp', 'stone', 'eraser'])
     for (const [t, want] of Object.entries(FIXED) as [PlaceTool, string][]) {
       expect(placeState(t), t).toBe(want)
       expect(placeState(t, null), t).toBe(want)
@@ -256,7 +261,7 @@ describe('道具ごとの置きたい状態', () => {
       expect(ORIENTATIONS[tool], tool).toEqual([o('floor', 'north'), o('wall', 'north'), o('wall', 'east'), o('wall', 'south'), o('wall', 'west')])
       expect(defaultOrientation(tool), tool).toEqual(o('floor', 'north'))
     }
-    // ボタンの候補はレバーと同じ (取り付けと置いた時の状態の決め方が同じ親の物。V09 §4.1・§4.2)
+    // ボタンの候補はレバーと同じ (取り付けと置いた時の状態の決め方が同じ親の物。V09 §3.1・§4.1)
     expect(ORIENTATIONS.button).toBe(ORIENTATIONS.lever)
   })
 
@@ -279,6 +284,33 @@ describe('道具ごとの置きたい状態', () => {
     expect(ALL_PLACE_STATES.some(s => s.startsWith('oak_button'))).toBe(false)
   })
 
+  it('リピーターの向きの候補は facing だけで、信号の流れる向きが 東 → 南 → 西 → 北 (facing は入力側なので、その逆。V07 §2.1・§3.1)', () => {
+    expect(ORIENTATIONS.repeater).toEqual([d('west'), d('north'), d('east'), d('south')])
+    expect(defaultOrientation('repeater')).toEqual(d('west'))
+    // face のプロパティは持たない (レバーとボタンの候補とは別の型)
+    expect(ORIENTATIONS.repeater.every(x => !Object.hasOwn(x, 'face'))).toBe(true)
+    expect(ORIENTATIONS.repeater.map(x => outputSideOf(x as DiodeOrientation))).toEqual(['east', 'south', 'west', 'north'])
+  })
+
+  it('信号の流れる向き (出力側) は facing の逆 (V07 §2.1・§7.1)。遅延は blockstate の delay', () => {
+    const want: Readonly<Record<Facing, Facing>> = { north: 'south', east: 'west', south: 'north', west: 'east' }
+    for (const [facing, flow] of Object.entries(want) as [Facing, Facing][]) expect(outputSideOf(d(facing)), facing).toBe(flow)
+    for (const delay of [1, 2, 3, 4]) expect(delayOf(REPEATER('west', delay, true, true))).toBe(String(delay))
+    expect(delayOf(LEVER_OFF)).toBeUndefined()
+    expect(delayOf('repeater')).toBeUndefined()
+  })
+
+  it('リピーターは選んだ facing だけを書き、いつも遅延 1・ロックなし・切 (V07 §3.1・§4.13)。向きを省けば東へ流す (fixture と同じ文字列)', () => {
+    expect(placeState('repeater')).toBe(REPEATER('west'))
+    expect(placeState('repeater', null)).toBe(REPEATER('west'))
+    for (const facing of ['north', 'east', 'south', 'west'] as const) expect(placeState('repeater', d(facing))).toBe(REPEATER(facing))
+    for (const f of ['repeater-delay-1', 'repeater-chain-off', 'short-pulse-repeater', 'dust-block-repeater', 'dust-line-powering']) {
+      const repeaters = fixture(f).blocks.filter(b => b.block.startsWith('repeater[')).map(b => b.block)
+      expect(repeaters.length, f).toBeGreaterThan(0)
+      expect([...new Set(repeaters)], f).toEqual([placeState('repeater')])
+    }
+  })
+
   it('候補に無い向き (天井付け・床置きの north のほか) と、向きを持たない道具への向きは RangeError', () => {
     for (const { tool } of ATTACHED) {
       expect(() => placeState(tool, { face: 'ceiling', facing: 'north' } as unknown as Orientation), tool).toThrow(RangeError)
@@ -286,6 +318,9 @@ describe('道具ごとの置きたい状態', () => {
       expect(() => placeState(tool, o('wall', 'up' as Orientation['facing'])), tool).toThrow(RangeError)
     }
     for (const t of ['dust', 'lamp', 'stone'] as const) expect(() => placeState(t, o('wall', 'north')), t).toThrow(RangeError)
+    // レバーとボタンの向きはリピーターの候補でなく、その逆も候補でない
+    for (const x of [o('floor', 'north'), o('wall', 'west'), d('up' as Facing)]) expect(() => placeState('repeater', x)).toThrow(RangeError)
+    for (const { tool } of ATTACHED) expect(() => placeState(tool, d('north')), tool).toThrow(RangeError)
   })
 
   it('向きを回す: 候補を 1 つずつ進め、最後の次は先頭。候補に無い向きと、向きを持たない道具は RangeError', () => {
@@ -304,9 +339,14 @@ describe('道具ごとの置きたい状態', () => {
       expect(() => nextOrientation(tool, o('floor', 'east')), tool).toThrow(RangeError)
     }
     for (const t of ['dust', 'lamp', 'stone'] as const) expect(() => nextOrientation(t, o('floor', 'north')), t).toThrow(RangeError)
+    // リピーターも同じ形で 4 つを回る
+    expect(['west', 'north', 'east', 'south'].map(f => nextOrientation('repeater', d(f as Facing))))
+      .toEqual([d('north'), d('east'), d('south'), d('west')])
+    expect(() => nextOrientation('repeater', o('wall', 'west'))).toThrow(RangeError)
   })
 
-  it('支えのある側: 床置きは真下、壁付きは facing の逆 (facing は支えから離れる向き。V09 §3.1)', () => {
+  it('支えのある側: 床置きとリピーターは真下 (V07 §3.3)、壁付きは facing の逆 (facing は支えから離れる向き。V09 §3.1)', () => {
+    for (const facing of ['north', 'east', 'south', 'west'] as const) expect(supportSideOf(d(facing))).toBe('down')
     expect(supportSideOf(o('floor', 'north'))).toBe('down')
     expect(supportSideOf(o('floor', 'east'))).toBe('down')
     expect(supportSideOf(o('wall', 'north'))).toBe('south')
@@ -339,8 +379,8 @@ describe('道具ごとの置きたい状態', () => {
       readonly states: { readonly name: readonly string[] }
     }
     const names = new Set(table.states.name)
-    // レバー 5・ボタン 5 (向きの候補ごと)・ダスト・ランプ・石
-    expect(ALL_PLACE_STATES).toHaveLength(13)
+    // レバー 5・ボタン 5・リピーター 4 (向きの候補ごと)・ダスト・ランプ・石
+    expect(ALL_PLACE_STATES).toHaveLength(17)
     for (const s of [...ALL_PLACE_STATES, FLOOR_STATE, 'air']) expect(names.has(s), s).toBe(true)
     const defaultOf = (block: string) => {
       const b = table.blocks.find(x => x.name === block)
@@ -356,6 +396,9 @@ describe('道具ごとの置きたい状態', () => {
     // ボタンも同じ (V09 §3.1)
     expect(defaultOf('stone_button')).toBe(SWITCH('stone_button', 'wall', 'north'))
     expect(placeState('button')).not.toBe(defaultOf('stone_button'))
+    // リピーターの既定は facing=north (V07 §3.1)。向きを省いた時は facing=west を書くので、既定とは違う
+    expect(defaultOf('repeater')).toBe(REPEATER('north'))
+    expect(placeState('repeater')).not.toBe(defaultOf('repeater'))
   })
 })
 
@@ -367,6 +410,7 @@ describe('同じブロックか (isSameBlock)', () => {
     expect(isSameBlock(WALL('east', true), placeState('lever'))).toBe(true)
     expect(isSameBlock(SWITCH('stone_button', 'wall', 'east', true), placeState('button'))).toBe(true)
     expect(isSameBlock(LAMP(true), placeState('lamp'))).toBe(true)
+    expect(isSameBlock(REPEATER('north', 3, true, true), placeState('repeater'))).toBe(true)
     expect(isSameBlock('minecraft:redstone_lamp[lit=true]', 'redstone_lamp')).toBe(true)
   })
 
@@ -395,6 +439,11 @@ describe('置き直さずに済むか (isSamePlacement)', () => {
     expect(isSamePlacement('minecraft:lever[face=wall,facing=west,powered=false]', WALL('west'))).toBe(true)
     expect(isSamePlacement(SWITCH('stone_button', 'floor', 'north', true), placeState('button'))).toBe(true)
     expect(isSamePlacement(SWITCH('stone_button', 'wall', 'south', true), placeState('button', o('wall', 'south')))).toBe(true)
+    // リピーターは facing だけを比べる (遅延・ロック・入っているかは比べない。同じ置き方のマスを押すと、編集の流れが遅延を回す)
+    for (const delay of [1, 2, 3, 4]) {
+      expect(isSamePlacement(REPEATER('west', delay), placeState('repeater'))).toBe(true)
+      expect(isSamePlacement(REPEATER('south', delay, true, true), placeState('repeater', d('south')))).toBe(true)
+    }
   })
 
   it('向きが違えば偽 (違う向きを選んで押すと置き直す)', () => {
@@ -403,6 +452,8 @@ describe('置き直さずに済むか (isSamePlacement)', () => {
     expect(isSamePlacement(WALL('north'), placeState('lever'))).toBe(false)
     expect(isSamePlacement(BUTTON_OFF, placeState('button', o('wall', 'north')))).toBe(false)
     expect(isSamePlacement(SWITCH('stone_button', 'wall', 'north'), placeState('button', o('wall', 'east')))).toBe(false)
+    for (const delay of [1, 2, 3, 4]) expect(isSamePlacement(REPEATER('north', delay), placeState('repeater'))).toBe(false)
+    expect(isSamePlacement(REPEATER('west'), placeState('repeater', d('east')))).toBe(false)
     // 向きが同じでもブロックが違えば偽 (レバーとボタン)
     expect(isSamePlacement(LEVER_OFF, placeState('button'))).toBe(false)
   })
@@ -432,12 +483,21 @@ describe('見る (名前の一覧・全部切れか)', () => {
     expect(isAllOff(boardWith({ '0,1,0': LEVER_OFF, '1,1,0': DUST_LINE(0), '2,1,0': DUST_DOT, '3,1,0': LAMP(false) }))).toBe(true)
   })
 
-  it('1 つでも点いていれば false (レバーとボタンの powered=true・ダストの power が 0 でない・ランプの lit=true)', () => {
+  it('1 つでも点いていれば false (レバー・ボタン・リピーターの powered=true・ダストの power が 0 でない・ランプの lit=true)', () => {
     expect(isAllOff(boardWith({ '0,1,0': LEVER_ON }))).toBe(false)
     for (const name of ['stone_button', 'oak_button']) {
       expect(isAllOff(boardWith({ '0,1,0': SWITCH(name, 'floor', 'north', true) })), name).toBe(false)
       expect(isAllOff(boardWith({ '0,1,0': SWITCH(name, 'floor', 'north', false) })), name).toBe(true)
     }
+    // リピーターは向きと遅延によらず powered で見る。ロックは点いている印ではない (V07 §3.1)
+    for (const delay of [1, 2, 3, 4]) {
+      for (const facing of ['north', 'east', 'south', 'west']) {
+        expect(isAllOff(boardWith({ '0,1,0': REPEATER(facing, delay, true) })), `${facing} ${delay}`).toBe(false)
+        expect(isAllOff(boardWith({ '0,1,0': REPEATER(facing, delay, false) })), `${facing} ${delay}`).toBe(true)
+      }
+    }
+    expect(isAllOff(boardWith({ '0,1,0': REPEATER('west', 1, false, true) }))).toBe(true)
+    expect(isAllOff(boardWith({ '0,1,0': REPEATER('west', 1, true, true) }))).toBe(false)
     expect(isAllOff(boardWith({ '1,1,0': DUST_LINE(1) }))).toBe(false)
     expect(isAllOff(boardWith({ '1,1,0': DUST_LINE(15) }))).toBe(false)
     expect(isAllOff(boardWith({ '2,1,0': LAMP(true) }))).toBe(false)

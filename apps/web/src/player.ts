@@ -11,7 +11,8 @@
  *   (裏のタブで間引かれても追い付かない。20 §5.3)。step が投げたら止める。エンジンの状態コードが立ったら、名前を出して止める
  *   (黙って捨てない)
  * - 入力: 動かしていても止めていても、その場で `use` (区間 A) → 変化を読み切る。step は同期なので、必ず tick の境目に入る
- *   (19 §2.7・§4.1・V01 §2.4)。入力は {tick, 座標} で記録する
+ *   (19 §2.7・§4.1・V01 §2.4)。入力は {tick, 座標} で記録する。押したのがリピーターなら、状態の行に使った後の遅延も出す
+ *   (TS で足さず、変化を当てた写しから読む)
  * - 変化は `changes()` の直後に同期で `CellChange` の配列にし、写し (`board`) と `onChanges` (描く側の `applyChanges`) の両方へ渡す
  *   (docs/architecture.md §2)。開始の盤面 (`opened`) は設計図と別の参照で、動かす間は替えない
  * - trap の後は、動かす世界を捨てて止まり、`onTrap` で知らせる (Engine ごと読み直すのは編集の流れ)
@@ -19,7 +20,7 @@
  */
 
 import { EngineStoppedError, type Engine, type RustWorld } from '@redstone-engine/engine-js'
-import { applyChanges, cellsToLoad, type Board, type CellChange, type Pos3 } from '@redstone-engine/board'
+import { applyChanges, cellKey, cellsToLoad, delayOf, type Board, type CellChange, type Pos3 } from '@redstone-engine/board'
 import { readChanges, statusMessage, toEngineCells } from './bridge'
 
 /** idle は編集の間。starting は準備を待って始める間。paused と playing は動かす世界がある間 */
@@ -143,7 +144,7 @@ export class Player {
       const tick = world.gameTime()
       this.#set({
         phase: 'paused', tick, opened, board: opened, status, inputs: [],
-        message: status !== 0 ? `読み込みで状態コード: ${statusMessage(status)}` : `開始した (tick ${tick})。レバーを押す・+1 tick・連続`,
+        message: status !== 0 ? `読み込みで状態コード: ${statusMessage(status)}` : `開始した (tick ${tick})。レバー・ボタン・リピーターを押す・+1 tick・連続`,
       })
       return true
     } catch (e) {
@@ -193,7 +194,10 @@ export class Player {
         })
         return
       }
-      this.#set({ tick, board, status, inputs, message: `tick ${tick}: (${x}, ${y}, ${z}) を押した` })
+      const here = board?.blocks.get(cellKey(x, y, z))
+      const delay = here === undefined ? undefined : delayOf(here)
+      const message = `tick ${tick}: (${x}, ${y}, ${z}) を押した${delay === undefined ? '' : ` (遅延 ${delay})`}`
+      this.#set({ tick, board, status, inputs, message })
     } catch (e) {
       this.#fail('入力', e)
     }

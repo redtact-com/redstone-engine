@@ -6,6 +6,7 @@
  * const cells = cellsToLoad(board)             // 決まった順。state は StateTable.name の形の文字列
  *
  * // 置く: 編集できるマスで、同じ置き方 (ブロックと向き) が無ければ、置きたい状態をエンジンの置く入力へ渡す
+ * // (同じ置き方のリピーターなら、「使う」で遅延を回す。#28 の決め事 4)
  * let o = defaultOrientation('lever')          // 床置き。棚の「向き」と R で o = nextOrientation('lever', o)
  * const wanted = placeState('lever', o)        // 'lever[face=floor,facing=north,powered=false]'
  * if (isEditable(x, y, z) && !isSamePlacement(board.blocks.get(cellKey(x, y, z)), wanted)) {
@@ -29,6 +30,6 @@ export {
 
 export {
   ORIENTATIONS, TOOLS,
-  defaultOrientation, isSameBlock, isSamePlacement, nextOrientation, placeState, supportSideOf,
+  defaultOrientation, delayOf, isSameBlock, isSamePlacement, nextOrientation, outputSideOf, placeState, supportSideOf,
 } from './tools'
-export type { Face, Facing, Orientation, PlaceTool, Tool } from './tools'
+export type { AttachedOrientation, DiodeOrientation, Face, Facing, Orientation, PlaceTool, Tool } from './tools'

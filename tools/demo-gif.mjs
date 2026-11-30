@@ -19,6 +19,10 @@
 //   - stone-button: 石のボタン → ダスト 6 → ランプ。押して点く → 押されている間にもう一度押す (延びない) → +1 tick ずつ、
 //     ボタンが戻るまで → ランプが消えるまで。ボタンが戻るまでの tick の数は、fixture stone-button の、押した tick からボタンが
 //     戻る tick まで。ランプが消えるまでは lamp-off-delay と同じ
+//   - repeater (#36): レバー → ダスト → リピーター (棚の向きを R で一回りさせてから東向きに置き、同じ道具でもう一度押して遅延 2) →
+//     ダスト 3。レバーを入れて +1 tick ずつ、先のダストが 15 になるまで → 3D でリピーターを押して遅延を 3 → 4 → 1 と回す →
+//     レバーを切って +1 tick ずつ、先のダストが 0 になるまで。点くまでの tick の数は fixture repeater-delay-2 の、入れた tick から
+//     先のダストが 15 になる tick まで。消えるまでは fixture repeater-delay-1 の、切った tick から先のダストが 0 になる tick まで
 // - tick は +1 tick で進め、連続は使わない (同じ機械で撮り直すと、同じ GIF になる)
 // - CI では回さない (テクスチャを外から取るため)。GIF は PR の本文に raw の URL で貼る物で、README には載せない
 //
@@ -70,6 +74,18 @@ const BUTTON_LAMP_X = LAMP_X + 2
 const BUTTON_OFF = 'stone_button[face=floor,facing=north,powered=false]'
 /** ボタンの台本で、押されている間にもう一度押す tick (押した後の tick の数) */
 const PRESS_AGAIN_AT = 10
+/** リピーターの台本の回路 (x=6〜11): 床置きのレバー・ダスト・リピーター・ダスト 3。3D で 2 回寄っても収まる所に置く */
+const REPEATER_LEVER_X = 6
+const REPEATER_X = REPEATER_LEVER_X + 2
+const REPEATER_END_X = REPEATER_X + 3
+/** リピーターの台本で、棚の「レバー」が置く状態 (床置きの north) */
+const FLOOR_LEVER_OFF = 'lever[face=floor,facing=north,powered=false]'
+/**
+ * 棚の向きを R で回した時の data-facing の並び (最初の向きの次から一回り)。棚の名前は信号の流れる向きで、blockstate の facing は
+ * 入力側 (その逆。V07 §2.1): 東向き (west) → 南向き (north) → 西向き (east) → 北向き (south) → 東向き (west)
+ */
+const REPEATER_TURNS = [['north', '南向き ↓'], ['east', '西向き ←'], ['south', '北向き ↑'], ['west', '東向き →']]
+const repeaterState = (delay, powered) => `repeater[delay=${delay},facing=west,locked=false,powered=${powered}]`
 
 function parseArgs(argv) {
   const opts = { scenario: 'lamp-off-delay', out: null, port: 4331, build: true, frames: null }
@@ -117,6 +133,26 @@ function buttonStay() {
   const released = f.expect.find(e => e.tick > pressed && e.changes.some(c => c.block === BUTTON_OFF))
   if (released === undefined) throw new Error('stone-button に、ボタンが戻る expect が無い')
   return released.tick - pressed
+}
+
+/**
+ * リピーターの遅れの tick の数 (fixture repeater-delay-<遅延>): レバーを入れた tick から先のダストが 15 になる expect の tick まで (on) と、
+ * 切った tick から 0 になる expect の tick まで (off)。fixture は、レバーを 1 回入れて 1 回切る
+ */
+function repeaterDelay(delay) {
+  const f = readFixture(`repeater-delay-${delay}`)
+  if (f.inputs.length !== 2) throw new Error(`${f.name} の入力が 2 つでない (${f.inputs.length} 個)`)
+  const repeater = f.blocks.find(b => b.block === repeaterState(delay, false))
+  if (repeater === undefined) throw new Error(`${f.name} に遅延 ${delay} のリピーターが無い`)
+  // リピーターの東の隣 (facing=west なので、信号は東へ流れる)
+  const next = [repeater.pos[0] + 1, repeater.pos[1], repeater.pos[2]].join(',')
+  const after = (tick, power) => {
+    const e = f.expect.find(e => e.tick > tick && e.changes.some(c => c.pos.join(',') === next && c.block.includes(`power=${power},`)))
+    if (e === undefined) throw new Error(`${f.name} に、先のダストが ${power} になる expect が無い`)
+    return e.tick - tick
+  }
+  const [on, off] = f.inputs.map(i => i.tick)
+  return { on: after(on, 15), off: after(off, 0) }
 }
 
 // ── GIF (redstone-sim の tools/demo/lib.mjs の encodeGif。redstone-sim#326) ──
@@ -457,8 +493,98 @@ async function buttonScenario({ page, shot, delay, stay }) {
 }
 
 /**
+ * 最初の画面 → 2D を回路の範囲に寄せる → レバー・ダスト → リピーター (棚の向きを R で一回り → 東向きに置く → 同じ道具で押して遅延 2) →
+ * ダスト 3 → 開始 (3D) → 寄る → レバーを入れる → +1 tick ずつ、先のダストが 15 になるまで → リピーターを押して遅延を 3 → 4 → 1 →
+ * レバーを切る → +1 tick ずつ、先のダストが 0 になるまで (#36)
+ */
+async function repeaterScenario({ page, shot, on, off }) {
+  const lever = [REPEATER_LEVER_X, 1, Z]
+  const repeater = [REPEATER_X, 1, Z]
+  const before = [REPEATER_LEVER_X + 1, 1, Z]
+  const dusts = []
+  for (let x = REPEATER_X + 1; x <= REPEATER_END_X; x++) dusts.push([x, 1, Z])
+  const circuit = [lever, before, repeater, ...dusts]
+  const isDust = power => s => s?.startsWith('redstone_wire[') === true && s.includes(`power=${power},`)
+  const placeDust = async pos => {
+    await clickCell(page, pos)
+    await check(page, 'ダストを置く', 'designAt', pos, isDust(0))
+    await shot(`ダスト ${pos[0]}`, 250)
+  }
+  const orientation = page.getByTestId('btn-orientation')
+
+  await shot('最初の画面', 1000)
+  await zoomTo(page, circuit, { deltaY: -100, share: 0.4 })
+  await page.getByTestId('tool-lever').click()
+  await clickCell(page, lever)
+  await check(page, 'レバーを置く', 'designAt', lever, s => s === FLOOR_LEVER_OFF)
+  await shot('レバー', 500)
+  await page.getByTestId('tool-dust').click()
+  await placeDust(before)
+
+  await page.getByTestId('tool-repeater').click()
+  await shot('リピーター (東向き)', 900)
+  for (const [facing, text] of REPEATER_TURNS) {
+    await page.keyboard.press('r')
+    const got = [await orientation.getAttribute('data-facing'), await orientation.textContent()]
+    if (got[0] !== facing || got[1] !== `向き (R): ${text}`) throw new Error(`R で回した向き: ${got.join(' ')} (${facing} ${text} のはず)`)
+    await shot(`向き ${text}`, 450)
+  }
+  await clickCell(page, repeater)
+  await check(page, 'リピーターを置く', 'designAt', repeater, s => s === repeaterState(1, false))
+  await shot('リピーター (遅延 1)', 1000)
+  await clickCell(page, repeater)
+  await check(page, '同じ道具でもう一度押す', 'designAt', repeater, s => s === repeaterState(2, false))
+  await shot('もう一度押す → 遅延 2', 1400)
+  await page.getByTestId('tool-dust').click()
+  for (const pos of dusts) await placeDust(pos)
+  await shot('回路ができた', 800)
+
+  await page.getByTestId('btn-start').click()
+  await page.locator('[data-mode="run"]').waitFor()
+  await page.getByTestId('tick-counter').filter({ hasText: /^tick 0$/ }).waitFor()
+  await check(page, '開始', 'runAt', repeater, s => s === repeaterState(2, false))
+  await shot('開始 (3D)', 800)
+  // 3D も寄る (開始の 3D は 2D の距離を引き継ぐ。wheel の deltaY -30 の 1 回で、距離が 1.5 縮む)
+  await zoomTo(page, circuit, { deltaY: -30, steps: 2 })
+  await shot('寄る (3D)', 900)
+
+  let tick = 0
+  const step = async () => {
+    tick++
+    await page.getByTestId('btn-step').click()
+    await page.getByTestId('tick-counter').filter({ hasText: new RegExp(`^tick ${tick}$`) }).waitFor()
+  }
+  await clickCell(page, lever)
+  await check(page, 'レバーを入れる', 'runAt', before, isDust(15))
+  await shot('レバーを入れる', 1200)
+  for (let t = 1; t <= on; t++) {
+    await step()
+    const lit = t === on
+    await check(page, `+1 tick (${t})`, 'runAt', dusts[0], isDust(lit ? 15 : 0))
+    await check(page, `+1 tick (${t}・描く側)`, 'drawnAt', repeater, s => s === repeaterState(2, lit))
+    await shot(`+1 tick (${t})${lit ? ' → 先のダストが 15' : ''}`, lit ? 1800 : 600)
+  }
+  for (const delay of [3, 4, 1]) {
+    await clickCell(page, repeater)
+    await check(page, `リピーターを押す (遅延 ${delay})`, 'runAt', repeater, s => s === repeaterState(delay, true))
+    await check(page, `リピーターを押す (遅延 ${delay}・描く側)`, 'drawnAt', repeater, s => s === repeaterState(delay, true))
+    await shot(`3D でリピーターを押す → 遅延 ${delay}`, 1000)
+  }
+  await clickCell(page, lever)
+  await check(page, 'レバーを切る', 'runAt', before, isDust(0))
+  await shot('レバーを切る', 900)
+  for (let t = 1; t <= off; t++) {
+    await step()
+    const dark = t === off
+    await check(page, `+1 tick (${tick})`, 'runAt', dusts[0], isDust(dark ? 0 : 15))
+    await shot(`+1 tick (${tick})${dark ? ' → 先のダストが 0' : ''}`, dark ? 2000 : 600)
+  }
+}
+
+/**
  * 台本の一覧 (`--scenario` の名前 → 待つ tick の数を作る関数・撮る関数・撮り終わりの報告)。
- * 待つ tick の数は fixture から作り、選んだ台本が使う fixture だけを読む (delay はランプが消えるまで・stay はボタンが戻るまで)。
+ * 待つ tick の数は fixture から作り、選んだ台本が使う fixture だけを読む (delay はランプが消えるまで・stay はボタンが戻るまで・
+ * on はリピーターの先が点くまで・off は消えるまで)。
  * 撮る関数は `{ page, shot }` と、その台本の待つ tick の数を受ける
  */
 const SCENARIOS = {
@@ -471,6 +597,11 @@ const SCENARIOS = {
     timing: () => ({ delay: lampOffDelay(), stay: buttonStay() }),
     run: buttonScenario,
     done: ({ delay, stay }) => `ボタンは ${stay} tick 後に戻り、ランプはその ${delay} tick 後に消えた`,
+  },
+  repeater: {
+    timing: () => ({ on: repeaterDelay(2).on, off: repeaterDelay(1).off }),
+    run: repeaterScenario,
+    done: ({ on, off }) => `先のダストは、遅延 2 で ${on} tick 後に 15、遅延 1 で ${off} tick 後に 0 になった`,
   },
 }
 

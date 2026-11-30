@@ -26,24 +26,15 @@ export function collectTexturePaths(
   const paths = new Set<string>()
 
   // Step 1: blockstate から参照されているモデル名を収集
-  // repeater の locked バリアント（bedrock テクスチャを含む）は実際のゲームプレイで
-  // ほぼ出現しないため除外し、アトラスの UV bleeding を抑制する
-  const filterBlockState = (name: string, state: unknown): unknown => {
-    if (name !== 'repeater') return state
-    const s = state as { variants?: Record<string, unknown> }
-    if (!s?.variants) return state
-    const newVariants: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(s.variants)) {
-      if (!k.includes('locked=true')) newVariants[k] = v
-    }
-    return { ...s, variants: newVariants }
-  }
-
+  // どの状態のモデルも集める。移す元は、リピーターの locked=true のモデル (岩盤の棒) を「ほぼ出ない」として外していて、
+  // ロックされたリピーターの棒が市松 (マゼンタ) になった (#36)。アプリではロックの回路をそのまま組んで動かせる。
+  // 外していたもう 1 つの理由は、アトラスに並ぶ絵が増えると隣の絵の色が滲むこと (UV bleeding) の抑えだが、アトラスの
+  // MIN_FILTER は NEAREST で (IsometricView)、岩盤の絵を足した前と後で比べた所では滲みは無い
   const initialRefs = new Set<string>()
   for (const fullName of blockNames) {
     const name = fullName.replace('minecraft:', '')
     if (statesJson[name]) {
-      collectModelRefsFromState(filterBlockState(name, statesJson[name]), initialRefs)
+      collectModelRefsFromState(statesJson[name], initialRefs)
     }
   }
 

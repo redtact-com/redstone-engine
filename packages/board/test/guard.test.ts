@@ -133,13 +133,13 @@ function exportedNamesOf(text: string): { names: string[]; star: number } {
 const PUBLIC_NAMES = [
   // 型 (view-3d から移した 6 つと、道具と向き)
   'Board', 'BoardBounds', 'CellChange', 'PickRole', 'PickRoleFn', 'PlaceTool', 'Pos3', 'Tool',
-  'Face', 'Facing', 'Orientation',
+  'AttachedOrientation', 'DiodeOrientation', 'Face', 'Facing', 'Orientation',
   // 範囲・床・道具と向き
   'BOARD_BOUNDS', 'EDIT_Y', 'FLOOR_STATE', 'FLOOR_Y', 'ORIENTATIONS', 'TOOLS',
   // 盤面の操作と判定
   'applyChanges', 'blockNamesOf', 'cellKey', 'cellsToLoad', 'createBoard', 'isAllOff', 'isEditable', 'isSameBlock',
   // 置きたい状態と向き
-  'defaultOrientation', 'isSamePlacement', 'nextOrientation', 'placeState', 'supportSideOf',
+  'defaultOrientation', 'delayOf', 'isSamePlacement', 'nextOrientation', 'outputSideOf', 'placeState', 'supportSideOf',
 ].sort()
 
 describe('board の依存と書き出し (docs/architecture.md §1)', () => {

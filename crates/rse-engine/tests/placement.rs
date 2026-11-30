@@ -227,7 +227,7 @@ fn powered_lever_requests_are_placed_off() {
     assert_eq!(at(&world, a), "lever[face=floor,facing=north,powered=true]");
 }
 
-// ボタン (石・樫) は、レバーと同じ親の置いた時の状態を使う (V09 §4.1・§4.2): face と facing は要求のまま使い、
+// ボタン (石・樫) は、レバーと同じ親の置いた時の状態を使う (V09 §3.1・§4.1): face と facing は要求のまま使い、
 // powered は要求によらず偽にする。要求の向きに支えが無ければ、別の向きを探さずに置かない。
 // 置いても予約を積まず、置いたマスのほかは何も変わらない (setPlacedBy は V04 §4.13 の上書きするクラスの表に無く、
 // 設置フックが無いことは V09 §5)。
@@ -750,12 +750,13 @@ mod repeaters {
         }
     }
 
-    // 性質の試験。上の主張 (最後の盤面は「どのマスに何があるか」だけで決まる) を、リピーターと石を混ぜた盤面に広げる。
+    // 性質の試験。上の主張 (最後の盤面は「どのマスに何があるか」だけで決まる) を、リピーター・石・ボタンを混ぜた盤面に広げる。
     //
     // 範囲 (これより広い盤面には主張しない):
     // - 素子は 1 層 (y=1) だけ。真下 (y=0) は全部石で、真上 (y=2) は空気。
-    // - 素子はダスト・レバー (床置きと壁付き。4 つの facing・切れている)・ランプ・石・リピーター (4 つの facing・4 つの遅延)。
-    //   壁付きのレバーは、facing の逆側の隣が石かランプの時だけ置ける。その隣を壊すと、一緒に壊れる (V09 §4.1)。
+    // - 素子はダスト・レバー (床置きと壁付き。4 つの facing・切れている)・ボタン (石と樫。床置きと壁付き。4 つの facing・
+    //   押されていない)・ランプ・石・リピーター (4 つの facing・4 つの遅延)。
+    //   壁付きのレバーとボタンは、facing の逆側の隣が石かランプの時だけ置ける。その隣を壊すと、一緒に壊れる (V09 §4.1)。
     // - 全部切れている。「使う」を送るのはリピーターだけ (遅延を回す。アプリの編集で使えるのもリピーターだけ。#28 の決め事 4)。
     //
     // 一緒に確かめること: 全部切れの盤面では、置く・壊す・使うのどれも予約を 1 つも積まない (積もうともしない)。
@@ -768,11 +769,30 @@ mod repeaters {
         Stone,
         /// 壁付きのレバー。値は facing の添字。
         WallLever(usize),
+        /// ボタン。`name` は BUTTONS の添字で、`facing` は FACINGS の添字。
+        Button {
+            name: usize,
+            wall: bool,
+            facing: usize,
+        },
         /// facing の添字と、遅延 (1〜4)。
         Repeater(usize, u8),
     }
 
+    const BUTTONS: [&str; 2] = ["stone_button", "oak_button"];
+
     impl Cell {
+        /// 壁に付く素子なら、facing の添字。
+        fn wall_facing(self) -> Option<usize> {
+            match self {
+                Cell::WallLever(facing)
+                | Cell::Button {
+                    wall: true, facing, ..
+                } => Some(facing),
+                _ => None,
+            }
+        }
+
         /// 置く入力で運ぶ状態。リピーターの遅延は、置いた後の「使う」で決める。
         fn request(self) -> String {
             match self {
@@ -781,6 +801,11 @@ mod repeaters {
                 Cell::WallLever(facing) => {
                     format!("lever[face=wall,facing={},powered=false]", FACINGS[facing])
                 }
+                Cell::Button { name, wall, facing } => {
+                    let face = if wall { "wall" } else { "floor" };
+                    let (name, facing) = (BUTTONS[name], FACINGS[facing]);
+                    format!("{name}[face={face},facing={facing},powered=false]")
+                }
                 Cell::Repeater(facing, _) => format!("repeater[facing={}]", FACINGS[facing]),
             }
         }
@@ -788,7 +813,10 @@ mod repeaters {
         /// 隣のダストが、東西 (偽なら南北) の向きで接続するか (V06 §4.1・V07 §4.16)。
         fn connects(self, east_west: bool) -> bool {
             match self {
-                Cell::Piece(Piece::Wire | Piece::Lever(_)) | Cell::WallLever(_) => true,
+                // レバーとボタンは信号源で、向きによらず接続する (V06 §4.1)。
+                Cell::Piece(Piece::Wire | Piece::Lever(_))
+                | Cell::WallLever(_)
+                | Cell::Button { .. } => true,
                 // FACINGS は 北・南・西・東。前後の軸だけ。
                 Cell::Repeater(facing, _) => (facing >= 2) == east_west,
                 Cell::Piece(Piece::Lamp) | Cell::Stone => false,
@@ -796,7 +824,7 @@ mod repeaters {
         }
     }
 
-    /// 壁付きのレバーの支えのマス (facing の逆側の隣)。FACINGS は 北・南・西・東。
+    /// 壁付きのレバーとボタンの支えのマス (facing の逆側の隣)。FACINGS は 北・南・西・東。
     fn support_of(x: i32, z: i32, facing: usize) -> (i32, i32) {
         match facing {
             0 => (x, z + 1),
@@ -817,9 +845,10 @@ mod repeaters {
                 .flatten()
         }
 
-        /// (x, z) に `cell` を置けるか (空いているかは見ない)。支えを求めるのは、真下 (いつも石) を除けば壁付きのレバーだけ。
+        /// (x, z) に `cell` を置けるか (空いているかは見ない)。支えを求めるのは、真下 (いつも石) を除けば壁付きの
+        /// レバーとボタンだけ。
         fn supports(&self, x: i32, z: i32, cell: Cell) -> bool {
-            let Cell::WallLever(facing) = cell else {
+            let Some(facing) = cell.wall_facing() else {
                 return true;
             };
             let (sx, sz) = support_of(x, z, facing);
@@ -829,7 +858,7 @@ mod repeaters {
             )
         }
 
-        /// 壊した後に、支えの無くなった壁付きのレバーを消す。レバーは何も支えないので、1 回で済む。
+        /// 壊した後に、支えの無くなった壁付きのレバーとボタンを消す。どちらも何も支えないので、1 回で済む。
         fn drop_unsupported(&mut self) {
             for (x, z) in cells() {
                 if let Some(cell) = self.get(x, z)
@@ -894,7 +923,7 @@ mod repeaters {
         }
 
         /// 何も無い世界へ、マスの並びの順に置いた世界。リピーターは、置いたすぐ後に遅延を回す。
-        /// 壁付きのレバーは、支えが先に要るので、支えのマスがまだ空いていれば、支えを置いたすぐ後に置く。
+        /// 壁付きのレバーとボタンは、支えが先に要るので、支えのマスがまだ空いていれば、支えを置いたすぐ後に置く。
         fn build(&self, order: &[(i32, i32)]) -> World {
             let mut world = floored(SIZE);
             let mut waiting: Vec<(i32, i32)> = Vec::new();
@@ -905,7 +934,7 @@ mod repeaters {
                     let Some(cell) = self.get(*x, *z) else {
                         return false;
                     };
-                    if let Cell::WallLever(facing) = cell {
+                    if let Some(facing) = cell.wall_facing() {
                         let (sx, sz) = support_of(*x, *z, facing);
                         if world.get_state(Pos::new(sx, 1, sz)) == StateId::AIR {
                             return true;
@@ -918,7 +947,7 @@ mod repeaters {
                     false
                 });
             }
-            // 支えを最後に置いた時の分 (支えは壁付きのレバーでないので、1 回で済む)。
+            // 支えを最後に置いた時の分 (支えは壁付きの素子でないので、1 回で済む)。
             for (x, z) in waiting {
                 let cell = self.get(x, z).unwrap();
                 placed(&mut world, Pos::new(x, 1, z), &cell.request());
@@ -954,12 +983,17 @@ mod repeaters {
                     (world.input(InputSection::A, Input::Use { pos }), true)
                 }
                 _ => {
-                    let piece = match rng.below(12) {
+                    let piece = match rng.below(14) {
                         0..=3 => Cell::Piece(Piece::Wire),
                         4 => Cell::Piece(Piece::Lamp),
                         5 => Cell::Piece(Piece::Lever(rng.below(4) as usize)),
                         6 | 7 => Cell::Stone,
                         8 => Cell::WallLever(rng.below(4) as usize),
+                        9 | 10 => Cell::Button {
+                            name: rng.below(2) as usize,
+                            wall: rng.below(2) == 0,
+                            facing: rng.below(4) as usize,
+                        },
                         _ => Cell::Repeater(rng.below(4) as usize, 1),
                     };
                     let accepted = had.is_none() && board.supports(x, z, piece);
@@ -986,6 +1020,7 @@ mod repeaters {
         let mut rng = Lcg(0x5EED_0035);
         let mut seen = BTreeSet::new();
         let mut walls = BTreeSet::new();
+        let mut buttons = BTreeSet::new();
         for case in 0..2000 {
             let (mut world, board) = run_history(&mut rng, 48);
             let mut loaded = board.load();
@@ -1005,15 +1040,20 @@ mod repeaters {
                     Some(Cell::WallLever(facing)) => {
                         walls.insert(facing);
                     }
+                    Some(Cell::Button { name, wall, facing }) => {
+                        buttons.insert((name, wall, facing));
+                    }
                     _ => {}
                 }
             }
             board.assert_settled(&mut world, &format!("履歴 {case}"));
             board.assert_settled(&mut loaded, &format!("履歴 {case} の読み込み"));
         }
-        // リピーターの 4 つの facing と 4 つの遅延の全部の組と、壁付きのレバーの 4 つの facing が、最後の盤面に出ている。
+        // リピーターの 4 つの facing と 4 つの遅延の全部の組と、壁付きのレバーの 4 つの facing と、ボタンの 2 種・床置きと
+        // 壁付き・4 つの facing の全部の組が、最後の盤面に出ている。
         assert_eq!(seen.len(), 16);
         assert_eq!(walls.len(), 4);
+        assert_eq!(buttons.len(), 16);
     }
 
     // 同じ配置を、違う順で組む: 乱数の履歴の最後の配置を、何も無い世界へ行の順・逆の順・乱数の順で置き直す。
