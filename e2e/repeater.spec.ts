@@ -4,6 +4,10 @@
  * 2 本目: 遅延 2 のリピーターを組む (置いて、同じ道具でもう一度押す) → 開始 → 3D でレバーを入れる → 4 tick 後に先のダストが 15
  *   (fixture repeater-delay-2 の t2 → t6) → 3D でリピーターを押すと遅延が回る。
  * 3 本目: なぞった時の守り。1 回の押し (pointerdown から pointerup まで) で遅延が回るのは、押し始めのマスの 1 回だけ。
+ * 4 本目: 左を押したままの右押し (消した物を同じ押しで置き直さない) と、マウスの戻る・進む (押し始めにしない)。
+ * 5 本目: スマホの幅。同じ点を 2 回押すと、置く → 使う (状態の文が変わっても canvas の高さが変わらない)。
+ * 6 本目: タッチ。タップで置き、もう一度のタップで遅延が回る。
+ * 7 本目: 3D でレバーの手前にリピーターがある時に、どちらに当たるか (絵の形がある時と、簡易表示の時)。
  *
  * - 期待は fixture の blocks・inputs・expect から作る。置く・押す・なぞるは本物のマウスで、盤面はテスト用の窓口から読む
  * - リピーターの facing は入力側で、信号は facing の逆へ流れる (V07 §2.1・§3.1・§7.1)。下の FLOW は、その対応を
@@ -12,8 +16,8 @@
 
 import { test, expect, type Page } from '@playwright/test'
 import {
-  appRoot, blockName, callsOf, clickCell, colorAt, expectTick, expectedAt, keyOf, openReady, placementsOf, pointOf, probeWasm,
-  propOf, readCell, readCells, readFixture, regionCells, sameHue, solidColor, twoFrames, watchPage, type P3,
+  appRoot, blockName, callsOf, canvasOf, clickCell, colorAt, diffPixels, expectTick, expectedAt, grab, keyOf, openReady, placementsOf,
+  pointOf, probeWasm, propOf, readCell, readCells, readFixture, regionCells, sameHue, solidColor, twoFrames, viewer, watchPage, type P3,
 } from './support'
 
 const FIXTURE = readFixture('repeater-delay-2')
@@ -59,14 +63,18 @@ test('棚のリピーター: 名前と矢印は信号の流れる向きで、dat
   for (const [i, flow] of FLOW.entries()) {
     const pos: P3 = [4 + 2 * i, 1, 5]
     await expectOrientation(page, flow)
+    // 置く前の絵 (床の石)。簡易表示では石とリピーターの色合いが同じなので、色合いだけでは描けたことにならない
+    const p = await pointOf(page, pos)
+    const bare = await grab(page, p, 4)
+    expect(diffPixels(await grab(page, p, 4), bare), '置く前の絵は止まっている').toBe(0)
     await clickCell(page, pos)
     await expect.poll(() => design(page, pos)).toBe(repeater(flow.facing, 1))
     expect(await readCell(page, 'drawnAt', pos)).toBe(repeater(flow.facing, 1))
     await expect(statusLine(page)).toContainText(`(${pos.join(', ')}) に${flow.label}のリピーターを置いた (遅延 1。押すたびに回る)`)
     await expect(root).toHaveAttribute('data-engine-status', '0')
-    // 描けたか: マスの中心が、簡易表示のリピーターの色
-    const p = await pointOf(page, pos)
-    await expect.poll(async () => sameHue(await colorAt(page, p), solidColor('repeater'))).toBe(true)
+    // 描けたか: マスの真ん中の画素が全部変わり、中心が簡易表示のリピーターの色
+    await expect.poll(async () => diffPixels(await grab(page, p, 4), bare)).toBe(64)
+    expect(sameHue(await colorAt(page, p), solidColor('repeater'))).toBe(true)
     // 同じ道具・同じ向きでもう一度押すと、遅延が 2 → 3 → 4 → 1 と回る (V07 §4.14)。向きは変わらない
     for (const delay of [2, 3, 4, 1]) {
       await clickCell(page, pos)
@@ -323,3 +331,195 @@ test('なぞった時の守り: 1 回の押しで遅延が回るのは、押し�
   await expect(root).toHaveAttribute('data-engine-status', '0')
   expect(log.errors).toEqual([])
 })
+
+test('左を押したまま右を押すと消え、同じ押しの続きでは置き直さない。マウスの戻る・進むでは、置かず、遅延も回らない', async ({ page }) => {
+  const log = watchPage(page)
+  await probeWasm(page)
+  // マウスの戻る・進むでページが移らないように、ブラウザの既定の動きだけを止める (見るのは、アプリがこの押しを受けないこと)
+  await page.addInitScript(() => {
+    for (const type of ['mousedown', 'mouseup'] as const) {
+      window.addEventListener(type, e => { if (e.button === 3 || e.button === 4) e.preventDefault() }, true)
+    }
+  })
+  await openReady(page)
+  const A: P3 = [5, 1, 5]
+  await page.getByTestId('tool-repeater').click()
+  const p = await pointOf(page, A)
+  const unit = (await pointOf(page, [6, 1, 5])).x - p.x
+
+  // ── 左を押したまま (遅延を 2 まで回した押しの中で) 右を押して離す ──
+  await clickCell(page, A)
+  await expect.poll(() => design(page, A)).toBe(repeater('west', 1))
+  await page.mouse.move(p.x, p.y)
+  await page.mouse.down()
+  await expect.poll(() => design(page, A)).toBe(repeater('west', 2))
+  await page.mouse.down({ button: 'right' })
+  await expect.poll(() => design(page, A)).toBeNull()
+  await page.mouse.up({ button: 'right' })
+  const inputs = await callsOf(page, 'rse_input')
+  // 左はまだ押している。動かしても、消した所にも隣にも置かれない
+  await wobble(page, p, unit * 0.2)
+  await page.mouse.move(p.x + unit, p.y, { steps: 4 })
+  await page.mouse.move(p.x, p.y, { steps: 4 })
+  await twoFrames(page)
+  expect(await readCells(page, 'designAt', [A, [6, 1, 5]])).toEqual({ [keyOf(A)]: null, '6,1,5': null })
+  expect(await callsOf(page, 'rse_input')).toBe(inputs)
+  await page.mouse.up()
+  // 離して押し直せば、今までどおり置ける
+  await clickCell(page, A)
+  await expect.poll(() => design(page, A)).toBe(repeater('west', 1))
+
+  // ── マウスの戻る (3)・進む (4) ──
+  const before = await callsOf(page, 'rse_input')
+  const cdp = await page.context().newCDPSession(page)
+  for (const at of [p, { x: p.x + 2 * unit, y: p.y }]) {
+    for (const [button, buttons] of [['back', 8], ['forward', 16]] as const) {
+      const mouse = { x: at.x, y: at.y, button, clickCount: 1 }
+      await page.mouse.move(at.x, at.y)
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', buttons, ...mouse })
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', buttons, ...mouse, x: at.x + 2 })
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', buttons: 0, ...mouse, x: at.x + 2 })
+      await twoFrames(page)
+    }
+  }
+  expect(await design(page, A)).toBe(repeater('west', 1))
+  expect(await design(page, [7, 1, 5])).toBeNull()
+  expect(await callsOf(page, 'rse_input')).toBe(before)
+  // 左は今までどおり
+  await clickCell(page, A)
+  await expect.poll(() => design(page, A)).toBe(repeater('west', 2))
+  expect(log.errors).toEqual([])
+})
+
+/** 設計図の y=1 の段にある物 (鍵 → 文字列) */
+async function placedCells(page: Page): Promise<Record<string, string>> {
+  const cells: P3[] = []
+  for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) cells.push([x, 1, z])
+  const got = await readCells(page, 'designAt', cells)
+  return Object.fromEntries(Object.entries(got).filter((e): e is [string, string] => e[1] !== null))
+}
+
+for (const width of [350, 390, 414]) {
+  test(`幅 ${width} (スマホ): 同じ点を 2 回押すと、置く → 使う。状態の文が変わっても、状態の行は 1 行で、canvas の高さは変わらない (編集でも、動かす時でも)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 780 })
+    const log = watchPage(page)
+    await openReady(page)
+    const line = page.getByTestId('status-line')
+    const message = page.getByTestId('status-message')
+    const heights = async () => ({ canvas: (await canvasOf(page).boundingBox())?.height, line: (await line.boundingBox())?.height })
+    const A: P3 = [9, 1, 6]
+
+    await page.getByTestId('tool-repeater').click()
+    const p = await pointOf(page, A)
+    const before = await heights()
+    expect(before.line).toBeLessThan(40)
+    for (const delay of [1, 2, 3]) {
+      // 盤面の点を読み直さずに、同じ点を押す
+      await page.mouse.click(p.x, p.y)
+      await expect.poll(() => placedCells(page)).toEqual({ [keyOf(A)]: repeater('west', delay) })
+      await twoFrames(page)
+      expect(await heights(), `遅延 ${delay} の後`).toEqual(before)
+      expect(await pointOf(page, A), '盤面の絵も動かない').toEqual(p)
+    }
+    // 長い文 (範囲の外・置き直し) でも同じ。はみ出しは隠し、全文は title にある
+    const full = '(9, 1, 6) の東向きのリピーターの遅延を 3 にした'
+    await expect(message).toHaveText(full)
+    await expect(message).toHaveAttribute('title', full)
+    expect((await message.boundingBox())?.width).toBeLessThan(width)
+
+    // ── 動かす時: 開始の文から、最初の 1 押しでも変わらない ──
+    await page.getByTestId('btn-start').click()
+    await expect(appRoot(page)).toHaveAttribute('data-player', 'paused')
+    await expect(message).toHaveAttribute('title', '開始した (tick 0)。レバー・ボタン・リピーターを押す・+1 tick・連続')
+    const q = await pointOf(page, A)
+    const running = await heights()
+    expect(running.line).toBe(before.line)
+    for (const delay of ['4', '1']) {
+      await page.mouse.click(q.x, q.y)
+      await expect.poll(async () => propOf(await readCell(page, 'runAt', A), 'delay')).toBe(delay)
+      await expect(message).toHaveText(`tick 0: (9, 1, 6) を押した (遅延 ${delay})`)
+      await twoFrames(page)
+      expect(await heights()).toEqual(running)
+      expect(await pointOf(page, A)).toEqual(q)
+    }
+    expect(log.errors).toEqual([])
+  })
+}
+
+test.describe('タッチ', () => {
+  test.use({ hasTouch: true })
+
+  test('タップで置き、もう一度のタップで遅延が回る (押し始めの知らせは、指でも同じ)。3D でもタップで回る', async ({ page }) => {
+    const log = watchPage(page)
+    await probeWasm(page)
+    await openReady(page)
+    const A: P3 = [6, 1, 7]
+    await page.getByTestId('tool-repeater').tap()
+    const p = await pointOf(page, A)
+    for (const delay of [1, 2, 3]) {
+      await page.touchscreen.tap(p.x, p.y)
+      await expect.poll(() => design(page, A)).toBe(repeater('west', delay))
+      await twoFrames(page)
+      expect(await callsOf(page, 'rse_input')).toBe(delay)
+    }
+    expect(Object.keys(await placedCells(page))).toEqual([keyOf(A)])
+    await page.getByTestId('btn-start').tap()
+    await expect(appRoot(page)).toHaveAttribute('data-player', 'paused')
+    const q = await pointOf(page, A)
+    await page.touchscreen.tap(q.x, q.y)
+    await expect.poll(async () => propOf(await readCell(page, 'runAt', A), 'delay')).toBe('4')
+    expect(log.errors).toEqual([])
+  })
+})
+
+/** 試験のために作った形 (バニラのモデルではない): 床の石は立方体、レバーは低い箱、リピーターは高さ 2/16 の板 */
+const SHAPES = (() => {
+  const box = (from: P3, to: P3) => ({
+    textures: { all: 'block/test' },
+    elements: [{ from, to, faces: Object.fromEntries(['down', 'up', 'north', 'south', 'west', 'east'].map(f => [f, { texture: '#all' }])) }],
+  })
+  return {
+    states: Object.fromEntries(['stone', 'lever', 'repeater'].map(n => [n, { variants: { '': { model: `block/test_${n}` } } }])),
+    models: {
+      'block/test_stone': box([0, 0, 0], [16, 16, 16]),
+      'block/test_lever': box([5, 0, 5], [11, 6, 11]),
+      'block/test_repeater': box([0, 0, 0], [16, 2, 16]),
+    },
+  }
+})()
+
+for (const shapes of [true, false]) {
+  test(`3D で、手前 (南・南西・西) にリピーターのあるレバーの真ん中を押す: ${shapes ? '絵の形がある時は、レバーに当たる (板の上の空中は素通り)' : '簡易表示では、見えている立方体 (手前のリピーター) に当たる'}`, async ({ page }) => {
+    if (shapes) {
+      // 描く側の JSON の取得にだけ、上の形を答える (外へは出ない)。テクスチャは取れないので、単色で描く (data-viewer-assets は partial)
+      const answer = (url: string, json: unknown) => page.route(url, r => r.fulfill({ json, headers: { 'access-control-allow-origin': '*' } }))
+      await answer('**/blocks_states.json', SHAPES.states)
+      await answer('**/blocks_models.json', SHAPES.models)
+    }
+    await openReady(page)
+    await expect(viewer(page)).toHaveAttribute('data-viewer-assets', shapes ? 'partial' : 'solid')
+    const L: P3 = [7, 1, 7]
+    const around: P3[] = [[7, 1, 8], [6, 1, 8], [6, 1, 7]]
+    await page.getByTestId('tool-lever').click()
+    await clickCell(page, L)
+    await page.getByTestId('tool-repeater').click()
+    for (const c of around) await clickCell(page, c)
+    await expect.poll(async () => Object.keys(await placedCells(page)).length).toBe(4)
+    await page.getByTestId('btn-start').click()
+    await expect(appRoot(page)).toHaveAttribute('data-player', 'paused')
+    // レバーの箱の真ん中 (床から 3/16)。窓口の点はマスの中心 (高さ 1/2) なので、その分だけ下げた座標で読む
+    const p = await pointOf(page, [L[0], L[1] + 3 / 16 - 0.5, L[2]])
+    await page.mouse.move(p.x, p.y)
+    await expect(canvasOf(page)).toHaveCSS('cursor', 'pointer')
+    await page.mouse.click(p.x, p.y)
+    const run = async () => ({
+      lever: propOf(await readCell(page, 'runAt', L), 'powered'),
+      turned: (await Promise.all(around.map(c => readCell(page, 'runAt', c)))).filter(s => propOf(s, 'delay') === '2').length,
+    })
+    await expect.poll(run).toEqual(shapes ? { lever: 'true', turned: 0 } : { lever: 'false', turned: 1 })
+    // リピーター自身は、どちらでもマスの中心を押して回せる (奥に押せる物が無ければ、板の上の空中でも当たる)
+    const [S] = around
+    await clickCell(page, S)
+    await expect.poll(async () => Number(propOf(await readCell(page, 'runAt', S), 'delay'))).toBeGreaterThan(1)
+  })
+}
