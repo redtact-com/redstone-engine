@@ -342,6 +342,8 @@ mod tests {
     use std::format;
     #[cfg(feature = "redstone")]
     use std::string::ToString;
+    #[cfg(feature = "redstone")]
+    use std::vec::Vec;
 
     fn parse(text: &str) -> StateId {
         StateId::parse(text).unwrap()
@@ -409,7 +411,15 @@ mod tests {
                 world.get_state(wire).to_string(),
                 "redstone_wire[east=side,north=none,power=15,south=none,west=side]"
             );
-            assert!(world.has_scheduled_tick(button, parse(name).block()));
+            // 戻りの予約は 1 つで、発火は 20 gt か 30 gt 後・優先度は 0 (V09 §4.2 の press の手順 3)。
+            let queued: Vec<_> = world
+                .scheduled_ticks()
+                .iter()
+                .map(|t| (t.pos, t.kind, t.trigger, t.priority))
+                .collect();
+            let priority = rse_core::TickPriority::Normal;
+            let back = (button, parse(name).block(), ticks, priority);
+            assert_eq!(queued, [back], "{name}");
             for t in 1..ticks {
                 assert!(world.tick().is_ok());
                 if t == 5 {
@@ -436,10 +446,12 @@ mod tests {
     #[cfg(feature = "redstone")]
     const SWITCHES: [&str; 3] = ["lever", "stone_button", "oak_button"];
 
-    // 振り分けの撤去の腕: 入ったレバーとボタンを壊すと、撤去フックが自分の 6 隣 → 支えの 6 隣へ NC を出す (V09 §4.1。ボタンも
-    // 同じ。§4.2)。ランプは支えの石の先にあり、素子の 6 隣に入らない。書き込み (フラグ 3) の NC は素子の 6 隣にしか出ないので、
-    // ランプへ届くのは撤去フックの NC だけである (点いた素子を壊すと撤去フックから届くことは V15 §5.5 も書く)。
-    // ピストンの移動 (moved) の時は出さない。切れた素子を壊しても出さない。
+    // 振り分けの撤去の腕: 入ったレバーとボタンを壊すと、撤去フックが自分の 6 隣 → 支えの 6 隣へ NC を出し、書き込みそのものの
+    // NC (フラグ 3。素子の 6 隣だけ) は、その後に出る (V09 §4.1。ボタンも同じ。§4.2)。ランプは 2 つ。西隣のランプは素子の
+    // 6 隣に、支えの石の先のランプは支えの 6 隣だけに入る。NC の届いたランプは消灯を積むので、予約の並びが届いた順になる。
+    // - 入っていて移動でない時は [西隣, 支えの先]。支えの先へ届くのは撤去フックの NC だけである (点いた素子を壊すと撤去フックから
+    //   届くことは V15 §5.5 も書く)。西隣が先なのは、撤去フックが自分の 6 隣から配るからで、書き込みの NC だけなら後になる
+    // - ピストンの移動 (moved) の時と、切れた素子を壊した時は、撤去フックは出さず、書き込みの NC が西隣だけに届く
     #[cfg(feature = "redstone")]
     #[test]
     fn removing_a_powered_switch_reaches_past_its_support() {
@@ -447,18 +459,27 @@ mod tests {
             for (powered, moved) in [(true, false), (true, true), (false, false)] {
                 let case = format!("{name} powered={powered} moved={moved}");
                 let mut world = new_world(Config::default());
-                // 石 (1, 1, 0) の西に付けた素子 (支えは東の隣) と、石の東のランプ。
+                // 石 (1, 1, 0) の西に付けた素子 (支えは東の隣) と、素子の西隣のランプ、石の東のランプ。
                 let (switch, lamp) = (Pos::new(0, 1, 0), Pos::new(2, 1, 0));
+                let near = switch.offset(Dir::West);
                 world.set_state_raw(switch.offset(Dir::East), block::STONE.default_state());
                 let state = format!("{name}[face=wall,facing=west,powered={powered}]");
                 world.set_state_raw(switch, parse(&state));
-                world.set_state_raw(lamp, parse("redstone_lamp[lit=true]"));
-                assert_eq!(world.has_neighbor_signal(lamp), powered, "{case}");
+                for pos in [near, lamp] {
+                    world.set_state_raw(pos, parse("redstone_lamp[lit=true]"));
+                    assert_eq!(world.has_neighbor_signal(pos), powered, "{case} {pos:?}");
+                }
                 assert!(world.remove_block(switch, moved), "{case}");
                 assert_eq!(world.get_state(switch), StateId::AIR, "{case}");
-                // NC の届いたランプは、信号が無いので 4 gt の消灯を積む (V11 §4.1)。
-                let reached = world.has_scheduled_tick(lamp, block::REDSTONE_LAMP);
-                assert_eq!(reached, powered && !moved, "{case}");
+                // NC の届いたランプは、信号が無いので 4 gt の消灯を積む (V11 §4.1)。同じ発火 tick・同じ優先度なので、
+                // 並びは予約順 (= 届いた順) になる。
+                let reached: Vec<Pos> = world.scheduled_ticks().iter().map(|t| t.pos).collect();
+                let order: &[Pos] = if powered && !moved {
+                    &[near, lamp]
+                } else {
+                    &[near]
+                };
+                assert_eq!(reached, order, "{case}");
                 assert!(world.take_status().is_ok(), "{case}");
             }
         }

@@ -797,8 +797,8 @@ impl Lcg {
 }
 
 // 窓口を通した置く・壊す・使うを混ぜた列が、rse-engine を直に呼んだ結果と、入力ごとの状態コード・
-// tick ごとの変化の列・ゲーム時刻まで同じになる。種と回数は固定 (回数は、ボタンとリピーターを置く手と、リピーターを使う手が
-// どれも何度も通るように決めた)。
+// tick ごとの変化の列・ゲーム時刻まで同じになる。種と回数は固定 (回数は、palette の全部の要求が 1 度は置かれ、ボタンと
+// リピーターを置く手と、リピーターを使う手が何度も通るように決めた。どれも下で数える)。
 #[test]
 fn abi_matches_the_engine_with_place_and_break() {
     let palette = [
@@ -814,7 +814,7 @@ fn abi_matches_the_engine_with_place_and_break() {
         // 入った状態の要求 (切れて置かれる。V09 §4.1)。
         "lever[face=floor,facing=north,powered=true]",
         "lever[face=wall,facing=east,powered=true]",
-        // ボタン (石・樫)。入った状態の要求も、レバーと同じく切れて置かれる (V09 §4.1・§4.2)。
+        // ボタン (石・樫)。入った状態の要求も、レバーと同じく切れて置かれる (V09 §3.1・§4.1)。
         "stone_button[face=floor,facing=south]",
         "oak_button[face=wall,facing=north]",
         "stone_button[face=wall,facing=west,powered=true]",
@@ -866,7 +866,12 @@ fn abi_matches_the_engine_with_place_and_break() {
     let mut rng = Lcg(0x5EED_0013);
     let (mut placed, mut placed_powered, mut refused, mut unimplemented) = (0, 0, 0, 0);
     let (mut placed_buttons, mut placed_repeaters, mut turned) = (0, 0, 0);
-    for t in 1..=1600 {
+    let mut placed_requests = std::collections::BTreeSet::new();
+    let delay = StateId(id("repeater") as u16)
+        .block()
+        .prop("delay")
+        .unwrap();
+    for t in 1..=6400 {
         assert_eq!(rse_step(h, 1), direct.tick().0, "tick {t}");
         for _ in 0..rng.below(4) {
             let (x, y, z) = (
@@ -894,8 +899,10 @@ fn abi_matches_the_engine_with_place_and_break() {
             assert_eq!(got, want.status.0, "tick {t} {input:?}");
             let after = direct.get_state(pos);
             if kind == input_kind::USE && before.behavior() == Behavior::Repeater {
-                // 遅延が 1 つ進む (4 の次は 1。V07 §4.14)。
-                turned += usize::from(want.accepted && before != after);
+                // 遅延だけが 1 つ進む (4 の次は 1。V07 §4.14)。ほかのプロパティは変わらない。
+                assert!(want.accepted, "tick {t} {input:?}");
+                assert_eq!(after, before.cycle(delay), "tick {t} {input:?}");
+                turned += 1;
             }
             if kind == input_kind::PLACE && want.accepted {
                 match after.behavior() {
@@ -913,6 +920,9 @@ fn abi_matches_the_engine_with_place_and_break() {
                 }
             }
             if kind == input_kind::PLACE {
+                if want.accepted {
+                    placed_requests.insert(arg);
+                }
                 placed += usize::from(want.accepted);
                 refused += usize::from(!want.accepted);
                 if let Some(&(_, off)) = powered_requests.iter().find(|(on, _)| *on == arg)
@@ -927,8 +937,15 @@ fn abi_matches_the_engine_with_place_and_break() {
         assert_eq!(changes(h).unwrap(), drain(&mut direct), "tick {t}");
         assert_eq!(rse_game_time(h), direct.game_time(), "tick {t}");
     }
-    assert_eq!(rse_game_time(h), 1600);
-    // 列が素通りしていない: 置けた入力も、置けずに 0 を返した入力も、入った状態の要求を切れて置いた入力も通った。
+    assert_eq!(rse_game_time(h), 6400);
+    // 列が素通りしていない: palette の全部の要求が 1 度は置かれた。
+    let missing: Vec<String> = palette
+        .iter()
+        .filter(|state| !placed_requests.contains(*state))
+        .map(|&state| StateId(state as u16).to_string())
+        .collect();
+    assert!(missing.is_empty(), "1 度も置かれない要求: {missing:?}");
+    // 置けた入力も、置けずに 0 を返した入力も、入った状態の要求を切れて置いた入力も通った。
     // 既定の組み立てでは、状態表の種類 (空気・石・レバー・ボタン・ダスト・ランプ・リピーター) は全部に置いた時の規則があるので、
     // UNIMPLEMENTED は立たない。
     // 規則の無い種類で UNIMPLEMENTED が立つことは、族を外した組み立ての試験 (rse-engine の lib.rs) が見る。
