@@ -349,6 +349,9 @@ describe('薄い素子の当たりの高さ (#36): 絵の高さで試し、何�
       const ray = slanted([5.5, 2 * enter - leave, 4], [5.5, leave, 6])
       expect(pickCell(ray, size, at(cell), low), `${enter} → ${leave}`).toEqual(hits ? cell : null)
     }
+    // 盤面の外の低い所から上へ向かい、側面 (z=0 の面の高さ 1.4) から入る光線: 初めのマスに入る所は、光線の始まりでなく側面
+    expect(pickCell(slanted([5.5, 0.2, -3], [5.5, 1.4, 0]), size, at([5, 1, 0]), low)).toBeNull()
+    expect(pickCell(slanted([5.5, 0.2, -3], [5.5, 1.4, 0]), size, at([5, 1, 0]))).toEqual([5, 1, 0])
     // 真下向き: 板を通るので当たり。光線が盤面の中から始まる時も、始まる所から先だけを見る
     expect(pickCell({ origin: [5.5, 8, 5.5], dir: [0, -1, 0] }, size, at(cell), low)).toEqual(cell)
     expect(pickCell({ origin: [5.5, 1.5, 5.5], dir: [0, 1, 0] }, size, at(cell), low)).toBeNull()
@@ -362,18 +365,21 @@ describe('薄い素子の当たりの高さ (#36): 絵の高さで試し、何�
 
   // 床置きのレバーとボタンの絵のある辺り (マスの真ん中の柱)。開始した時の既定のカメラ (45/45・盤面の大きさに合わせた寄り) と、寄った時
   for (const [name, zoom] of [['既定の寄り', 1], ['寄り 1/3', 1 / 3]] as const) {
-    it(`${name}: レバーとボタンの真ん中を押すと、周りの 8 マスのどこにリピーターがあっても、そのレバーとボタンに当たる (1 マス全体の当たりでは、手前のリピーターに当たることがある)`, () => {
+    it(`${name}: レバーとボタンの真ん中を押すと、周りの 8 マスのどこにリピーターがあっても (残りの 7 マスはダスト)、そのレバーとボタンに当たる (1 マス全体の当たりでは、手前のリピーターに当たることがある)`, () => {
       const cam = poseOf(45, 45, size)
       cam.distance *= zoom
+      const around = [[0, 1], [-1, 1], [-1, 0], [1, 0], [1, 1], [1, -1], [0, -1], [-1, -1]] as const
       const wrong: string[] = []
       let pressed = 0
       const stolen: Record<string, number> = {}
       for (const state of [LEVER, BUTTON]) {
         for (let x = 1; x < 15; x++) {
           for (let z = 1; z < 15; z++) {
-            for (const [dx, dz] of [[0, 1], [-1, 1], [-1, 0], [1, 0], [1, 1], [1, -1], [0, -1], [-1, -1]] as const) {
+            for (const [dx, dz] of around) {
               const cell: Cell3 = [x, 1, z]
-              const stateAt = boardOf([[cell, state], [[x + dx, 1, z + dz], REPEATER]])
+              // 残りの 7 マスのダストは素通り (ダストのある普通の回路。どちらの回でも遮らない)
+              const stateAt = boardOf([[cell, state], ...around.map(([ax, az]): [Cell3, string] =>
+                [[x + ax, 1, z + az], ax === dx && az === dz ? REPEATER : WIRE])])
               for (const h of [2 / 16, 3 / 16, 5 / 16, 0.5]) {
                 const c = pointToCanvas([x + 0.5, 1 + h, z + 0.5], W, H, viewMatrixOf(cam, size), projMatrixOf(W / H))
                 if (c === null || c.x < 0 || c.x >= W || c.y < 0 || c.y >= H) continue   // 画面の外
@@ -426,8 +432,9 @@ describe('薄い素子の当たりの高さ (#36): 絵の高さで試し、何�
         for (const h of [0.02, 0.3, 0.6, 0.9]) expect(pick(rayTo(cam, cell, dx, h, dz), alone), `${dx} ${h} ${dz}`).toBe(key(cell))
       }
     }
-    // 板の上の空中は、その奥にあるレバーに当たる (そこに見えているのはレバー)。奥が石なら、1 回目は石で止まり、
-    // 2 回目の 1 マス全体でリピーターに当たる。押す点は、リピーターのマスの上の方を通って、東隣のマスの床の近くへ届く光線
+    // 板の上の空中は、その奥にあるレバーに当たる (ほとんどの所では、そこに見えているのもレバー。トーチの上の端だけは次の試験)。
+    // 奥が石なら、1 回目は石で止まり、2 回目の 1 マス全体でリピーターに当たる。
+    // 押す点は、リピーターのマスの上の方を通って、東隣のマスの床の近くへ届く光線
     const far = rayTo(cam, [8, 1, 8], 0.3, 0.2, 0.5)
     const passed: string[] = []
     pickCell(far, size, (x, y, z) => { passed.push(key([x, y, z])); return null })
@@ -436,6 +443,25 @@ describe('薄い素子の当たりの高さ (#36): 絵の高さで試し、何�
     expect(pick(far, boardOf([[cell, REPEATER], [[8, 1, 8], 'stone']]))).toBe(key(cell))
     // 手前が石なら、どちらでも当たらない (見えない物は押せない)
     expect(pick(rayTo(cam, cell, 0.5, 0.05, 0.5), boardOf([[cell, REPEATER], [[6, 1, 9], 'stone'], [[6, 1, 8], 'stone'], [[7, 1, 9], 'stone']]))).toBeNull()
+  })
+
+  it('トーチの上の端を押すと、奥もリピーターなら (レバーでも) 奥に当たる。トーチの下の方なら手前、奥に押せる物が無ければ、上の端でも手前 (今の決め。板の高さだけを見て、トーチは見ない)', () => {
+    const cam = poseOf(45, 45, size)
+    const cell: Cell3 = [7, 1, 8]
+    /** 東へ流すリピーター (facing=west) の、出力側 (東) の端のトーチの辺り */
+    const torch = (h: number) => rayTo(cam, cell, 13 / 16, h, 0.5)
+    const [top, low] = [torch(7 / 16), torch(4 / 16)]
+    for (const ray of [top, low]) {
+      const passed: string[] = []
+      pickCell(ray, size, (x, y, z) => { passed.push(key([x, y, z])); return null })
+      expect(passed).toContain(key(cell))
+    }
+    for (const [behind, atTop] of [[REPEATER, '8,1,8'], [LEVER, '8,1,8'], [WIRE, key(cell)], ['stone', key(cell)]] as const) {
+      const stateAt = boardOf([[cell, REPEATER], [[8, 1, 8], behind]])
+      expect(pick(top, stateAt), `上の端、奥は ${behind}`).toBe(atTop)
+      expect(pick(low, stateAt), `下の方、奥は ${behind}`).toBe(key(cell))
+    }
+    expect(pick(top, boardOf([[cell, REPEATER]]))).toBe(key(cell))
   })
 
   it('簡易表示 (全部が立方体) では、高さを見ない: 見えている立方体の全体が当たり', () => {

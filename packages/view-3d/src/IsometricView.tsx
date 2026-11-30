@@ -110,8 +110,9 @@ export interface IsometricViewProps {
    * - `start` は押し始めか (#36)。2D の左は、押したまま動かす間も pointermove のたびに呼ぶ (**同じマスでも呼ぶ**)。
    *   pointerdown の 1 回だけが true で、動かす間は、マスが替わっても戻っても false。盤面の外で押して中へ入った時も false のまま
    *   (その押しに押し始めのマスは無い)。1 回の押しで 1 回だけにしたい操作は、true の時だけする。
-   *   右クリックと 3D のクリック・タップは、いつも true。3D は 1 回の押しで 1 回しか呼ばない。2D の右は、左を押したまま右を押すと、
-   *   左の押しの中でも呼ぶ (その後、左の押しは終わったことにして、動かしても呼ばない)。
+   *   右クリックと 3D のクリック・タップは、いつも true。3D は 1 回の押しで 1 回しか呼ばない。2D の右は、左の押しの中でも呼ぶことがある
+   *   (左を押したままの右・タッチの長押し・左を押したままのキーボードの contextmenu)。どれも、その左の押しは終わったことにして、
+   *   動かしても呼ばない。
    *   2D のタッチのピンチ (2 本指) は、1 本目の指の pointerdown で 'left' を true で呼んだ後に、2 本目で始まる
    */
   onBlockClick?: (pos: Pos3, button: 'left' | 'right', start: boolean) => void
@@ -826,7 +827,8 @@ export function IsometricView({
       if (!topDown || !onBlockClick) return
       // マウスの右押しに伴う contextmenu は、離した時に決める (右ドラッグのパンで消さない。#15)
       if (!secondary.menu()) return
-      // 左を押したままの右押し: 消した後に、同じ押しの続き (pointermove) で置き直さない
+      // ここへ来るのは、マウスの右押しに伴わない contextmenu の全部 (左を押したままの右・タッチの長押し・キーボード)。
+      // どれでも左の押しを終える: 消した後に、同じ押しの続き (pointermove) で置き直さない
       isPainting.current = false
       const pos = hitBlock(e.clientX, e.clientY)
       if (pos) onBlockClick(pos, 'right', true)
