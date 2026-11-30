@@ -99,9 +99,8 @@ test('(2) wasm を取れない → failed・読み直す・「エンジン: 失�
   await viewerReady(page)
   await page.getByTestId('tool-lamp').click()
   await clickCell(page, [5, 1, 5])
-  // 文の継ぎ目 (「読み込めなかったなので」) は見ない。理由 (読み込めなかった) と、受けない道具を見る
-  await expect(statusLine(page)).toContainText('エンジンを読み込めなかった')
-  await expect(statusLine(page)).toContainText('ランプを受けない')
+  // 理由 (読み込めなかった) と、受けない道具を 1 つの文で見る (前の文の継ぎ目「読み込めなかったなので」は #31 で直した)
+  await expect(statusLine(page)).toContainText('エンジンを読み込めなかったので、ランプを受けない')
   expect(await readCell(page, 'designAt', [5, 1, 5])).toBeNull()
 
   wasm.open()

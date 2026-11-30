@@ -14,11 +14,12 @@
 | crates/rse-wasm | wasm の窓口 (C ABI)。unsafe はここだけ | rse-engine |
 | crates/rse-cli | native の道具 (fixture の実行器・状態表の書き出し・golden の確かめと書き直し・事象の列の JSON (trace の feature))。serde はここだけ | rse-engine |
 | packages/engine-js | wasm の読み込み・世界のハンドル・変化の窓・状態表 (TS)。窓口の決まりは docs/wasm-abi.md | rse-wasm の出力 (wasm)・rse-cli の出力 (状態表の JSON) |
-| packages/board | 盤面の型と、盤面の値の操作 (範囲・床・道具ごとの置きたい状態・変化の当て方・鍵・名前の一覧)。エンジンに依らない。置く・消すの結果 (ダストの形ほか) はエンジンの入力が決める。エンジンを呼ぶ編集の流れはアプリが持つ。「選ぶ」は今は無い (使う画面が入る時に足す) | なし |
+| packages/board | 盤面の型と、盤面の値の操作 (範囲・床・道具と向きから置きたい状態を作る関数・向きの候補・変化の当て方・鍵・名前の一覧)。エンジンに依らない。置く・消すの結果 (ダストの形ほか) と、選んだ向きに支えがあるか (#31) はエンジンの入力が決める。エンジンを呼ぶ編集の流れはアプリが持つ。PR #2 の方針の編集の「置く・消す・選ぶ」のうち、マスを選ぶ操作は今は無い (使う画面が入る時に足す) | なし |
 | packages/view-3d | 3D の描画と、押した座標の判定 (redstone-sim の packages/viewer を移した。#11)。窓口は blockstate の文字列の盤面 (`board`) と変化の列 (`applyChanges`) で、押せるかはアプリが `pickRole` で渡す。窓口の型 (盤面・変化・押した時の扱い) は board にあり (#14)、view-3d が書き出す型は描く側の物 (`ApplyResult` ほか) だけ | board の型・deepslate。engine-js には依らない |
 | apps/web | アプリ (React + Vite。#15)。機能のパッケージを組み立てる。編集の流れ (src/editor.ts) と再生器 (src/player.ts) も、使い手が apps/web の 1 つの間はここに置く (React を知らない形にし、`subscribe` と `getSnapshot` で画面へ見せる。依存は engine-js と board だけ)。Vite に依る書き方 (`?url`・コードでないファイルの import・`import.meta.env` ほか) は src/engine.ts だけ (packages は Vite に依らない。19 §2.6。tools/browser-typecheck.test.ts が repo の全部の TS で見張る)。e2e が読むテスト用の窓口 (src/testHook.ts の `window.__rseTest`。#19) は読む関数 4 つだけ (描く側の画面の点・設計図・動かす盤面の写し・描く側の盤面) で、置く・壊す・数える口を持たず、時計を読まない。本番の束にも入る。下の「19 から外した所」 | packages/* |
 | conformance/fixtures | 正解の fixture。出どころを SOURCES.md に書く | — |
 | conformance/golden.tsv | 順序の指紋 (golden。#33)。全 fixture の毎 tick の指紋と状態の要約を 1 つのファイルに持つ (§6)。rse-cli の golden write が書く | — |
+| conformance/pending-probes.json | [要実機] の台帳 (§5) | — |
 
 - 名前に minecraft・redsim・mc-tick を入れない (docs/ip-policy.md §3)。
 - 生成物 (wasm・状態表の JSON) は追跡しない。ビルドの時に作る。
@@ -98,7 +99,18 @@ rse-java → rse-core → rse-blocks-*  ┐
 
 - 挙動の典拠は redstone-sim の docs/vanilla。コメントでは「V06 §4.3」と書く (V01〜V19 は docs/vanilla/01〜19)。クラスとメソッドは、コードのコメントでは「Class.method」、docs では「Class#method」。
 - Java の字面を写さない (docs/ip-policy.md)。書く役はデコンパイルの出力を読まない。
-- 仮に置いた所は `UNVERIFIED` の印を付け、PR の本文に書く。
+- 仮に置いた所は `UNVERIFIED` の印を付け、PR の本文に書く (19 §7.6。#30)。
+  - メモの [要実機] を読みで最もありそうな側に倒した所は、注に `UNVERIFIED(V01-§2.4)` の形の印を付け、[要実機] の台帳 (conformance/pending-probes.json) に 1 件 1 行で足す。
+    欄は memo (節)・at (印のあるコードのファイル)・item (内容)・interim (仮の実装)・probes (メモのプローブの表の名前のまま。付録の物は付録の表。無ければ空)・answer (答えの fixture。出るまで null)・simCommit (写した時の redstone-sim の commit)。
+  - 節は、典拠の書き方 (V01 §2.4) の空白を - にした形。付録は見出しの番号のまま (`V09-§A.7`・`V17-§A.1.5`・`V05-§D`)。
+    memo には、仮の実装が倒した主張のある節を書く ([要実機] の字が別の節 (§8 のプローブの表ほか) にあってもよい)。
+  - 印と行は、鍵 (memo と at) で引き合う。同じ鍵の印は 1 つのファイルにいくつあってもよい (1 つの [要実機] を何か所かで使う時)。
+    同じ節の別の [要実機] は、枝番で分ける (2 つ目から `V09-§5#2`・`V09-§5#3`。印と memo の両方に付ける)。
+  - 印の鍵と、答えの出ていない行は 1 対 1。台帳に新しく足すのは、コードに印を付ける [要実機] だけ (#28 の決め事 6)。
+    答えが出たら、answer に fixture の道筋を書いて印を消し、行は消さない。メモの [要実機] の直しは、redstone-sim に issue で頼む
+    (19 §7.6 の最後の文は同じ PR で直すとするが、メモは別の repo にある)。
+  - メモの [要実機] でない仮置き (手元で測る前の見積もりほか) は `UNVERIFIED:` の形で、台帳に入れない。この形の注に、メモの [要実機] (`[要実機]`・`[要実機: §8 P3]` ほか) を書かない。
+  - tools/unverified-ledger.test.ts が、印の鍵と行の 1 対 1・節の書き方・印の形・台帳の JSON の形を見る (印を探すのはコードのファイルの注だけ)。
 - コメントと docs は日本語で書く。
 
 ## 6. ビルドと確かめ方
@@ -137,7 +149,7 @@ rse-java → rse-core → rse-blocks-*  ┐
   画面の確かめは描けたかどうか (pngjs で画素を数える。基準画像は使わない) だけにする。期待は fixture の blocks と expect から作る。
   時計の回数・trap・編集の世界の読み込み (`rse_load`) の例外は、init script で wasm の書き出しを包んで数える・起こす。
   wasm の取得の失敗と、取得を止めるのは page.route。どちらもアプリに数える口や壊す口を足さない。
-- `.github/pr-assets` の 1 ファイルは 2 MB まで (tools/repo-size.test.ts)。消すと過去の PR の画像が壊れるので、後から減らせない。
+- 追跡ファイルの 1 つの大きさは、`.github/pr-assets` が 2 MB・crates/ が 128 KB・conformance/ が 512 KB まで (tools/repo-size.test.ts。上限の理由もそこに書いた。#30)。pr-assets は、消すと過去の PR の画像が壊れるので、後から減らせない。
 
 ## 7. PR の決まり
 
