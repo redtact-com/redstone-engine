@@ -1052,7 +1052,7 @@ mod tests {
     }
 
     // 下からの形状更新は、運ばれた状態で支えを判定する。世界の今の真下は読まない (V06 §4.6)。
-    // 2 つが食い違うのは、積んだ更新が走る前に真下がまた書き換わった時 (V04 §5.5)。
+    // 2 つが食い違うのは、真下を書いてから、その書き込みの上への形状更新が走るまでの間に、真下がまた書き換わった時 (V06 §4.6)。
     #[test]
     fn shape_update_from_below_uses_the_carried_state() {
         const LINE: &str = "redstone_wire[east=side,north=none,power=0,south=none,west=side]";
@@ -1084,6 +1084,8 @@ mod tests {
             line,
             "支える状態が運ばれたら、世界の真下が空気でも残る"
         );
+        let rb = block::REDSTONE_BLOCK.default_state();
+        assert_eq!(update_shape(&lv, wire, line, Dir::Down, rb), line);
         // 2 件目 (空気) で消える。
         assert_eq!(
             update_shape(&lv, wire, line, Dir::Down, StateId::AIR),
@@ -1313,6 +1315,44 @@ mod tests {
         assert!(!lv.has_neighbor_signal(lamp));
         // ランプは石の先にあり、ダストの隣ではない。届いたのは手順 6 の NC である。
         assert_eq!(lv.scheduled_tick_count(), 1);
+    }
+
+    // 隣のダストの値 (V06 §4.10): 上りを切るのは真上の導体だけ、上りを読むのは横が導体の時だけ。面の支え・満杯・legacy solid・
+    // 空気でないことでは決まらない (リピーターとコンパレーターは下面で支えるが導体でない。レッドストーンブロックは 6 面とも)。
+    #[test]
+    fn only_conductors_cover_and_carry_the_climb() {
+        for (name, conducts) in [
+            ("air", false),
+            ("stone", true),
+            ("redstone_lamp", true),
+            ("redstone_block", false),
+            ("repeater", false),
+            ("comparator", false),
+            ("lever[face=ceiling]", false),
+        ] {
+            let (low, east) = (p(0, 1, 0), p(1, 1, 0));
+            let power = |n| block::REDSTONE_WIRE.default_state().with_value(POWER, n);
+            // 真上: 導体なら、東の石の上の 10 を読まない。
+            let mut lv = level();
+            put(&mut lv, east, stone());
+            put(&mut lv, east.offset(Dir::Up), power(10));
+            put(&mut lv, low.offset(Dir::Up), parse(name));
+            assert_eq!(
+                incoming_wire_signal(&lv, low),
+                if conducts { 0 } else { 9 },
+                "真上 {name}"
+            );
+            // 横: 導体なら上の 10、導体でなければ下の 5。
+            let mut lv = level();
+            put(&mut lv, east, parse(name));
+            put(&mut lv, east.offset(Dir::Up), power(10));
+            put(&mut lv, east.offset(Dir::Down), power(5));
+            assert_eq!(
+                incoming_wire_signal(&lv, low),
+                if conducts { 9 } else { 4 },
+                "横 {name}"
+            );
+        }
     }
 
     // 使うの手順 6 は「接続の有無が変わった方向の横が導体なら」(V06 §4.16)。レッドストーンブロックは面を支えるが導体ではないので、

@@ -33,8 +33,8 @@
   blob の列は、その時の `git rev-parse origin/develop:<path>` の先頭 7 桁である。写しが元と同じかは、`git hash-object <ファイル>` と比べて確かめられる。
 - 1.21.1 の 18 本は、1.21.1 の実機ハーネスで撮った。dust-cross-powering と redstone-block-static は、26.3 のオラクルで撮った
   (redstone-sim#449。1.21.1 の物と、blocks・inputs・expect は同じ)。lever-wire-lamp と lamp-off-delay は、26.3 のオラクル (redstone-sim#440) で撮り直すと、expect は文字列まで同じだった。26.3 の正解として使う。
-- attenuation-15-16・instant-wire・stone-button と、リピーター系の 13 本は、26.3 で撮り直していない。redstone-sim の docs/vanilla の V19 §6.6 で「そのまま使える」群 (A1) に入っているので、
-  #28 の決め事 3 のとおり、1.21.1 の写しで合否を決める。同じ名前の 26.3 の写し (redstone-sim のオラクル O3) が入ったら替える (#28 の PR 9)。
+- attenuation-15-16・instant-wire・stone-button と、リピーター系の 13 本は、1.21.1 の写しのままである。redstone-sim の docs/vanilla の V19 §6.6 で「そのまま使える」群 (A1) に入っているので、
+  #28 の決め事 3 のとおり、1.21.1 の写しで合否を決める。同じ名前の 26.3 の写しは redstone-sim の conformance/26.3 にあり (9112b2d。1.21.1 との差は 16 本とも 0)、#28 の PR 9 で替える。
 
 ## 決まり
 

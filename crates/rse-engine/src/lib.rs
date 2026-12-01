@@ -1220,11 +1220,14 @@ mod tests {
     }
 
     // 信号と、置く入力の 2 つを除いた 9 つの口は、直に呼んでも何も出さない (V08 §4.3.2・§2.4)。族の Bench でなく、配る版の腕を見る。
-    // 移動の引数のある 3 つは真と偽の両方で呼ぶので、12 通り。1 つごとに新しい世界で、予約順のカウンター・変化の列・状態コード・
-    // 答えを見る。盤面は 3 つ:
+    // 移動の引数のある 3 つは真と偽の両方で呼ぶので、12 通り。ほかの引数 (NC の送り元・SU の相手・設置の前の状態・間接のフラグと
+    // 残り回数・イベントの 2 つの値) は、1 通りの中で回す。1 つごとに新しい世界で、予約順のカウンター・変化の列・待っているブロック
+    // イベントの数・状態コード・答えを見る。trace ありの組み立てでは、更新の記録が 1 件も増えないことも見る。盤面は 4 つ:
     // (a) そのマスは空気。周り 24 マスが、点いたまま受電していないランプ (NC が届けば消灯を積む)。
     // (b) そのマスは空気。6 隣が、そのマスに付いたレバー (SU が届けば支えを失って消える)。
     // (c) そのマスは RB。6 隣が、消えたまま受電しているランプ (NC が届けばその場で点く)。
+    // (d) そのマスは空気。水平の 4 隣が、腕の無いコンパレーター (CU・NC・SU のどれが届いても UNIMPLEMENTED が立つ)。コンパレーターの
+    //     腕が入る時 (#45 の PR 11) に替える。
     #[cfg(feature = "redstone")]
     #[test]
     fn redstone_block_hooks_send_nothing() {
@@ -1235,32 +1238,49 @@ mod tests {
             UpdateFlags::ALL,
         );
         type Call<'a> = (&'a str, &'a dyn Fn(&mut World));
+        let kinds = || (0..rse_core::state::BLOCK_COUNT as u16).map(|b| BlockId(b).default_state());
         let calls: [Call<'_>; 12] = [
-            ("設置", &|w| Engine::on_place(w, spot, rb, none, false)),
+            ("設置", &|w| {
+                for old in kinds() {
+                    Engine::on_place(w, spot, rb, old, false);
+                }
+            }),
             ("設置 (移動)", &|w| {
-                Engine::on_place(w, spot, rb, none, true)
+                for old in kinds() {
+                    Engine::on_place(w, spot, rb, old, true);
+                }
             }),
             ("撤去", &|w| Engine::on_remove(w, spot, rb, false)),
             ("撤去 (移動)", &|w| Engine::on_remove(w, spot, rb, true)),
             ("置いた後", &|w| Engine::set_placed_by(w, spot, rb)),
             ("間接", &|w| {
-                Engine::update_indirect_shapes(w, spot, rb, flags, 8)
+                for (f, left) in [(3, 8), (10, 511), (2, 511), (2, 0)] {
+                    Engine::update_indirect_shapes(w, spot, rb, UpdateFlags(f), left);
+                }
             }),
             ("NC", &|w| {
-                Engine::neighbor_changed(w, spot, rb, block::STONE, None, false)
+                for src in kinds() {
+                    Engine::neighbor_changed(w, spot, rb, src.block(), None, false);
+                }
             }),
             ("NC (移動)", &|w| {
-                Engine::neighbor_changed(w, spot, rb, block::STONE, None, true)
+                for src in kinds() {
+                    Engine::neighbor_changed(w, spot, rb, src.block(), None, true);
+                }
             }),
             ("SU", &|w| {
-                for d in Dir::ALL {
-                    let same = Engine::update_shape(w, spot, rb, d, spot.offset(d), none);
-                    assert_eq!(same, rb);
+                for other in kinds() {
+                    for d in Dir::ALL {
+                        let same = Engine::update_shape(w, spot, rb, d, spot.offset(d), other);
+                        assert_eq!(same, rb);
+                    }
                 }
             }),
             ("予約", &|w| Engine::scheduled_tick(w, spot, rb)),
             ("イベント", &|w| {
-                assert!(!Engine::block_event(w, spot, rb, 0, 0))
+                for (a, b) in [(0, 0), (1, 0), (0, 1)] {
+                    assert!(!Engine::block_event(w, spot, rb, a, b));
+                }
             }),
             ("使う", &|w| assert!(!Engine::use_block(w, spot, rb))),
         ];
@@ -1291,24 +1311,33 @@ mod tests {
                         };
                         world.set_state_raw(near, parse(&format!("lever[{props}]")));
                     }
-                    _ => {
+                    2 => {
                         world.set_state_raw(near, parse("redstone_lamp[lit=false]"));
                     }
+                    _ if Dir::HORIZONTAL.contains(&a) => {
+                        world.set_state_raw(near, block::COMPARATOR.default_state());
+                    }
+                    _ => {}
                 }
             }
             world.drain_changes();
             world
         };
-        for kind in 0..3 {
+        for kind in 0..4 {
             for (what, call) in calls {
                 let mut world = board(kind);
+                #[cfg(feature = "trace")]
+                world.take_trace();
                 call(&mut world);
+                #[cfg(feature = "trace")]
+                assert!(world.trace().is_empty(), "{kind} {what}");
+                assert_eq!(world.pending_block_events(), 0, "{kind} {what}");
                 assert_eq!(world.sub_tick(), 0, "{kind} {what}");
                 assert!(world.drain_changes().is_empty(), "{kind} {what}");
                 assert!(world.take_status().is_ok(), "{kind} {what}");
             }
         }
-        // 見張りに歯があること: (a) は NC 1 件で予約を積み、(b) は SU 1 件で消え、(c) は NC 1 件で点く。
+        // 見張りに歯があること: (a) は NC 1 件で予約を積み、(b) は SU 1 件で消え、(c) は NC 1 件で点き、(d) は CU 1 件で UNIMPLEMENTED が立つ。
         let near = spot.offset(Dir::East);
         let mut world = board(0);
         world.neighbor_changed(near, block::STONE, None);
@@ -1319,6 +1348,9 @@ mod tests {
         let mut world = board(2);
         world.neighbor_changed(near, block::STONE, None);
         assert_eq!(world.drain_changes().len(), 1);
+        let mut world = board(3);
+        world.update_neighbour_for_output_signal(spot, block::REDSTONE_BLOCK);
+        assert_eq!(world.take_status(), Status::UNIMPLEMENTED);
     }
 
     // 族を外した組み立て: レッドストーンブロックは状態表に行があるが、振る舞いの腕が無い。ダイオードの族があっても無くても、

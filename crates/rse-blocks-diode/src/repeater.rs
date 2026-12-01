@@ -442,6 +442,7 @@ mod tests {
             (None, High, VeryHigh),
             (ahead("south"), High, VeryHigh),
             (Some("stone".into()), High, VeryHigh),
+            (Some("redstone_block".into()), High, VeryHigh),
             (ahead("north"), ExtremelyHigh, ExtremelyHigh),
             (ahead("east"), ExtremelyHigh, ExtremelyHigh),
             (ahead("west"), ExtremelyHigh, ExtremelyHigh),

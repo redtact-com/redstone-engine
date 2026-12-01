@@ -1663,11 +1663,105 @@ mod repeaters {
                         assert!(world.tick().is_ok());
                     }
                     assert_eq!(world.sub_tick(), 0);
+                    // 上のダストは、下りでつながって曲がっている (斜めの通知。V06 §4.7)。下のダストも、RB から 15 を受ける。
+                    let bent = wire(dz != 0, dx != 0, dz != 0, dx != 0, 15);
+                    assert_eq!(at(&world, Pos::new(3, 2, 3)), bent, "{dust:?}");
+                    assert!(at(&world, dust).contains("power=15"), "{dust:?}");
                     cases += 1;
                 }
             }
         }
         assert_eq!(cases, 16);
+    }
+
+    // 配る版の盤面で: RB のマスへは置けず、RB は隣・上・下が何でも置けて、時刻が進んでも 15 を出し、石を強く充電しない (V08 §4.3.1・§2.4)。
+    // 手元の 26.3 でも、この 4 つの手順は同じ (コミットした正解はまだ無い)。
+    #[test]
+    fn redstone_block_is_constant_and_unconditional() {
+        let rb = Pos::new(1, 1, 1);
+        let p = |x, y, z| Pos::new(x, y, z);
+        // 断り: RB のマスへは何も置けない。使っても何も起きない (上がダストでも)。
+        let mut world = floored(5);
+        placed(&mut world, rb, "redstone_block");
+        placed(&mut world, p(1, 2, 1), "redstone_wire");
+        for text in [
+            "stone",
+            "redstone_wire",
+            "redstone_lamp",
+            "repeater",
+            "redstone_block",
+        ] {
+            assert_eq!(place(&mut world, rb, text), REFUSED, "{text}");
+            assert_eq!(at(&world, rb), "redstone_block");
+        }
+        assert_eq!(
+            world.input(InputSection::A, Input::Use { pos: rb }),
+            REFUSED
+        );
+        // どこにも置ける: RB の隣と上・給電されたマス・ダストの上・リピーターの上。隣り合っても 15 のまま。
+        placed(&mut world, p(2, 1, 1), "redstone_block");
+        placed(&mut world, p(2, 2, 1), "redstone_block");
+        placed(&mut world, p(3, 1, 3), "redstone_wire");
+        placed(&mut world, p(3, 2, 3), "redstone_block");
+        placed(&mut world, p(0, 1, 3), "repeater");
+        placed(&mut world, p(0, 2, 3), "redstone_block");
+        assert_eq!(at(&world, p(3, 1, 3)), wire(true, true, true, true, 15));
+        for spot in [p(3, 1, 1), p(0, 1, 1), p(2, 1, 0), p(2, 3, 1), p(1, 1, 0)] {
+            placed(&mut world, spot, "redstone_lamp");
+            assert_eq!(at(&world, spot), LAMP_ON, "{spot:?}");
+        }
+        // 時刻が進んでも同じ: リピーターは点いたまま、後から置いたダストは 15、ランプは点いて置かれる。壊すと、12 + 2 と 12 + 4 に消える。
+        let mut world = floored(5);
+        placed(&mut world, rb, "redstone_block");
+        placed(&mut world, p(2, 1, 1), "repeater[facing=west]");
+        (0..12).for_each(|_| assert!(world.tick().is_ok()));
+        placed(&mut world, p(1, 1, 2), "redstone_wire");
+        placed(&mut world, p(1, 2, 1), "redstone_lamp");
+        assert_eq!(at(&world, p(1, 1, 2)), wire(true, false, true, false, 15));
+        assert_eq!(at(&world, p(1, 2, 1)), LAMP_ON);
+        assert_eq!((world.scheduled_tick_count(), world.sub_tick()), (0, 1));
+        broke(&mut world, rb);
+        let due: Vec<_> = world
+            .scheduled_ticks()
+            .iter()
+            .map(|t| (t.pos, t.trigger))
+            .collect();
+        assert_eq!(due, [(p(2, 1, 1), 14), (p(1, 2, 1), 16)]);
+        // 石を強く充電しない: 石の先のランプ・ダスト・リピーターは受電しない。
+        let mut world = floored(5);
+        placed(&mut world, rb, "redstone_block");
+        placed(&mut world, p(2, 1, 1), "stone");
+        placed(&mut world, p(3, 1, 1), "redstone_lamp");
+        placed(&mut world, p(2, 1, 2), "redstone_wire");
+        placed(&mut world, p(2, 1, 0), "repeater[facing=south]");
+        placed(&mut world, p(1, 2, 1), "redstone_lamp");
+        placed(&mut world, p(1, 3, 1), "redstone_lamp");
+        assert_eq!(
+            (at(&world, p(3, 1, 1)), at(&world, p(1, 3, 1))),
+            (LAMP_OFF.into(), LAMP_OFF.into())
+        );
+        assert_eq!(at(&world, p(2, 1, 2)), wire(true, true, true, true, 0));
+        assert_eq!(world.sub_tick(), 0);
+    }
+
+    // 斜めの通知の下向き (V06 §4.7): 真上が RB のダストの横の石に、ダストを載せると、下のダストが up でつながる。4 方向。手元の 26.3 でも同じ。
+    #[test]
+    fn a_wire_below_a_redstone_block_is_notified_diagonally() {
+        for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+            let mut world = floored(7);
+            placed(&mut world, Pos::new(3, 1, 3), "redstone_wire");
+            placed(&mut world, Pos::new(3, 2, 3), "redstone_block");
+            placed(&mut world, Pos::new(3 + dx, 1, 3 + dz), "stone");
+            placed(&mut world, Pos::new(3 + dx, 2, 3 + dz), "redstone_wire");
+            let side = |x, z| match (x, z) == (dx, dz) {
+                true => "up",
+                _ if (x, z) == (-dx, -dz) => "side",
+                _ => "none",
+            };
+            let (e, n, s, w) = (side(1, 0), side(0, -1), side(0, 1), side(-1, 0));
+            let expect = format!("redstone_wire[east={e},north={n},power=15,south={s},west={w}]");
+            assert_eq!(at(&world, Pos::new(3, 1, 3)), expect);
+        }
     }
 
     // 下の試験と同じことを、レッドストーンブロックで。4 手 (RB (1,1,1) → リピーター west (3,1,1) → ダスト (2,1,1) → リピーター north (1,1,2))。
