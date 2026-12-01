@@ -22,7 +22,10 @@
 //! - 素子が世界ごとに持つ状態 (ダストの「評価中」の印。境目では偽)
 //! - 次の L4 を待つ空の暗さの入力。境目で残りうるが、与える口が窓口にも実行器にも無い。口が入る PR で、今の値と違う時だけ
 //!   1 行を足す
-//! - 取り出していない状態コード
+//! - 読み出しの側に残る物: 取り出していない状態コード・取り出していない変化の列 (19 §3.8)・上限で最初に捨てた更新の座標
+//!   ([`Level::first_dropped_update`])・trace の事象の列。世界の続きには効かない
+//! - 格子の覆う範囲。書いて消したマスの分も縮まず、枠 (1 辺 256 セクション。エンジンの決めで、実機には無い) を超える書き込みの
+//!   成否にだけ効く。入れるか、空のセクションを畳むかは、書き出しと読み込みを入れる段で決める (20 §6.1 の RT0)
 //! - BE と乱数。入る段で足す
 
 use crate::level::Level;
@@ -154,31 +157,41 @@ mod tests {
             max_ticks_per_tick: 7,
             block_event_safety: Some(3),
         });
-        // 欄の取り違えが出るように、x・y・z が全部違う 2 点にする。
-        let (a, b) = (Pos::new(1, 2, -3), Pos::new(2, 0, 4));
+        // 欄の取り違えが出るように、x・y・z が全部違う 3 点にする (c は全部負)。
+        let (a, b, c) = (Pos::new(1, 2, -3), Pos::new(2, 0, 4), Pos::new(-5, -3, -6));
         lv.set_state_raw(a, lit_lamp());
         lv.set_state_raw(b, STONE.default_state());
+        lv.set_state_raw(c, STONE.default_state());
         lv.set_sky_darken(4);
         lv.tick();
         // 今の相の表では時計とゲーム時刻がいつも同じ値なので、違う値を入れて見分ける。
         lv.clock = 8;
         lv.schedule_tick(a, REDSTONE_LAMP, 4, TickPriority::Normal);
         lv.schedule_tick(b, REDSTONE_LAMP, 2, TickPriority::High);
+        // 期限切れ (発火 tick がゲーム時刻以下) の予約も書く。
+        lv.schedule_tick(c, REDSTONE_LAMP, -3, TickPriority::Low);
+        // 配る順 (積んだ順)。x・y・z・A・B のどの昇順とも違い、同じ位置の 2 件も両方書く。
         lv.block_event(a, REDSTONE_LAMP, 1, 2);
-        lv.block_event(b, REDSTONE_LAMP, 0, 5);
+        lv.block_event(a, REDSTONE_LAMP, -1, 7);
+        lv.block_event(b, REDSTONE_LAMP, 0, -5);
+        lv.block_event(c, STONE, 1, 2);
         // 次の L4 を待つ入力は書かない (冒頭の「入れない物」)。
         lv.set_sky_darken(9);
         let whole = text(&lv);
         assert_eq!(
             whole,
-            "2,0,4 stone\n\
+            "-5,-3,-6 stone\n\
+             2,0,4 stone\n\
              1,2,-3 redstone_lamp[lit=true]\n\
-             time 1 clock 8 sky 4 sub 2\n\
+             time 1 clock 8 sky 4 sub 3\n\
              config -32 64 9 7 3\n\
+             tick -5,-3,-6 redstone_lamp -2 1 2\n\
              tick 2,0,4 redstone_lamp 3 -1 1\n\
              tick 1,2,-3 redstone_lamp 5 0 0\n\
              event 1,2,-3 redstone_lamp 1 2\n\
-             event 2,0,4 redstone_lamp 0 5\n"
+             event 1,2,-3 redstone_lamp -1 7\n\
+             event 2,0,4 redstone_lamp 0 -5\n\
+             event -5,-3,-6 stone 1 2\n"
         );
         assert_eq!(lv.state_summary(), hash_of(&whole));
         // 重複で捨てた予約も予約順のカウンターを進める (V02 §3.6)。予約の中身が同じでも、要約が変わる。
