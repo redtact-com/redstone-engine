@@ -915,11 +915,14 @@ mod tests {
             run_json(&base.replace("BLOCKS", blocks).replace("INPUTS", inputs))
         };
         let err = with(
-            r#"[{"pos":[0,0,0],"block":"comparator"},{"pos":[0,1,0],"block":"piston"}]"#,
+            r#"[{"pos":[0,0,0],"block":"no_such_block"},
+                {"pos":[0,1,0],"block":"another_unknown"},
+                {"pos":[0,2,0],"block":"no_such_block"}]"#,
             "[]",
         )
         .unwrap_err();
-        assert_eq!(err, "状態表に無いブロック: comparator, piston");
+        // 名前は出た順に並べ、重なりは 1 回 (名前順と逆に並べた盤面で見る)。
+        assert_eq!(err, "状態表に無いブロック: no_such_block, another_unknown");
         let err = with("[]", r#"[{"tick":0,"pos":[0,0,0],"action":"place"}]"#).unwrap_err();
         assert_eq!(err, "対応していない入力: place");
         assert!(with("[]", "[]").unwrap().passed());
