@@ -377,6 +377,107 @@ fn breaking_runs_the_removal_hooks() {
     assert_eq!(out, REFUSED);
 }
 
+// ---- レッドストーンブロック (V08 §4.3) ----
+
+/// 盤面 (更新なしで置いた世界) の、空気でない全マスへ NC を 1 件ずつ送り、何も変わらないこと (静止点)。
+fn poke_everything(world: &mut World, cells: &[(i32, i32, i32, &str)]) {
+    world.drain_changes();
+    for &(x, y, z, _) in cells {
+        world.neighbor_changed(
+            Pos::new(x, y, z),
+            rse_engine::rse_core::state::block::STONE,
+            None,
+        );
+    }
+    assert!(world.take_status().is_ok());
+    assert!(world.drain_changes().is_empty());
+    assert_eq!(world.sub_tick(), 0);
+}
+
+const CROSS_15: &str = "redstone_wire[east=side,north=side,power=15,south=side,west=side]";
+const LAMP_ON: &str = "redstone_lamp[lit=true]";
+const LAMP_OFF: &str = "redstone_lamp[lit=false]";
+
+// A1 の 2 本の盤面。fixture は入力が無く、読み込みは更新を出さないので、fixture だけでは信号の値を見ない。ここでは、同じ盤面の
+// 全マスへ NC を送っても変わらないことと、名前だけを頼んで順に置いても同じ盤面になることを見る (V08 §4.3・V06 §4.3・§4.8)。
+// 手で書いた表は、写した JSON と字で比べる。
+#[test]
+fn a1_redstone_block_boards_are_fixed_points_and_can_be_built_by_hand() {
+    let cross: &[(i32, i32, i32, &str)] = &[
+        (0, 0, 0, "redstone_block"),
+        (0, 1, 0, CROSS_15),
+        (1, 1, 0, LAMP_ON),
+        (-1, 1, 0, LAMP_ON),
+        (0, 1, -1, LAMP_ON),
+        (0, 1, 1, LAMP_ON),
+        (0, 2, 0, LAMP_OFF),
+        (4, 0, 0, LAMP_ON),
+        (
+            4,
+            1,
+            0,
+            "redstone_wire[east=side,north=none,power=15,south=none,west=side]",
+        ),
+        (5, 1, 0, "redstone_block"),
+        (4, 2, 0, LAMP_OFF),
+    ];
+    let line: Vec<String> = [15, 14, 13]
+        .map(|p| wire(false, true, false, true, p))
+        .into();
+    let row: &[(i32, i32, i32, &str)] = &[
+        (0, 0, 0, "stone"),
+        (1, 0, 0, "stone"),
+        (2, 0, 0, "stone"),
+        (3, 0, 0, "stone"),
+        (4, 0, 0, "stone"),
+        (0, 1, 0, "redstone_block"),
+        (1, 1, 0, &line[0]),
+        (2, 1, 0, &line[1]),
+        (3, 1, 0, &line[2]),
+        (4, 1, 0, LAMP_ON),
+    ];
+    for (cells, json) in [
+        (
+            cross,
+            include_str!("../../../conformance/fixtures/dust-cross-powering.json"),
+        ),
+        (
+            row,
+            include_str!("../../../conformance/fixtures/redstone-block-static.json"),
+        ),
+    ] {
+        // 手で書いた盤面は、写した fixture の初めの盤面と同じ (字で比べる。この crate は JSON を読まない)。入力も期待も無い。
+        let text: String = json.split_whitespace().collect();
+        let blocks: Vec<String> = cells
+            .iter()
+            .map(|(x, y, z, state)| format!(r#"{{"pos":[{x},{y},{z}],"block":"{state}"}}"#))
+            .collect();
+        let head = format!(
+            r#""blocks":[{}],"inputs":[],"expect":[],"#,
+            blocks.join(",")
+        );
+        assert!(text.contains(&head), "{head}");
+        let mut loaded = rse_engine::new_world(Config::default());
+        for &(x, y, z, text) in cells {
+            assert!(loaded.set_state_raw(Pos::new(x, y, z), parse(text)));
+        }
+        poke_everything(&mut loaded, cells);
+        // 書いてある順に、名前だけを頼んで置く。
+        let mut built = rse_engine::new_world(Config::default());
+        for &(x, y, z, text) in cells {
+            placed(
+                &mut built,
+                Pos::new(x, y, z),
+                text.split('[').next().unwrap(),
+            );
+        }
+        for &(x, y, z, text) in cells {
+            assert_eq!(at(&built, Pos::new(x, y, z)), text, "({x}, {y}, {z})");
+        }
+        assert_eq!(built.sub_tick(), 0);
+    }
+}
+
 // ---- 性質の試験 ----
 //
 // 主張: 次の範囲の盤面では、置く・壊すをどんな順で何回入れても、最後の盤面は「どのマスに何があるか」だけで決まる。
@@ -1175,6 +1276,7 @@ mod repeaters {
     }
 
     /// 乱数の手を `steps` 回、`layers` 層 (y=1 から) の盤面へ入れる。壊す 2/8・使う 3/8 (どのマスにも)・置く 3/8。
+    /// `blocks` が 0 でなければ、置く手の 1/`blocks` をレッドストーンブロックにする (0 なら乱数を余分に引かない)。
     /// 元の世界には全部の手を入れ、列には、変化の列が空でなかった手だけを足す (アプリの「通った手」と同じ決まり)。
     /// 変化が空だった手の前後で、予約の列・予約順のカウンター・時計が同じことも、1 手ごとに見る (この決まりの土台)。
     fn random_history(
@@ -1182,6 +1284,7 @@ mod repeaters {
         steps: usize,
         layers: u64,
         tally: &mut Tally,
+        blocks: u64,
     ) -> (World, Vec<Move>) {
         let mut world = floored(SIZE);
         let mut passed = Vec::new();
@@ -1191,6 +1294,9 @@ mod repeaters {
             let m = match rng.below(8) {
                 0 | 1 => Move::Break(pos),
                 2..=4 => Move::Use(pos),
+                _ if blocks > 0 && rng.below(blocks) == 0 => {
+                    Move::Place(pos, "redstone_block".into())
+                }
                 _ => Move::Place(pos, random_request(rng)),
             };
             let before = (
@@ -1232,7 +1338,7 @@ mod repeaters {
             let mut rng = Lcg(seed);
             let mut tally = Tally::default();
             for case in 0..2000 {
-                let (mut world, passed) = random_history(&mut rng, 48, layers, &mut tally);
+                let (mut world, passed) = random_history(&mut rng, 48, layers, &mut tally, 0);
                 let mut rebuilt = replay(&passed);
                 assert_eq!(world.game_time(), 0);
                 assert_eq!(
@@ -1249,6 +1355,50 @@ mod repeaters {
         }
     }
 
+    // R1 のレッドストーンブロック入り (置く手の 1/5)。編集の間にも信号を出す素子があり、予約を持って終わる本が多い。
+    // 各層の初めの 150 本は、settled で読み直した世界とも比べる: 違いが出るのは、予約があるか、予約順のカウンターが 0 でない時と同じ。
+    #[test]
+    fn replayed_moves_rebuild_the_same_world_with_redstone_blocks() {
+        for (layers, seed) in [(1, 0x5EED_0049), (2, 0x5EED_0249)] {
+            let mut rng = Lcg(seed);
+            let mut tally = Tally::default();
+            let (mut settled, mut blocks) = (0, 0);
+            for case in 0..2000 {
+                let (mut world, passed) = random_history(&mut rng, 48, layers, &mut tally, 5);
+                let mut rebuilt = replay(&passed);
+                assert_eq!(world.game_time(), 0);
+                blocks += passed
+                    .iter()
+                    .filter(|m| matches!(m, Move::Place(_, text) if text == "redstone_block"))
+                    .count();
+                if case < 150 {
+                    let mut loaded = floored(SIZE);
+                    for (x, z) in cells() {
+                        for y in 1..=3 {
+                            let pos = Pos::new(x, y, z);
+                            assert!(loaded.set_state_raw(pos, world.get_state(pos)));
+                        }
+                    }
+                    loaded.drain_changes();
+                    let moved = world.scheduled_tick_count() > 0 || world.sub_tick() != 0;
+                    let differs = first_difference(&mut replay(&passed), &mut loaded).is_some();
+                    assert_eq!(differs, moved, "{layers} 層の履歴 {case}: {passed:?}");
+                    settled += usize::from(differs);
+                }
+                assert_eq!(
+                    first_difference(&mut world, &mut rebuilt),
+                    None,
+                    "{layers} 層の履歴 {case}: {passed:?}"
+                );
+            }
+            // 素通りしていない: 通った RB を置く手・空だった手・使う手・予約を持つ本・予約の最大の件数・settled と違った本。
+            assert!(blocks > 4_000, "{layers} 層: {blocks}");
+            assert!(tally.empty > 40_000 && tally.uses > 1_000, "{tally:?}");
+            assert!(tally.queued > 300 && tally.longest >= 3, "{tally:?}");
+            assert!(settled > 15, "{layers} 層: {settled}");
+        }
+    }
+
     // R1 の試験に歯があること: 入れ直す側を壊すと割れる (アプリの 3 つの変異と同じ壊し方)。
     // 「settled で読む」は、最後の盤面の文字列を更新なしで置く (予約と予約順のカウンターを運ばない)。
     #[test]
@@ -1257,7 +1407,7 @@ mod repeaters {
         let mut tally = Tally::default();
         let (mut settled, mut no_use, mut with_use, mut reversed) = (0, 0, 0, 0);
         for _ in 0..300 {
-            let (world, passed) = random_history(&mut rng, 48, 1, &mut tally);
+            let (world, passed) = random_history(&mut rng, 48, 1, &mut tally, 0);
             // settled
             let mut loaded = floored(SIZE);
             for (x, z) in cells() {
@@ -1327,8 +1477,8 @@ mod repeaters {
     // 西のレバー → ダスト → ランプ → 南のレバーの順だと、ダストが東西の直線のうちにランプが点き、後でダストが角に曲がっても、
     // 指さなくなったランプは点いたまま残る (形だけの変化は形状更新で、ランプへ近隣更新が届かない。V06 §4.6・§5.3)。
     // ランプ → 南のレバー → ダスト → 西のレバーの順だと、ダストは初めから角で、ランプは消えたまま。
-    // V06 §5.3 の実機の記録は 1.21.1 (dust-reshape-stale-target)。26.3 でも、この 2 つの手順で同じになった
-    // (手元の記録。redstone-engine#52 の本文の束 c。fixture にはしていない)。
+    // 実機の記録は 1.21.1 (dust-reshape-stale-target。V06 §5.3)。手元の 26.3 でも、この 2 つの手順で同じになった
+    // (V06 §8 P3 の (2)。コミットした fixture はまだ無い)。
     // redstone-engine#45 の PR 13 の fixture (hand-order-*) とは別の 4 マス。
     #[test]
     fn r3_four_cells_whose_board_depends_on_the_order() {
@@ -1366,7 +1516,8 @@ mod repeaters {
             (0..8).for_each(|_| assert!(world.tick().is_ok()));
             assert_eq!(whole(world).0, before);
         }
-        // レバーを使うのを全部の後に回すと、この順でも消えたまま (26.3 では、置く 24 順 × 使う順 2 通りの全部が消えたまま)。
+        // レバーを使うのを全部の後に回すと、この順でも消えたまま (手元の 26.3 では、置く 24 順 × 使う順 2 通りの全部が
+        // 消えたまま。V06 §8 P3 の (2))。
         let late = [
             put(west, LEVER_OFF),
             put(dust, "redstone_wire"),
@@ -1418,6 +1569,127 @@ mod repeaters {
         let (a, b) = (replay(&stone_first), replay(&dust_first));
         assert_eq!((at(&a, p), at(&b, p)), (dot, cross));
         assert_eq!((a.sub_tick(), b.sub_tick()), (0, 0));
+    }
+
+    // R2 のレッドストーンブロック版: 盤面は同じで、予約だけが割れる。番号の合計 (予約順のカウンター) は、どちらの順でも 1
+    // (余分な NC が届けば、捨てられる予約が番号を使って 2 以上になる)。4 向き。
+    #[test]
+    fn redstone_block_and_repeater_schedule_by_the_order() {
+        let pos = Pos::new(2, 1, 2);
+        for (facing, rb) in [
+            ("north", Pos::new(2, 1, 1)),
+            ("south", Pos::new(2, 1, 3)),
+            ("west", Pos::new(1, 1, 2)),
+            ("east", Pos::new(3, 1, 2)),
+        ] {
+            let a = Move::Place(rb, "redstone_block".into());
+            let b = Move::Place(pos, format!("repeater[facing={facing}]"));
+            let (mut first, mut second) = (replay(&[a.clone(), b.clone()]), replay(&[b, a]));
+            assert_eq!(whole(&first).0, whole(&second).0);
+            assert_eq!(queue(&first), [(pos, 1, TickPriority::Normal)]);
+            assert_eq!(queue(&second), [(pos, 2, TickPriority::High)]);
+            assert_eq!((first.sub_tick(), second.sub_tick()), (1, 1), "{facing}");
+            let on = format!("repeater[delay=1,facing={facing},locked=false,powered=true]");
+            assert!(first.tick().is_ok() && second.tick().is_ok());
+            assert_eq!(
+                (at(&first, pos), at(&second, pos)),
+                (on.clone(), repeater(facing, 1))
+            );
+            assert!(second.tick().is_ok());
+            assert_eq!(at(&second, pos), on);
+        }
+    }
+
+    // R3 のレッドストーンブロック版: 使う手が無くても、置く順で盤面が割れる 4 マス。RB (0,1,0)・ダスト (1,1,0)・ランプ (2,1,0)・RB (1,1,1)。
+    // 南の RB を最後に置く 6 順だけ、ダストが東西の線のうちに点いたランプが、点いたまま残る (形だけの変化は形状更新で、ランプへ
+    // 近隣更新が届かない。V06 §4.6・§5.3)。どの順でも予約は 0 で、そのまま変わらない。手元の 26.3 でも 24 順とも同じ (コミットした正解はまだ無い)。
+    #[test]
+    fn r3_with_redstone_blocks_the_board_depends_on_the_order() {
+        let cells = [
+            (Pos::new(0, 1, 0), "redstone_block"),
+            (Pos::new(1, 1, 0), "redstone_wire"),
+            (Pos::new(2, 1, 0), "redstone_lamp"),
+            (Pos::new(1, 1, 1), "redstone_block"),
+        ];
+        let corner = wire(false, false, true, true, 15);
+        let mut lit = 0;
+        for code in 0..256 {
+            let order = [0, 2, 4, 6].map(|shift| code >> shift & 3);
+            if (0..4).any(|i| !order.contains(&i)) {
+                continue;
+            }
+            let mut world = floored(SIZE);
+            for i in order {
+                placed(&mut world, cells[i].0, cells[i].1);
+            }
+            let last = order[3] == 3;
+            for _ in 0..8 {
+                let lamp = format!("redstone_lamp[lit={last}]");
+                assert_eq!(at(&world, cells[2].0), lamp, "{order:?}");
+                assert_eq!(at(&world, cells[1].0), corner, "{order:?}");
+                assert!(world.tick().is_ok());
+            }
+            assert_eq!(world.sub_tick(), 0, "{order:?}");
+            lit += usize::from(last);
+        }
+        assert_eq!(lit, 6);
+    }
+
+    // 角の確認 (V06 §4.14 の手順 3 の 2) の、盤面に出る形: RB の上のダストが、RB の横に置かれたダストへ下りでつながって曲がっても、
+    // 横のランプへ近隣更新が届かず、点いたまま残る (横が導体なら、真上のダストの周りへ届いて消える)。ランプを最後に置けば消えたまま。
+    // 曲がる向き 8 通り。手元の 26.3 でも同じ (コミットした正解はまだ無い)。
+    #[test]
+    fn corner_check_around_a_redstone_block_leaves_the_lamp_lit() {
+        let sides = [(0, -1), (0, 1), (-1, 0), (1, 0)];
+        let mut cases = 0;
+        for (dx, dz) in sides {
+            for (lx, lz) in sides.into_iter().filter(|(x, z)| x * dx + z * dz == 0) {
+                for lamp_last in [false, true] {
+                    let mut world = floored(7);
+                    placed(&mut world, Pos::new(3, 1, 3), "redstone_block");
+                    placed(&mut world, Pos::new(3, 2, 3), "redstone_wire");
+                    let lamp = Pos::new(3 + lx, 2, 3 + lz);
+                    let dust = Pos::new(3 + dx, 1, 3 + dz);
+                    if !lamp_last {
+                        placed(&mut world, lamp, "redstone_lamp");
+                    }
+                    placed(&mut world, dust, "redstone_wire");
+                    if lamp_last {
+                        placed(&mut world, lamp, "redstone_lamp");
+                    }
+                    for _ in 0..8 {
+                        let expect = format!("redstone_lamp[lit={}]", !lamp_last);
+                        assert_eq!(at(&world, lamp), expect, "{dust:?} {lamp:?}");
+                        assert!(world.tick().is_ok());
+                    }
+                    assert_eq!(world.sub_tick(), 0);
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 16);
+    }
+
+    // 下の試験と同じことを、レッドストーンブロックで。4 手 (RB (1,1,1) → リピーター west (3,1,1) → ダスト (2,1,1) → リピーター north (1,1,2))。
+    #[test]
+    fn schedule_numbers_around_a_wire_placed_beside_a_redstone_block() {
+        let moves = [
+            Move::Place(Pos::new(1, 1, 1), "redstone_block".into()),
+            Move::Place(Pos::new(3, 1, 1), "repeater[facing=west]".into()),
+            Move::Place(Pos::new(2, 1, 1), "redstone_wire".into()),
+            Move::Place(Pos::new(1, 1, 2), "repeater[facing=north]".into()),
+        ];
+        let world = replay(&moves);
+        let ticks = world.scheduled_ticks();
+        let sub = |pos: Pos| ticks.iter().find(|t| t.pos == pos).unwrap().sub;
+        assert_eq!(ticks.len(), 2, "{ticks:?}");
+        assert_eq!(
+            sub(Pos::new(1, 1, 2)) - sub(Pos::new(3, 1, 1)),
+            1,
+            "{ticks:?}"
+        );
+        // 合計も、積んだ 2 つの分だけ。手元の 26.3 でも差 1・合計 2 (コミットした正解はまだ無い。V06 §4.14 の [要実機])。
+        assert_eq!(world.sub_tick(), 2);
     }
 
     // 受電した所に置いたダストの、外側の近隣更新 (V06 §4.14 の落とし穴) は、盤面には出ないが、予約の番号の差に出る。

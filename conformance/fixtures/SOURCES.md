@@ -1,6 +1,7 @@
 # fixture の出どころ
 
-ここの fixture は、redtact-com/redstone-sim の実機ハーネス (tools/mc-harness) が実機から撮った物を、**中身を変えずに**写した物である。
+ここの fixture は、redtact-com/redstone-sim の実機ハーネス (tools/mc-harness) か、26.3 のオラクル (tools/gt-oracle) が実機から撮った物を、
+**中身を変えずに**写した物である。
 こちらが測ったデータなので、自由に置ける (docs/ip-policy.md §1)。
 
 | ファイル | 写した元 (redstone-sim) | 元の commit | 撮った版 | 写した時の元の blob | 見ている所 |
@@ -23,11 +24,15 @@
 | repeater-nc-own-tick.json | packages/sim/test/fixtures/repeater-nc-own-tick.json | 87215d9 | 1.21.1 | fa99443 | リピーターの予約が走る t4 に、優先度 -3 のリピーターの前方更新が先に届く。実行待ちの予約がある間は積まないので、二重の予約は残らず、t7 に消える |
 | repeater-pulse-train-101.json | packages/sim/test/fixtures/repeater-pulse-train-101.json | 7694c30 | 1.21.1 | c69031e | 背中合わせのリピーター 2 段と 3 段に、2 gt 刻みの 101 (t2・t4・t6・t8) を入れる。優先度 -3 の点灯が、最後の段の自分の OFF (-2) より先に走り、最後の段が 111 に伸びる |
 | short-pulse-repeater.json | packages/sim/test/fixtures/short-pulse-repeater.json | efc4357 | 1.21.1 | e14233c | 1 gt のパルス (t2・t3) を遅延 1 のリピーターが 2 gt に整える (t4 に点き、t6 に消える) |
+| dust-cross-powering.json | conformance/26.3/dust-cross-powering.json | 9112b2d | 26.3 | 3c6dba8 | レッドストーンブロックの上の十字のダスト (15) と、横のレッドストーンブロックで点いた直線のダスト。横と真下のランプは点き、真上のランプは点かない。入力が無く、事象は 0 件。信号の値は見ない (placement.rs の a1_redstone_block_boards_… が、この blocks を手で組んで見る) |
+| redstone-block-static.json | conformance/26.3/redstone-block-static.json | 9112b2d | 26.3 | cfb4bc4 | レッドストーンブロックから伸びたダスト 3 本 (15・14・13) と、点いたままのランプ。入力が無く、事象は 0 件。信号の値は見ない (placement.rs の a1_redstone_block_boards_… が、この blocks を手で組んで見る) |
 
 - 写した時の redstone-sim の develop は、lever-wire-lamp と lamp-off-delay が 69cdfc1、attenuation-15-16 と instant-wire が 90454ed (#29)、stone-button も 90454ed (#34)、
-  リピーター系の 13 本 (dust-block-repeater から下) が 72cf4c5 (#35)。
+  リピーター系の 13 本 (dust-block-repeater から short-pulse-repeater まで) が 72cf4c5 (#35)、dust-cross-powering と redstone-block-static が
+  9112b2d (#49)。
   blob の列は、その時の `git rev-parse origin/develop:<path>` の先頭 7 桁である。写しが元と同じかは、`git hash-object <ファイル>` と比べて確かめられる。
-- どれも 1.21.1 の実機で撮った。lever-wire-lamp と lamp-off-delay は、26.3 のオラクル (redstone-sim#440) で撮り直すと、expect は文字列まで同じだった。26.3 の正解として使う。
+- 1.21.1 の 18 本は、1.21.1 の実機ハーネスで撮った。dust-cross-powering と redstone-block-static は、26.3 のオラクルで撮った
+  (redstone-sim#449。1.21.1 の物と、blocks・inputs・expect は同じ)。lever-wire-lamp と lamp-off-delay は、26.3 のオラクル (redstone-sim#440) で撮り直すと、expect は文字列まで同じだった。26.3 の正解として使う。
 - attenuation-15-16・instant-wire・stone-button と、リピーター系の 13 本は、26.3 で撮り直していない。redstone-sim の docs/vanilla の V19 §6.6 で「そのまま使える」群 (A1) に入っているので、
   #28 の決め事 3 のとおり、1.21.1 の写しで合否を決める。同じ名前の 26.3 の写し (redstone-sim のオラクル O3) が入ったら替える (#28 の PR 9)。
 

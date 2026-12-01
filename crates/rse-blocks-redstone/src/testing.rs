@@ -2,9 +2,9 @@
 //!
 //! 族は rse-engine に依存できない (依存の向きが逆になる) ので、族だけで動かすための最小の振り分けをここに持つ。
 //! 配る版の振り分けは rse-engine にある。ここはテストの時だけ組まれる。
-//! 届いた NC (受け手と送り元) と、その時の予約の数を記録する。
+//! 届いた NC (受け手と送り元) と、その時の予約の数、届いた SU を記録する。
 
-use crate::{RedstoneRules, RedstoneState, attached, button, lamp, lever, wire};
+use crate::{RedstoneRules, RedstoneState, attached, button, lamp, lever, redstone_block, wire};
 use rse_core::state::{block, flag};
 use rse_core::{
     Behavior, BlockId, Config, Dir, Level, Orientation, Placement, Pos, Rules, StateId, UpdateFlags,
@@ -17,6 +17,8 @@ pub struct Bench {
     pub nc_log: Vec<(Pos, BlockId)>,
     /// NC が届いた時の、入れ物にあるブロックの予約の数 (`nc_log` と同じ並び)。予約を積む時と、更新を配る時の前後を見る。
     pub ticks_at_nc: Vec<usize>,
+    /// 届いた SU。(受け手, 受け手から見た相手の向き, その時までに届いた NC の数)。
+    pub su_log: Vec<(Pos, Dir, usize)>,
 }
 
 impl RedstoneRules for Bench {
@@ -55,6 +57,8 @@ impl Rules for Bench {
         _other_pos: Pos,
         other: StateId,
     ) -> StateId {
+        let seen = lv.rules.nc_log.len();
+        lv.rules.su_log.push((pos, dir, seen));
         match state.behavior() {
             Behavior::Wire => wire::update_shape(lv, pos, state, dir, other),
             Behavior::Lever | Behavior::Button => attached::update_shape(lv, pos, state, dir),
@@ -109,7 +113,7 @@ impl Rules for Bench {
         }
     }
 
-    // 配る版の振り分け (rse-engine の Engine) と同じ形の match。族の 4 素子と、プロパティを持たない材料
+    // 配る版の振り分け (rse-engine の Engine) と同じ形の match。族の 5 素子と、プロパティを持たない材料
     // (Inert のうち状態が 1 つの物) だけを置く。空気は置かない。ほかは規則が無い。
     fn placement_state(lv: &Level<Self>, pos: Pos, requested: StateId) -> Placement {
         match requested.behavior() {
@@ -120,27 +124,29 @@ impl Rules for Bench {
                 Placement::State(attached::placement_state(requested))
             }
             Behavior::Lamp => Placement::State(lamp::placement_state(lv, pos)),
+            Behavior::RedstoneBlock => Placement::State(requested),
             _ => Placement::Unimplemented,
         }
     }
 
-    // rse-engine と同じ: 材料とランプは支えの条件を持たない。規則の無い種類は置く手順から届かず、届いたら置かない側に倒す。
+    // rse-engine と同じ: 材料とランプとレッドストーンブロックは支えの条件を持たない。規則の無い種類は置く手順から届かず、届いたら置かない側に倒す。
     fn can_survive(lv: &Level<Self>, pos: Pos, state: StateId) -> bool {
         match state.behavior() {
-            Behavior::Inert | Behavior::Lamp => true,
+            Behavior::Inert | Behavior::Lamp | Behavior::RedstoneBlock => true,
             Behavior::Wire => wire::can_survive(lv, pos),
             Behavior::Lever | Behavior::Button => attached::can_survive(lv, pos, state),
             _ => false,
         }
     }
 
-    // 族の 4 素子と石は、置いた後のフックを持たない (V04 §4.13 の表)。
+    // 族の 5 素子と石は、置いた後のフックを持たない (V04 §4.13 の表)。
     fn set_placed_by(_lv: &mut Level<Self>, _pos: Pos, _state: StateId) {}
 
     fn signal(lv: &Level<Self>, pos: Pos, state: StateId, dir: Dir) -> i32 {
         match state.behavior() {
             Behavior::Wire => wire::signal(lv, pos, state, dir),
             Behavior::Lever | Behavior::Button => attached::signal(state),
+            Behavior::RedstoneBlock => redstone_block::signal(),
             _ => 0,
         }
     }
@@ -149,6 +155,7 @@ impl Rules for Bench {
         match state.behavior() {
             Behavior::Wire => wire::direct_signal(lv, pos, state, dir),
             Behavior::Lever | Behavior::Button => attached::direct_signal(state, dir),
+            Behavior::RedstoneBlock => redstone_block::direct_signal(),
             _ => 0,
         }
     }

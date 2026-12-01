@@ -1,4 +1,4 @@
-//! 手で書いた状態表 (縦切りの 5 種と、リピーター・ボタン 2 種・コンパレーター)。
+//! 手で書いた状態表 (縦切りの 5 種と、リピーター・ボタン 2 種・コンパレーター・レッドストーンブロック)。
 //!
 //! 後の PR で、生成器 (19 §3.1 の「生成の手順」) の出力に置き換える。表の形 ([`BlockDef`]) は、欄を足す時の
 //! ほかは変えない。足した欄は 1 つで、ダストの接続先の規則 (`wire`。#32) である。
@@ -12,6 +12,7 @@
 //!   ボタンは、その表に無い。当たり判定が無い (V09 §3.6) ので、同じ節の求め方 (支えの形は当たり判定の形で、空なら
 //!   どの面も空) で、18 個とも偽になる。
 //!   リピーターとコンパレーターの値は V07 §3.4 の表のとおり (下の `DIODE_SUPPORT`)。
+//!   レッドストーンブロックは、石と同じく 6 面 × 3 種とも支える (V08 §4.3.1・V05 §4.7.5)。
 //! - ダストの接続先の規則は V06 §4.1 の表のとおり。上書きを持つのはダスト・リピーター・オブザーバーだけで、
 //!   ほかは既定 (信号源なら、向きのある問い合わせに真)。
 
@@ -68,7 +69,7 @@ const DIODE_SUPPORT: u32 = support::bit(Dir::Down, SupportType::Full)
     | support::bit(Dir::Down, SupportType::Rigid);
 
 /// ブロックの一覧。添字が BlockId になる。番号はエンジンの内部だけの物で、実機の ID とは合わせない (19 §3.1)。
-pub const BLOCKS: [BlockDef; 9] = [
+pub const BLOCKS: [BlockDef; 10] = [
     // 空気。置き換えられる (V05 §4.7.1)。
     BlockDef {
         name: "air",
@@ -223,6 +224,18 @@ pub const BLOCKS: [BlockDef; 9] = [
         behavior: Behavior::Comparator,
         flags: flag::SIGNAL_SOURCE | flag::HAS_BE,
         support: DIODE_SUPPORT,
+        wire: WireConnect::Source,
+    },
+    // レッドストーンブロック。1 状態 (プロパティ無し。V08 §3.1)。
+    // 当たり判定は 1 ブロックの立方体で、legacy solid も真、6 面とも支える (V08 §4.3.1・V05 §4.7.5) が、導体ではない
+    // (登録で常に偽。V05 §4.4.2)。信号源なので、ダストは 4 方向ともつながる (既定の規則。V06 §4.1)。BE もアナログ出力も無い。
+    BlockDef {
+        name: "redstone_block",
+        props: &[],
+        default: &[],
+        behavior: Behavior::RedstoneBlock,
+        flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,
+        support: support::ALL,
         wire: WireConnect::Source,
     },
 ];
