@@ -225,9 +225,7 @@ mod tests {
         for pos in [a, c, b] {
             lv.set_state_raw(pos, comparator);
         }
-        lv.block_entity_mut(b)
-            .unwrap()
-            .clone_from(&BlockEntity::Comparator { output: -2 });
+        *lv.block_entity_mut(b).unwrap() = BlockEntity::Comparator { output: -2 };
         // 状態は石で、表に BE が残った形。
         lv.set_state_raw(d, STONE.default_state());
         lv.block_entities
