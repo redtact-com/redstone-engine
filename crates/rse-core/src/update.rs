@@ -375,6 +375,14 @@ impl<R: Rules> Level<R> {
     /// CU を出す (V04 §4.8。Level.updateNeighbourForOutputSignal)。
     /// 北・東・南・西の順に、隣がコンパレーターならそこへ、隣が導体ならもう 1 マス先のコンパレーターへ届ける。
     /// 積んだ時点の状態を持たせる。コンパレーターの向きは見ない。
+    ///
+    /// - 1 方向ずつ「隣を読む → 積む」を繰り返す。最外では 1 件を積むたびに連鎖を回し切る (V04 §4.3 の手順 6・§4.4) ので、
+    ///   次の方向の隣は、前の方向の連鎖が終わった後の世界で読む。4 方向を先に読み集めない。
+    /// - 読み込まれていないチャンクを飛ばす段 (手順 2) は持たない。エンジンの世界に読み込みの区別が無く、格子の外は空気と読む。
+    ///
+    /// UNVERIFIED: 送り元 `src` は、呼び元が渡した物を、読み直さず・差し替えずにそのまま積む。V04 §4.8 は届け先だけを書き、
+    /// 送り元を書いていない (redstone-sim#454 の「CU の送り元」が入ったら、そちらを典拠にして印を消す)。
+    /// 受け手のコンパレーターは送り元を読まない (V07 §4.6) ので、効くのは記録 (trace) だけ。
     pub fn update_neighbour_for_output_signal(&mut self, pos: Pos, src: BlockId) {
         for dir in Dir::HORIZONTAL {
             let near = pos.offset(dir);
@@ -393,7 +401,7 @@ impl<R: Rules> Level<R> {
 
     /// CU を受け手 1 つへ届ける。積んだ時点の状態を持たせた NC と同じ形で、向きの文脈は無し・ピストンで動いたかは偽
     /// (V04 §4.8)。trace は、これを CU として記録する。
-    pub(crate) fn output_signal_changed(&mut self, state: StateId, pos: Pos, src: BlockId) {
+    fn output_signal_changed(&mut self, state: StateId, pos: Pos, src: BlockId) {
         self.add_update(Update::Full {
             state,
             pos,
@@ -415,8 +423,9 @@ impl<R: Rules> Level<R> {
 mod tests {
     use super::*;
     use crate::level::Config;
+    use crate::state::STATE_COUNT;
     use crate::state::block;
-    use crate::testing::{Act, Ev, level, level_with, lit_lamp};
+    use crate::testing::{Act, Ev, Probe, comparators, level, level_with, lit_lamp};
     use rse_java::Dir::*;
 
     const P: Pos = Pos::new(0, 0, 0);
@@ -583,16 +592,18 @@ mod tests {
             Pos::new(30, 0, 0),
             Pos::new(40, 0, 0),
         );
-        for pos in [a, b, d] {
+        for pos in [a, b] {
             lv.set_state_raw(pos, lamp);
         }
+        // CU は、届け先の判定を通して d のコンパレーターへ届く。
+        lv.set_state_raw(d, comparator());
         lv.rules.on_nc.insert(
             P,
             vec![
                 Act::UpdateNeighbors(c, block::REDSTONE_LAMP),
                 Act::NcWithState(lit_lamp(), a),
                 Act::Nc(b, block::REDSTONE_LAMP),
-                Act::Cu(lit_lamp(), d),
+                Act::Cu(d.offset(West), block::STONE),
             ],
         );
         lv.neighbor_changed(P, block::STONE, None);
@@ -609,9 +620,9 @@ mod tests {
             })
             .collect();
         assert_eq!(receivers, expect);
-        // 状態を持たせた NC と CU は、積んだ時の状態 (点いたランプ) で呼ばれる。
+        // 状態を持たせた NC は、積んだ時の状態 (点いたランプ) で呼ばれる。
         assert!(lv.rules.log.contains(&Ev::NcState {
-            pos: d,
+            pos: a,
             state: lit_lamp()
         }));
     }
@@ -787,16 +798,285 @@ mod tests {
         }));
     }
 
-    // CU は北・東・南・西の順。直接のコンパレーターか、導体 1 個越しのコンパレーターにだけ届く (V04 §4.8)。
-    // 縦切りの表にコンパレーターは無いので、届け先が無いことだけを確かめる。
-    #[test]
-    fn output_signal_update_reaches_nothing_without_comparators() {
-        let mut lv = level();
-        let stone = block::STONE.default_state();
-        for d in Dir::HORIZONTAL {
-            lv.set_state_raw(P.offset(d), stone);
-        }
+    // ここから CU (V04 §4.8)。P が「変わったブロック」の位置。試験用の Rules は NC を受けても何もしないので、仕込みの無い所では
+    // 届いた受け手だけが記録に残る。
+
+    fn comparator() -> StateId {
+        block::COMPARATOR.default_state()
+    }
+
+    fn stone() -> StateId {
+        block::STONE.default_state()
+    }
+
+    /// P から `dir` の方向に `state` を置く。`through` なら、石を 1 つ挟んだ先に置く。置いた位置を返す。
+    fn put_beside(lv: &mut Level<Probe>, dir: Dir, through: bool, state: StateId) -> Pos {
+        let near = P.offset(dir);
+        let at = if through {
+            lv.set_state_raw(near, stone());
+            near.offset(dir)
+        } else {
+            near
+        };
+        lv.set_state_raw(at, state);
+        at
+    }
+
+    /// P から CU を出し (最外)、届いた位置を順に返す。
+    fn cu_receivers(lv: &mut Level<Probe>) -> Vec<Pos> {
         lv.update_neighbour_for_output_signal(P, block::STONE);
-        assert_eq!(lv.rules.log, []);
+        nc_receivers(&lv.rules.log)
+    }
+
+    // 届くのは水平の 4 方向だけ。上下へは、直接のコンパレーターにも、導体越しのコンパレーターにも届かない。
+    #[test]
+    fn cu_goes_to_the_four_horizontal_sides_only() {
+        for through in [false, true] {
+            let mut lv = level();
+            let around = Dir::ALL.map(|dir| (dir, put_beside(&mut lv, dir, through, comparator())));
+            let got = cu_receivers(&mut lv);
+            for (dir, at) in around {
+                let expect = usize::from(!matches!(dir, Up | Down));
+                let count = got.iter().filter(|p| **p == at).count();
+                assert_eq!(count, expect, "{dir:?} 導体越し {through}");
+            }
+            assert_eq!(got.len(), 4, "導体越し {through}");
+            assert!(lv.take_status().is_ok());
+        }
+    }
+
+    // 北・東・南・西の順 (V04 §7.2 の 4)。直接と導体越しのどの混ざり方でも、方向の順のまま (直接を先に回さない)。
+    #[test]
+    fn cu_visits_north_east_south_west() {
+        for mask in 0..16 {
+            let mut lv = level();
+            let mut expect = Vec::new();
+            for (i, dir) in [North, East, South, West].into_iter().enumerate() {
+                expect.push(put_beside(&mut lv, dir, mask >> i & 1 == 1, comparator()));
+            }
+            assert_eq!(cu_receivers(&mut lv), expect, "導体越しの方向 {mask:04b}");
+        }
+    }
+
+    // 届く相手はコンパレーターだけ。表の全部の状態を、直接と導体越しの相手にして見る。届け先が無ければ何も起きない。
+    #[test]
+    fn cu_reaches_comparators_only() {
+        let mut reached = 0;
+        for s in 0..STATE_COUNT as u16 {
+            let state = StateId(s);
+            for through in [false, true] {
+                let mut lv = level();
+                let at = put_beside(&mut lv, East, through, state);
+                let expect = if state.block() == block::COMPARATOR {
+                    reached += 1;
+                    vec![at]
+                } else {
+                    vec![]
+                };
+                assert_eq!(cu_receivers(&mut lv), expect, "{state} 導体越し {through}");
+            }
+        }
+        assert_eq!(reached, 16 * 2);
+    }
+
+    // 導体越しは 1 マスだけ。間が導体の時だけ越える (表の全部の状態で、導体の印と同じ)。コンパレーターは導体でないので、
+    // 隣のコンパレーターの先へは届かない。導体 2 個越しと、導体の横・上・下のコンパレーターにも届かない。
+    #[test]
+    fn cu_passes_exactly_one_conductor() {
+        let (near, far) = (P.offset(East), P.offset(East).offset(East));
+        for s in 0..STATE_COUNT as u16 {
+            let between = StateId(s);
+            let mut lv = level();
+            lv.set_state_raw(near, between);
+            lv.set_state_raw(far, comparator());
+            let expect = if between.block() == block::COMPARATOR {
+                vec![near]
+            } else if between.is_conductor() {
+                vec![far]
+            } else {
+                vec![]
+            };
+            assert_eq!(cu_receivers(&mut lv), expect, "{between}");
+        }
+        for dir in Dir::HORIZONTAL {
+            let mut lv = level();
+            let (one, two) = (P.offset(dir), P.offset(dir).offset(dir));
+            lv.set_state_raw(one, stone());
+            lv.set_state_raw(two, stone());
+            lv.set_state_raw(two.offset(dir), comparator());
+            for side in Dir::ALL {
+                if side != dir && side != dir.opposite() {
+                    lv.set_state_raw(one.offset(side), comparator());
+                }
+            }
+            assert_eq!(cu_receivers(&mut lv), [], "{dir:?}");
+        }
+    }
+
+    // コンパレーターの向きは見ない (V04 §4.8・V07 §4.11)。モードも点灯も見ない。16 状態が、4 方向のどこにあっても、
+    // 直接でも導体越しでも届く。
+    #[test]
+    fn cu_ignores_the_state_of_the_comparator() {
+        for state in comparators() {
+            for dir in Dir::HORIZONTAL {
+                for through in [false, true] {
+                    let mut lv = level();
+                    let at = put_beside(&mut lv, dir, through, state);
+                    assert_eq!(
+                        cu_receivers(&mut lv),
+                        [at],
+                        "{state} {dir:?} 導体越し {through}"
+                    );
+                }
+            }
+        }
+    }
+
+    // 積んだ時点の状態で呼ぶ (V04 §4.8・§5.6)。1 つの NC の中で CU を積み、その後に受け手を別の状態・石・空気に替えても、
+    // 積んだ時の状態で届く (壊されていても呼ばれる)。CU は、その NC が戻った後に走る。
+    // コンパレーターを書くので、BE の席が UNIMPLEMENTED を立てる。状態コードは見ない。
+    #[test]
+    fn cu_carries_the_state_at_the_time_it_was_queued() {
+        let queued = StateId::parse("comparator[facing=east,mode=subtract,powered=true]").unwrap();
+        let start = Pos::new(0, 5, 0);
+        for through in [false, true] {
+            for later in [comparator(), stone(), StateId::AIR] {
+                let mut lv = level();
+                let at = put_beside(&mut lv, North, through, queued);
+                lv.rules.on_nc.insert(
+                    start,
+                    vec![
+                        Act::Cu(P, block::STONE),
+                        Act::Set(at, later, UpdateFlags::SKIP_ALL_SIDEEFFECTS),
+                        Act::Mark("替えた後"),
+                    ],
+                );
+                lv.neighbor_changed(start, block::STONE, None);
+                assert_eq!(
+                    lv.rules.log,
+                    [
+                        Ev::Nc {
+                            pos: start,
+                            src: block::STONE
+                        },
+                        Ev::Mark("替えた後"),
+                        Ev::NcState {
+                            pos: at,
+                            state: queued
+                        },
+                    ],
+                    "{later} 導体越し {through}"
+                );
+                assert_eq!(lv.get_state(at), later);
+            }
+        }
+    }
+
+    // 4 方向は「隣を読む → 積む」の繰り返しで、先に読み集めない (V04 §4.8 の手順 1)。
+    // - 最外: 1 件を積むたびに連鎖を回し切る (V04 §4.3 の手順 6・§4.4)。北の受け手の中で東の隣が替わると、東は替わった後の世界で決まる。
+    // - 入れ子: 積むだけで走らないので、4 方向とも、替わる前の世界で決まる。
+    // コンパレーターを書くので、BE の席が UNIMPLEMENTED を立てる。状態コードは見ない。
+    #[test]
+    fn cu_finishes_each_side_before_reading_the_next() {
+        let other = StateId::parse("comparator[mode=subtract]").unwrap();
+        let (north, east) = (P.offset(North), P.offset(East));
+        let far = east.offset(East);
+        let start = Pos::new(0, 5, 0);
+        let nc = |pos| Ev::Nc {
+            pos,
+            src: block::STONE,
+        };
+        let old = Ev::NcState {
+            pos: east,
+            state: comparator(),
+        };
+        // (東の隣・その先・北の受け手が替える東の隣・最外で北の後に届く物・入れ子で北の後に届く物)
+        type Case = (StateId, StateId, StateId, Vec<Ev>, Vec<Ev>);
+        let cases: [Case; 5] = [
+            (comparator(), StateId::AIR, other, vec![nc(east)], vec![old]),
+            (comparator(), StateId::AIR, stone(), vec![], vec![old]),
+            (comparator(), StateId::AIR, StateId::AIR, vec![], vec![old]),
+            (StateId::AIR, comparator(), stone(), vec![nc(far)], vec![]),
+            (stone(), comparator(), StateId::AIR, vec![], vec![nc(far)]),
+        ];
+        for (before, beyond, after, outermost, nested) in cases {
+            for (inside, rest) in [(false, &outermost), (true, &nested)] {
+                let mut lv = level();
+                lv.set_state_raw(north, comparator());
+                lv.set_state_raw(east, before);
+                lv.set_state_raw(far, beyond);
+                let swap = Act::Set(east, after, UpdateFlags::SKIP_ALL_SIDEEFFECTS);
+                lv.rules.on_nc.insert(north, vec![swap]);
+                let mut expect = Vec::new();
+                if inside {
+                    expect.push(nc(start));
+                    lv.rules.on_nc.insert(start, vec![Act::Cu(P, block::STONE)]);
+                    lv.neighbor_changed(start, block::STONE, None);
+                } else {
+                    lv.update_neighbour_for_output_signal(P, block::STONE);
+                }
+                expect.push(nc(north));
+                expect.extend(rest);
+                assert_eq!(
+                    lv.rules.log, expect,
+                    "東 {before} → {after}・先 {beyond}・入れ子 {inside}"
+                );
+                assert_eq!(lv.get_state(east), after);
+            }
+        }
+    }
+
+    // 積まれる項目そのもの: 積んだ時点の状態を持たせた NC で、Orientation は無し・ピストンで動いたかは偽 (V04 §4.8)。
+    // 送り元は、呼び元が渡した物のまま (関数の注の仮置き)。P にある物にも、送り元の種類にも依らない。
+    // 更新の実行中 (件数が 1 以上) にして呼び、この層で足した分に積まれた項目を見る (走らない)。
+    #[test]
+    fn cu_is_queued_as_a_stateful_nc_without_orientation_or_move() {
+        for here in [StateId::AIR, stone(), comparator()] {
+            for src in [block::AIR, block::STONE, block::COMPARATOR] {
+                let mut lv = level();
+                lv.set_state_raw(P, here);
+                let mut expect = Vec::new();
+                for (i, dir) in Dir::HORIZONTAL.into_iter().enumerate() {
+                    let state = comparators().nth(i * 5).unwrap();
+                    let through = matches!(dir, East | West);
+                    expect.push(Update::Full {
+                        state,
+                        pos: put_beside(&mut lv, dir, through, state),
+                        src,
+                        ori: None,
+                        moved: false,
+                        #[cfg(feature = "trace")]
+                        output: true,
+                    });
+                }
+                lv.updater.count = 1;
+                lv.update_neighbour_for_output_signal(P, src);
+                assert_eq!(lv.updater.added, expect, "{here} {}", src.name());
+                assert_eq!(lv.updater.count, 1 + 4);
+                assert_eq!(lv.rules.log, []);
+            }
+        }
+    }
+
+    // 件数は受け手 1 つが 1 件で、NC と同じ 1 つのカウンタ (V04 §4.3)。届け先の無い方向は数えない。
+    // 上限に達すると、後の方向から捨てる。
+    #[test]
+    fn cu_counts_one_update_per_receiver() {
+        let start = Pos::new(0, 5, 0);
+        // 最外の NC が 1 件。4 方向のうち、東だけ届け先が無いので、CU は 3 件。
+        for (limit, reached) in [(4, 3), (3, 2), (1, 0)] {
+            let mut lv = level_with(Config {
+                max_chained_updates: limit,
+                ..Config::default()
+            });
+            let all = [North, South, West].map(|dir| put_beside(&mut lv, dir, false, comparator()));
+            lv.rules.on_nc.insert(start, vec![Act::Cu(P, block::STONE)]);
+            lv.neighbor_changed(start, block::STONE, None);
+            let got = nc_receivers(&lv.rules.log);
+            assert_eq!(got[0], start);
+            assert_eq!(got[1..], all[..reached], "上限 {limit}");
+            let dropped = all.get(reached).copied();
+            assert_eq!(lv.first_dropped_update(), dropped, "上限 {limit}");
+        }
     }
 }

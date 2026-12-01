@@ -484,6 +484,7 @@ mod tests {
 
     // 受け手の口の中で積んだ NC (受け手 1 つ・状態を持たせた物)・CU は、積んだ時ではなく、実行の時に記録する。
     // 先に積んだ 6 方向の NC が全部走ってから、積んだ順に並ぶ (V04 §4.4。同じ層は先入れ先出し)。
+    // CU の状態は、積んだ時点の物 (走る時には、もうランプに替わっている)。
     #[test]
     fn queued_single_nc_and_cu_are_recorded_when_they_run() {
         let mut lv = level();
@@ -493,16 +494,19 @@ mod tests {
             Pos::new(30, 0, 0),
             Pos::new(40, 0, 0),
         );
-        for pos in [a, b, d] {
+        for pos in [a, b] {
             lv.set_state_raw(pos, lamp());
         }
+        let queued = StateId::parse("comparator[mode=subtract]").unwrap();
+        lv.set_state_raw(d, queued);
         lv.rules.on_nc.insert(
             P,
             vec![
                 Act::UpdateNeighbors(c, LAMP),
                 Act::NcWithState(lit_lamp(), a),
                 Act::Nc(b, LAMP),
-                Act::Cu(lit_lamp(), d),
+                Act::Cu(d.offset(Dir::South), STONE),
+                Act::Set(d, lamp(), UpdateFlags::SKIP_ALL_SIDEEFFECTS),
             ],
         );
         lv.neighbor_changed(P, STONE, None);
@@ -511,7 +515,7 @@ mod tests {
         expect.extend([
             nc(a, lit_lamp(), STONE),
             nc(b, lamp(), LAMP),
-            cu(d, lit_lamp(), STONE),
+            cu(d, queued, STONE),
         ]);
         assert_eq!(events(&lv), expect);
         assert_eq!(probe_receivers(&lv), trace_receivers(&lv));
@@ -596,23 +600,32 @@ mod tests {
         );
     }
 
-    // CU: 表にコンパレーターが無いので、届け先の判定 (V04 §4.8) は通せない。届ける所を、試験用の Rules (Probe) が
-    // 受け手になる位置へ向けて呼び、CU として記録することを見る。受け手の口 (NC の口) は、積んだ時の状態で呼ばれる。
+    // CU: 届け先の判定 (V04 §4.8) を通して、受け手 1 つにつき 1 件を、届いた順に記録する。直接 (北) と、導体越し (東の先) の
+    // コンパレーターに届き、南のランプと上のコンパレーターには届かない。受け手の口 (NC の口) の呼び出しと、1 対 1 で並ぶ。
     #[test]
     fn cu_records_the_receiver_and_the_source_block() {
-        let mut lv = level();
-        let target = Pos::new(5, 0, 0);
-        lv.set_state_raw(target, lamp());
-        lv.output_signal_changed(lit_lamp(), target, STONE);
-        assert_eq!(events(&lv), [cu(target, lit_lamp(), STONE)]);
-        assert_eq!(
-            lv.rules.log,
-            [Ev::NcState {
-                pos: target,
-                state: lit_lamp()
-            }]
+        let parse = |text| StateId::parse(text).unwrap();
+        let (near, beyond) = (
+            parse("comparator[facing=south]"),
+            parse("comparator[mode=subtract,powered=true]"),
         );
-        // 届け先が無ければ、何も記録しない (update.rs の試験と同じ盤面)。
+        let (north, east) = (P.offset(Dir::North), P.offset(Dir::East));
+        let mut lv = level();
+        lv.set_state_raw(north, near);
+        lv.set_state_raw(east, stone());
+        lv.set_state_raw(east.offset(Dir::East), beyond);
+        lv.set_state_raw(P.offset(Dir::South), lamp());
+        lv.set_state_raw(P.offset(Dir::Up), near);
+        lv.update_neighbour_for_output_signal(P, LAMP);
+        assert_eq!(
+            events(&lv),
+            [
+                cu(north, near, LAMP),
+                cu(east.offset(Dir::East), beyond, LAMP)
+            ]
+        );
+        assert_eq!(probe_receivers(&lv), trace_receivers(&lv));
+        // 届け先が無ければ、何も記録しない。
         let mut lv = level();
         for d in Dir::HORIZONTAL {
             lv.set_state_raw(P.offset(d), stone());
@@ -870,10 +883,11 @@ mod tests {
         let mut lv = level();
         let target = Pos::new(9, 0, 0);
         lv.set_state_raw(target, lamp());
+        lv.set_state_raw(target.offset(Dir::East), block::COMPARATOR.default_state());
         lv.input(A, Input::Use { pos: P });
         lv.update_neighbors_at(P, STONE, None);
         lv.set_block(P, stone(), UpdateFlags::CLIENTS);
-        lv.output_signal_changed(lit_lamp(), target, STONE);
+        lv.update_neighbour_for_output_signal(target, LAMP);
         lv.schedule_tick(target, LAMP, 1, TickPriority::Normal);
         lv.block_event(target, LAMP, 0, 0);
         lv.tick();

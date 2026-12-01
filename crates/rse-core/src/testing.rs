@@ -107,8 +107,8 @@ pub enum Act {
     Nc(Pos, BlockId),
     /// 状態を持たせた NC を積む。
     NcWithState(StateId, Pos),
-    /// CU を受け手 1 つへ積む (届け先の判定を通さない。送り元は石)。
-    Cu(StateId, Pos),
+    /// 変わった位置から CU を出す (届け先の判定を通す。V04 §4.8)。
+    Cu(Pos, BlockId),
     /// 予約 tick の 2 つの問い合わせを記録する。
     Query(Pos, BlockId),
     /// ゲーム時刻と handling_tick を記録する。
@@ -211,7 +211,7 @@ fn run(lv: &mut Level<Probe>, acts: Option<Vec<Act>>) -> bool {
             Act::NcWithState(state, pos) => {
                 lv.neighbor_changed_with_state(state, pos, block::STONE, None, false)
             }
-            Act::Cu(state, pos) => lv.output_signal_changed(state, pos, block::STONE),
+            Act::Cu(pos, src) => lv.update_neighbour_for_output_signal(pos, src),
             Act::Query(pos, kind) => {
                 let ev = Ev::Query {
                     pos,
@@ -402,6 +402,12 @@ pub fn powered_lever() -> StateId {
 /// 入ったリピーター。`facing` は blockstate の値 (入力の側)。
 pub fn powered_repeater(facing: &str) -> StateId {
     StateId::parse(&format!("repeater[facing={facing},powered=true]")).unwrap()
+}
+
+/// コンパレーターの全部の状態 (16 個)。
+pub fn comparators() -> impl Iterator<Item = StateId> {
+    let first = block::COMPARATOR.first_state().0;
+    (first..first + block::COMPARATOR.state_count()).map(StateId)
 }
 
 pub fn wire_with_power(power: u8) -> StateId {
