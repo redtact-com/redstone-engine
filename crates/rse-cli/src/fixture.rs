@@ -1468,7 +1468,7 @@ mod tests {
         }
     }
 
-    // trace の入力の事象に載る状態 (エンジンに渡した物) も、削った要求である。
+    // trace の入力の事象に載る状態 (エンジンに渡した物) も、削った要求である。tick 1 からも同じで、区間はどれも A。
     #[cfg(feature = "trace")]
     #[test]
     fn traced_input_is_the_request() {
@@ -1482,18 +1482,26 @@ mod tests {
             ("2,1,0", LIT, UNLIT),
             (
                 "2,1,1",
-                "repeater[delay=1,facing=south,locked=false,powered=false]",
+                "repeater[delay=4,facing=south,locked=true,powered=true]",
                 "repeater[facing=south]",
             ),
         ];
-        let inputs = records.map(|(pos, record, _)| place(0, pos, record));
-        let fixture = Fixture::parse(&board(&[("INPUTS", &list_of(&inputs))])).unwrap();
+        let inputs: Vec<String> = (0..)
+            .zip(records)
+            .map(|(t, (pos, record, _))| place(t, pos, record))
+            .collect();
+        let json = board(&[("TICKS", "2"), ("INPUTS", &list_of(&inputs))]);
+        let fixture = Fixture::parse(&json).unwrap();
         let rows = crate::golden::observe(&fixture).unwrap();
         let given: Vec<StateId> = rows
             .iter()
             .flat_map(|row| &row.records)
             .filter_map(|record| match record.event {
-                Event::Input(Input::Place { state, .. }) => Some(state),
+                Event::Input(Input::Place { state, .. })
+                    if record.section == Some(InputSection::A) =>
+                {
+                    Some(state)
+                }
                 _ => None,
             })
             .collect();
@@ -1600,6 +1608,32 @@ mod tests {
                 "x: 不一致 1 マス・状態コード 0 件・記録と違う place 2 件\n  tick 3 (2, 1, 1): 期待 stone / 実際 air\n  tick 1 の place (1, 0, 0) (マスが変わらない): 期待 {UNLIT} / 実際 stone\n  tick 3 の place (2, 0, 1) (マスが変わらない): 期待 stone / 実際 stone"
             )
         );
+        // 同じ tick の 2 件目からも、同じマスの 2 件目も、後の手に上書きされた手も、当てた順に全部出る (startGameTime があっても、1.21.1 でも同じ)。
+        // 記録は、JSON に書いてある字でなく、状態の名前で書く。
+        for version in [r#""26.3""#, r#""1.21.1""#] {
+            let json = board(&[
+                ("VERSION", version),
+                (
+                    "INPUTS",
+                    &list_of(&[
+                        place(0, "1,1,0", "minecraft:redstone_lamp"),
+                        act(0, "1,1,0", "break"),
+                        place(0, "1,1,0", "stone"),
+                        place(0, "1,0,0", UNLIT),
+                        place(0, "0,0,0", "stone"),
+                        place(0, "0,0,0", UNLIT),
+                    ]),
+                ),
+                ("EXPECT", &list_of(&[changes(0, &[("1,1,0", "stone")])])),
+            ])
+            .replacen('{', r#"{"startGameTime": 7, "#, 1);
+            assert_eq!(
+                text_of(&json),
+                format!(
+                    "x: 不一致 0 マス・状態コード 0 件・記録と違う place 4 件\n  tick 0 の place (1, 1, 0): 期待 {UNLIT} / 実際 {LIT}\n  tick 0 の place (1, 0, 0) (マスが変わらない): 期待 {UNLIT} / 実際 stone\n  tick 0 の place (0, 0, 0) (マスが変わらない): 期待 stone / 実際 stone\n  tick 0 の place (0, 0, 0) (マスが変わらない): 期待 {UNLIT} / 実際 stone"
+                )
+            );
+        }
         // 変わらない place の後も続けて回す (同じ tick の次の入力も、次の tick も)。
         let json = board(&[
             ("TICKS", "1"),
@@ -1671,7 +1705,7 @@ mod tests {
         assert!(!report.passed());
     }
 
-    // 入力が立てた状態コードを捨てない。連鎖の上限 0 の世界では、ダストの place と break が CHAIN_LIMIT を立てる
+    // 入力が立てた状態コードを捨てない。連鎖の上限 0 の世界では、ダストの place と break・レバーの use が CHAIN_LIMIT を立てる
     // (置けた手でも立つ。盤面が合っていれば、捨てると黙って一致になる)。
     #[test]
     fn statuses_of_place_and_break_are_kept() {
@@ -1692,12 +1726,20 @@ mod tests {
             let (status, wrong) = apply(&mut world, 0, marked(Input::Break { pos }));
             assert_eq!((status, wrong), (want, None), "break {limit}");
             assert!(world.get_state(pos).is_air());
+            let (lever, off) = (Pos::new(1, 1, 1), StateId::parse(LEVER_OFF).unwrap());
+            world.set_state_raw(Pos::new(1, 0, 1), block::STONE.default_state());
+            world.set_state_raw(lever, off);
+            let (status, wrong) = apply(&mut world, 0, marked(Input::Use { pos: lever }));
+            assert_eq!((status, wrong), (want, None), "use {limit}");
         }
-        // 回す所も、入力が立てた分を、その tick の状態コードとして報告に出す (読んだ写しの入力を、いつも UNIMPLEMENTED を
-        // 立てる setblock に替えて見る)。
+        // 回す所も、入力が立てた分を、その tick の状態コードとして報告に出す (読んだ写しの 1 手目を、いつも UNIMPLEMENTED を
+        // 立てる setblock に替えて見る)。同じ tick の後の手 (空気への use) が 0 を返しても残る。
         let json = board(&[
             ("TICKS", "2"),
-            ("INPUTS", &list_of(&[act(1, "1,1,0", "break")])),
+            (
+                "INPUTS",
+                &list_of(&[act(1, "1,1,0", "break"), act(1, "2,1,0", "use")]),
+            ),
         ]);
         let mut fixture = Fixture::parse(&json).unwrap();
         fixture.inputs[0].1.input = Input::SetBlock {
@@ -1782,6 +1824,9 @@ mod tests {
             with_inputs(&[act(0, "1,0,1", "break"), place(0, "1,0,1", "stone")]),
             PASSED
         );
+        let late = [act(2, "1,0,1", "break"), place(2, "1,0,1", "stone")];
+        let json = board(&[("TICKS", "2"), ("INPUTS", &list_of(&late))]);
+        assert_eq!(text_of(&json), "x: 一致 (tick 0〜2・36 マス)");
         // 壊せば空気になる。
         let lever = board(&[
             ("INPUTS", &list_of(&[act(0, "0,1,0", "break")])),
@@ -1815,6 +1860,24 @@ mod tests {
                     ("EXPECT", &list_of(&[changes(0, &[(pos, "stone")])])),
                 ])),
                 PASSED
+            );
+        }
+        // 端が 0 でない領域。断るのは 3 手目。
+        for (action, pos, input) in [
+            ("place", "4, 0, 3", place(0, "4, 0, 3", "stone")),
+            ("break", "5, 0, 2", act(0, "5, 0, 2", "break")),
+        ] {
+            let json = board(&[
+                ("REGION", r#"{"from":[5,0,3],"to":[7,1,4]}"#),
+                ("BLOCKS", "[]"),
+                (
+                    "INPUTS",
+                    &list_of(&[act(0, "5,0,3", "use"), act(0, "7,1,4", "break"), input]),
+                ),
+            ]);
+            assert_eq!(
+                text_of(&json),
+                format!("inputs の {action} ({pos}) が領域の外にある")
             );
         }
         let outside = board(&[("BLOCKS", &blocks(&[("9,9,9", "stone")]))]);

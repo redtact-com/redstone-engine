@@ -707,6 +707,30 @@ function recordCases(): Case[] {
         `  ${unchanged(3, '2,0,1', 'stone', 'stone')}`,
       ].join('\n'),
     ],
+    // 同じ tick の 2 件目からも、同じマスの 2 件目も、後の手に上書きされた手も、当てた順に全部出る (startGameTime があっても、1.21.1 でも同じ)。
+    // 記録は、JSON に書いてある字でなく、状態の名前で書く。
+    ...['26.3', '1.21.1'].map(version =>
+      misplaces(
+        `same-tick-${version}`,
+        {
+          version,
+          extra: { startGameTime: 7 },
+          inputs: [
+            place(0, '1,1,0', 'minecraft:redstone_lamp'),
+            act(0, '1,1,0', 'break'),
+            place(0, '1,1,0', 'stone'),
+            place(0, '1,0,0', UNLIT),
+            place(0, '0,0,0', 'stone'),
+            place(0, '0,0,0', UNLIT),
+          ],
+          expect: [changes(0, { '1,1,0': 'stone' })],
+        },
+        readBack(0, '1,1,0', UNLIT, LIT),
+        unchanged(0, '1,0,0', UNLIT, 'stone'),
+        unchanged(0, '0,0,0', 'stone', 'stone'),
+        unchanged(0, '0,0,0', UNLIT, 'stone'),
+      ),
+    ),
     // 変わらない place の後も続けて回す (同じ tick の次の入力も、次の tick も)。
     misplaces(
       'goes-on',
@@ -730,6 +754,7 @@ function breakCases(): Case[] {
       'tick 0〜0・471 マス',
     ),
     passes('break-and-place-the-same', { inputs: [act(0, '1,0,1', 'break'), place(0, '1,0,1', 'stone')] }),
+    passes('late-break-place', { ticks: 2, inputs: [act(2, '1,0,1', 'break'), place(2, '1,0,1', 'stone')] }, 'tick 0〜2・36 マス'),
     passes('break-lever', { inputs: [act(0, '0,1,0', 'break')], expect: [changes(0, { '0,1,0': 'air' })] }),
   ]
 }
@@ -749,6 +774,14 @@ function regionCases(): Case[] {
     ]),
     ...['0,0,0', '2,1,1'].map((pos, i) =>
       passes(`place-at-corner-${i}`, { blocks: {}, inputs: [place(0, pos, 'stone')], expect: [changes(0, { [pos]: 'stone' })] }),
+    ),
+    // 端が 0 でない領域。断るのは 3 手目。
+    ...[place(0, '4,0,3', 'stone'), act(0, '5,0,2', 'break')].map((input, i) =>
+      refuses(
+        `offset-${i}`,
+        { from: '5,0,3', to: '7,1,4', blocks: {}, inputs: [act(0, '5,0,3', 'use'), act(0, '7,1,4', 'break'), input] },
+        outside(['place', 'break'][i], ['4,0,3', '5,0,2'][i]),
+      ),
     ),
     passes('block-outside', { blocks: { ...ON_FLOOR, '9,9,9': 'stone' } }),
     // 2 つとも外なら、書いてある先の方 (種類にも tick にも依らない)。
@@ -952,6 +985,8 @@ describe('入力の place・break と startGameTime', () => {
     const refused = run.stderr.split('\n').filter(line => line.startsWith(work)).map(line => line.slice(work.length + 1))
     expect(refused).toEqual(all.filter(c => !isReport(c)).map(([name, , text]) => `${name}.json: ${text}`))
     expect([all.filter(isReport).length, refused.length].every(n => n > 20)).toBe(true)
+    // 盤面は合い、place だけが違う 1 本でも、後ろに一致する 1 本があっても、終了コードは 1。
+    expect(native(['occupied', 'break-air'].map(name => join(work, `${name}.json`))).status).toBe(1)
   })
 
   // エンジンに渡す要求は、ブロックと face・facing だけが記録のとおりで、ほかは既定の値 (native の request_keeps_only_… と同じ)。
@@ -978,12 +1013,12 @@ describe('入力の place・break と startGameTime', () => {
     }
   })
 
-  // 実際に世界へ渡した物も、削った要求である。区間はどれも A。
+  // 実際に世界へ渡した物も、削った要求である。tick 1 からも同じで、区間はどれも A。
   it('世界に渡す place は、削った要求である', () => {
     const spy = vi.spyOn(RustWorld.prototype, 'place')
-    const records = [wire('side', 'none', 15, 'none', 'side'), LIT, 'repeater[delay=1,facing=south,locked=false,powered=false]']
-    const inputs = ['1,1,0', '2,1,0', '2,1,1'].map((pos, i) => place(0, pos, records[i]))
-    runFixtureJson(board('given', { inputs }), engine)
+    const records = [wire('side', 'none', 15, 'none', 'side'), LIT, 'repeater[delay=4,facing=south,locked=true,powered=true]']
+    const inputs = ['1,1,0', '2,1,0', '2,1,1'].map((pos, i) => place(i, pos, records[i]))
+    runFixtureJson(board('given', { ticks: 2, inputs }), engine)
     expect(spy.mock.calls.map(([x, y, z, state, section]) => [x, y, z, engine.states.name(state), section])).toEqual([
       [1, 1, 0, wire('none', 'none', 0, 'none', 'none'), 'A'],
       [2, 1, 0, UNLIT, 'A'],
@@ -1015,6 +1050,21 @@ describe('入力の place・break と startGameTime', () => {
         `  ${unchanged(0, '1,1,0', 'stone', 'air')}`,
       ].join('\n'),
     )
+  })
+
+  // 置けた手 (盤面も記録も合う) が立てた分は、同じ tick の後の手が 0 を返しても残る。use が立てた分も残る。
+  it('置けた手と use が立てた状態コードも捨てない', () => {
+    const real = RustWorld.prototype.place
+    vi.spyOn(RustWorld.prototype, 'place').mockImplementation(function (this: RustWorld, ...args) {
+      real.apply(this, args)
+      return 16
+    })
+    const placed = { inputs: [place(0, '1,1,0', LIT), act(0, '2,1,0', 'use')], expect: [changes(0, { '1,1,0': LIT })] }
+    expect(formatReport(runFixtureJson(board('placed', placed), engine))).toBe(
+      'placed: 不一致 0 マス・状態コード 1 件\n  tick 0: 状態コード UNIMPLEMENTED',
+    )
+    vi.spyOn(RustWorld.prototype, 'use').mockReturnValue(1)
+    expect(runFixtureJson(board('used', { inputs: [act(0, '2,1,0', 'use')] }), engine).statuses).toEqual([[0, 1]])
   })
 
   // native の report_lines_are_in_the_order_of_the_head と同じ字。

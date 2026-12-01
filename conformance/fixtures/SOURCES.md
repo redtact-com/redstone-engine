@@ -41,9 +41,9 @@
 - 実行器は、読まない欄 (trustAuthored・scheduled・comparators・cooldowns・blocks の items ほか) を持つ fixture を断る。
   そういう fixture を足す時は、先に実行器がその欄を読めるようにする。読まない欄は、名前の UTF-8 のバイト順に並べて出す。
 - 読む入力は use・place・break。place は `{tick, pos, action: "place", block}` (pos は置いた先のマス、block は 26.3 で置いた直後に読み直した状態)、
-  break は `{tick, pos, action: "break"}` (redstone-sim の docs/vanilla の V04 §8 と redstone-sim#458)。撮る側の欄 (hand) と、断られた place は書かない。
+  break は `{tick, pos, action: "break"}` で、クリエイティブの偽プレイヤーで壊した記録である (redstone-sim の docs/vanilla の V04 §8 と redstone-sim#458)。撮る側の欄 (hand) と、断られた place は書かない。
   place の block は期待で、エンジンには名前と face・facing だけを渡し、置いた後のマスを全部の値で比べる (docs/architecture.md §6)。
-- startGameTime (撮った時の tick 0 の gameTime。書いてなくてもよい) は、0 以上の整数の字面であることだけを確かめて、持つだけ。時計は 0 から始まり、比べ方は変わらない。
+- startGameTime (撮った時の tick 0 の gameTime。書いてなくてもよい) は、0 以上 2^53 − 1 以下の整数の字面であることだけを確かめて、持つだけ。時計は 0 から始まり、比べ方は変わらない。
 - skipUntil と skipReason は読む。skipUntil は redstone-sim の TS の CI でその fixture を it.skip にする印で、skipReason はその理由の文である
   (単独では飛ばない)。どちらも実機の正解ではなく、比べ方は変えない (tick 0 から `ticks` までの毎回、領域の全マス。合わなければ合わないと出す)。
   文字列であることだけを確かめる。dust-block-repeater の skipReason は、skipUntil を外した後に残った、前の TS の不一致の記録である。

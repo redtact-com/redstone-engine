@@ -184,6 +184,7 @@ rse-java → rse-core → rse-blocks-*  ┐
   撮る側の欄 (hand) は断る。形は `{tick, pos, action: "place", block}` と `{tick, pos, action: "break"}` (V04 §8 と redstone-sim#458)。
   - place の block は 26.3 の記録 (置いた直後に読み直した状態)。エンジンに渡すのは名前と face・facing だけにし、置いた後のマスを block と
     全部の値で比べる。操作で決まる値がほかにある素子を足す時は、2 つの実行器の要求の関数 (rse-cli の `request_of`・engine-js の `requestOf`) に足す。
+  - 置く前と後でマスが変わらない place は、block と同じでも合わないとする。空気を壊す break は、受けて何もしない。
   - 領域の外の place と break・高さの外か格子の枠の外の place は、盤面を進める前に断る。
   - startGameTime (撮った時の tick 0 の gameTime) は持つだけで、時計は 0 から始まる。
 - golden (conformance/golden.tsv) は、全 fixture の毎 tick の順序の指紋 (事象の列のハッシュと種類ごとの件数) と状態の要約 (全状態。マス・時刻と予約順のカウンター・
