@@ -91,7 +91,8 @@ jobs:
         run: npm run size
 
   # e2e (#19)。本番の束 (vite preview) に対して chromium の headless shell で回す (playwright.config.ts)。
-  # 手元の外は起動の引数で塞ぐので、テクスチャの取得先に左右されない (いつも簡易表示)
+  # 手元の外は起動の引数で塞ぐので、テクスチャの取得先に左右されない (簡易表示。3D の当たりの 1 本だけは、
+  # 描く側の JSON の取得に試験用の形を答えて、形のある絵で描く)
   e2e:
     runs-on: ubuntu-latest
     # redstone-sim#203: playwright install が長くハングしたことがある。既定の 6 時間まで居座らないよう短く切る

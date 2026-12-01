@@ -50,7 +50,7 @@ npm run e2e
 - `npm run build:web` はアプリ (apps/web) の束を作る (先に build:engine)。手元で開くのは `npm run dev`。
 - `npm run e2e` は本番の束 (vite preview) を立てて Playwright で回す。初めての時と、@playwright/test の版を上げた時は、`npx playwright install --only-shell chromium` でブラウザを入れる。
   ポート (既定 4330) が使われていたら `E2E_PORT=<番号> npm run e2e` で回す (前に立てたサーバは使わない。reuseExistingServer は true にしない)。
-  手元の外への取得は playwright.config.ts の起動の引数で全部塞ぐ (いつも簡易表示)。盤面はテスト用の窓口 (apps/web/src/testHook.ts。読む関数 4 つだけ) から読む。
+  手元の外への取得は playwright.config.ts の起動の引数で全部塞ぐ (簡易表示。3D の当たりの 1 本だけは、描く側の JSON の取得に試験用の形を答えて、形のある絵で描く)。盤面はテスト用の窓口 (apps/web/src/testHook.ts。読む関数 4 つだけ) から読む。
   時計の回数・trap・編集の世界の読み込み (`rse_load`) の例外は、init script で wasm の書き出しを包んで数える・起こす。wasm の取得の失敗と、取得を止めるのは page.route。
   どちらもアプリに数える口や壊す口を足さない。
 - 動作 GIF は `npm run demo-gif` で撮る (手元だけ。CI では回さない)。テクスチャが取れて (`data-viewer-assets` が full) から撮り、
