@@ -98,7 +98,8 @@ rse-java → rse-core → rse-blocks-*  ┐
      規則がまだ無い要求は `Placement::Unimplemented` を返す (骨格が UNIMPLEMENTED を立て、何も書かない)。黙って要求の状態を置かない。
    - 支え (`Rules::can_survive`。BlockBehaviour#canSurvive に当たる。同じ手順 5): その状態がその位置に居られるか。支えの条件を持たない素子は真。
    - どちらも世界を読むだけ (`&Level`) の関数で、族の crate に置く。腕の無い種類は rse-engine の末尾の腕に落ち、
-     置く入力は UNIMPLEMENTED になる (黙って違う状態を置かない)。
+     置く入力は UNIMPLEMENTED になる (黙って違う状態を置かない)。状態表に行があって腕の無い種類は、今はコンパレーターだけである
+     (#47。腕は段 3 の PR 11。それまでの動きは rse-engine の冒頭の注)。
    - 置いた後のフック (`Rules::set_placed_by`。Block#setPlacedBy に当たる。同じ手順 8・9。#32): 書き込みが真を返し、
      読み直した状態が同じ種類のブロックの時だけ、骨格が読み直した状態で呼ぶ。世界を書き換えてよい (ダイオードの設置の予約)。
      持たない素子は、空の腕を足す。
@@ -120,7 +121,7 @@ rse-java → rse-core → rse-blocks-*  ┐
 
 | 予約を積む所 | 優先度 | 場所 | 典拠 | 固める試験 |
 |---|---:|---|---|---|
-| リピーター: 近隣更新。前の 1 マスが別のダイオード (リピーターかコンパレーター) で、その後ろか側面に入る (ON でも OFF でも) | -3 | rse-blocks-diode の repeater.rs の `check_tick_on_neighbor` と lib.rs の `should_prioritize` | V07 §4.7 | `neighbor_update_schedules_by_the_priority_table`・`priority_depends_on_the_diode_ahead`。コンパレーターの分は、状態表に行が無いので試験はまだ無い (26.3 の実機で確かめた。段 3 で足す)。ダイオードがこの 2 つだけであることは、rse-core の `diode_kinds` |
+| リピーター: 近隣更新。前の 1 マスが別のダイオード (リピーターかコンパレーター) で、その後ろか側面に入る (ON でも OFF でも) | -3 | rse-blocks-diode の repeater.rs の `check_tick_on_neighbor` と lib.rs の `should_prioritize` | V07 §4.7 | `neighbor_update_schedules_by_the_priority_table`・`priority_depends_on_the_diode_ahead`・`should_prioritize_by_the_relation_of_facings` (自分の向き 4 × 相手の向き 4)。前がコンパレーターの分は `priority_depends_on_the_comparator_ahead` (26.3 の実機の表は #36 のコメント issuecomment-7279109369)。ダイオードがこの 2 つだけであることは、rse-core の `diode_kinds` |
 | 同じ所: 上に当たらず、ON → OFF | -2 | 同上 | V07 §4.7 | 同上 |
 | 同じ所: 上に当たらず、OFF → ON | -1 | 同上 | V07 §4.7 | 同上 |
 | リピーター: 予約 tick の中で積む OFF (前のダイオードを見ない) | -2 | repeater.rs の `scheduled_tick` | V07 §4.10・§5.3 | `self_off_ignores_the_diode_ahead`・`tick_follows_the_four_row_table` |

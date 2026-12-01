@@ -123,13 +123,17 @@ impl<R: Rules> Level<R> {
 mod tests {
     use super::*;
     use crate::state::block;
-    use crate::testing::{level, powered_lever, powered_repeater, wire_with_power};
+    use crate::testing::{
+        COMPARATOR_STRONG, COMPARATOR_WEAK, comparators, level, powered_lever, powered_repeater,
+        wire_with_power,
+    };
     use rse_java::Dir::*;
 
     // テスト用の Rules の信号 (crate::testing):
     // - 入ったレバー: 弱い信号 15 を全方向、強い信号 15 を真下の読み手にだけ (床に置いたレバーの形)
     // - ダスト: 弱い信号 = power を全方向、強い信号は無し
     // - 入ったリピーター: 弱い信号と強い信号 15 を、問われた向きが facing と同じ時だけ
+    // - 入ったコンパレーター: 同じ向きにだけ、強い信号 7・弱い信号 9
     const ORIGIN: Pos = Pos::new(0, 0, 0);
 
     // 弱い信号は隣の読み手へ届く。非導体は中継しない。
@@ -331,6 +335,40 @@ mod tests {
         // 入っていないリピーターは 0。
         lv.set_state_raw(SIDE, StateId::parse("repeater[facing=east]").unwrap());
         assert_eq!(lv.control_input_signal(SIDE, East, true), 0);
+    }
+
+    // コンパレーターは、ダイオード限定でも (V05 §4.1 の手順 1)、限定しない時でも (信号源なので手順 4)、出力がこちらを向いた
+    // 入った物だけが読める。読むのは強い信号で、その値をそのまま返す (15 に丸めない。V07 §4.3・§4.5)。
+    // 16 状態を、ORIGIN の 4 つの隣のどれでも。モードは効かない。
+    #[test]
+    fn control_input_reads_a_comparator_facing_this_way() {
+        let comparator = block::COMPARATOR;
+        let (facing, powered) = (
+            comparator.prop("facing").unwrap(),
+            comparator.prop("powered").unwrap(),
+        );
+        for dir in Dir::HORIZONTAL {
+            let name = format!("{dir:?}").to_lowercase();
+            let mut read = 0;
+            for state in comparators() {
+                let mut lv = level();
+                let side = ORIGIN.offset(dir);
+                lv.set_state_raw(side, state);
+                let hit = state.value_name(facing) == name && state.value_name(powered) == "true";
+                let expect = if hit { COMPARATOR_STRONG } else { 0 };
+                for diodes_only in [true, false] {
+                    assert_eq!(
+                        lv.control_input_signal(side, dir, diodes_only),
+                        expect,
+                        "{state} {dir:?} 限定 {diodes_only}"
+                    );
+                }
+                // 弱い信号は別の数 (試験用の Rules の決め) なので、どちらを読んだかが分かれる。
+                assert_eq!(lv.signal(side, dir), if hit { COMPARATOR_WEAK } else { 0 });
+                read += usize::from(hit);
+            }
+            assert_eq!(read, 2, "{dir:?}");
+        }
     }
 
     #[test]

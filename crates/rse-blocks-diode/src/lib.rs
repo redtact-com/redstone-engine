@@ -150,7 +150,7 @@ pub fn survives_neighbor_update<R: Rules>(lv: &mut Level<R>, pos: Pos, state: St
 mod tests {
     use super::*;
     use crate::testing::*;
-    use rse_core::state::block;
+    use rse_core::state::{STATE_COUNT, block};
     use rse_core::{Config, Status, TickPriority, UpdateFlags};
 
     const REPEATER: BlockId = block::REPEATER;
@@ -299,6 +299,76 @@ mod tests {
         }
     }
 
+    // 優先の条件は、自分の facing と、前のダイオードの facing の関係だけで決まる (V07 §4.7 の表): 同じ (後ろに入る) と直角
+    // (左右から横に入る) は真、逆 (向かい合わせ) は偽。自分の向き 4 × 相手の全部の状態 (リピーター 64・コンパレーター 16)。
+    // 相手の facing のほか (種類・遅延・locked・モード・点灯) は見ない。facing は、確かめる関数でなく、名前で読む。
+    #[test]
+    fn should_prioritize_by_the_relation_of_facings() {
+        // 北から時計回り。番号の差が 0 なら同じ向き、2 なら逆、1 と 3 なら直角。前は、自分の facing の逆の隣。
+        let around = [
+            ("north", Dir::North, Pos::new(0, 1, 1)),
+            ("east", Dir::East, Pos::new(-1, 1, 0)),
+            ("south", Dir::South, Pos::new(0, 1, -1)),
+            ("west", Dir::West, Pos::new(1, 1, 0)),
+        ];
+        let mut seen = [0, 0];
+        for (i, (own, facing, front)) in around.into_iter().enumerate() {
+            for diode in [block::REPEATER, block::COMPARATOR] {
+                let prop = diode.prop("facing").unwrap();
+                for k in 0..diode.state_count() {
+                    let other = StateId(diode.first_state().0 + k);
+                    let name = other.value_name(prop);
+                    let j = around.iter().position(|(n, ..)| *n == name).unwrap();
+                    let expect = (j + 4 - i) % 4 != 2;
+                    let mut lv = floored();
+                    put(&mut lv, front, other);
+                    let got = should_prioritize(&lv, P, facing);
+                    assert_eq!(got, expect, "自分 {own} 前 {other}");
+                    seen[usize::from(expect)] += 1;
+                }
+            }
+        }
+        assert_eq!(seen, [4 * 20, 4 * 60]);
+    }
+
+    // 前がコンパレーターの時の、リピーターの予約の優先度 (V07 §4.7)。前がリピーターの時と同じで、後ろか横に入るなら ON でも OFF でも
+    // -3、向かい合わせなら -1 (ON にしたい) と -2 (OFF にしたい)。モードと点灯は見ない。石の先のコンパレーターも見ない。
+    // [実機 26.3: #36 のコメント issuecomment-7279109369 の表。後ろ・横 -3、向かい合わせと石の先は -3 でない]
+    #[test]
+    fn priority_depends_on_the_comparator_ahead() {
+        use TickPriority::{ExtremelyHigh, High, VeryHigh};
+        for (facing, into) in [
+            ("north", true),
+            ("east", true),
+            ("west", true),
+            ("south", false),
+        ] {
+            for rest in [
+                "mode=compare,powered=false",
+                "mode=compare,powered=true",
+                "mode=subtract,powered=false",
+                "mode=subtract,powered=true",
+            ] {
+                let text = format!("comparator[facing={facing},{rest}]");
+                for powered in [false, true] {
+                    // powered と入力が食い違う形にする。遅延は 2 (4 gt)。
+                    let plain = if powered { VeryHigh } else { High };
+                    let mut lv = bench(repeater(2, false, powered), !powered);
+                    put(&mut lv, FRONT, parse(&text));
+                    poke(&mut lv);
+                    let expect = if into { ExtremelyHigh } else { plain };
+                    assert_eq!(queue(&lv), [(P, 4, expect)], "{text} powered {powered}");
+                    // 石の先。
+                    let mut lv = bench(repeater(2, false, powered), !powered);
+                    put(&mut lv, FRONT, stone());
+                    put(&mut lv, FRONT.offset(Dir::South), parse(&text));
+                    poke(&mut lv);
+                    assert_eq!(queue(&lv), [(P, 4, plain)], "石の先 {text} {powered}");
+                }
+            }
+        }
+    }
+
     // 前方更新の 5 件の順 (V07 §4.12 の表)。facing ごとに、P へ戻る向きだけを飛ばす。1 件目は F。送り元はリピーター。
     #[test]
     fn front_updates_go_to_the_front_then_around_it() {
@@ -388,8 +458,10 @@ mod tests {
         }
     }
 
-    // 足場 (V07 §3.3・§5.10): 真下の上面が RIGID。石とランプの上には立ち、空気・ダスト・レバー・リピーターの上には立たない。
-    // 今の表では、上面の RIGID と FULL (と CENTER) を見分けられない (割れる状態が無い)。割れる行が入る時に、その行を足す。
+    // 足場 (V07 §3.3・§5.10): 真下の上面が RIGID。石とランプの上には立ち、空気・ダスト・レバー・リピーター・コンパレーターの
+    // 上には立たない。
+    // 今の表では、上面の RIGID と FULL (と CENTER) を見分けられない (割れる状態が無い。下の試験が見張る)。割れる行が入る時に、
+    // その行を足す。
     #[test]
     fn stands_on_a_rigid_top() {
         for (below, expect) in [
@@ -400,11 +472,28 @@ mod tests {
             ("redstone_wire", false),
             ("lever[face=floor]", false),
             ("repeater", false),
+            ("comparator", false),
         ] {
             let mut lv = floored();
             put(&mut lv, P.offset(Dir::Down), parse(below));
             assert_eq!(can_survive_on(parse(below)), expect, "{below}");
             assert_eq!(can_survive(&lv, P), expect, "{below}");
+        }
+    }
+
+    // 上面の FULL・CENTER・RIGID が割れる状態は、今の表に無い (全部の状態で 3 種が同じ)。割れる行を足すとここが落ちるので、
+    // その時に、足場の試験 (stands_on_a_rigid_top) で RIGID と FULL を見分ける。
+    #[test]
+    fn no_top_face_splits_the_support_kinds_yet() {
+        for s in 0..STATE_COUNT as u16 {
+            let state = StateId(s);
+            let [full, center, rigid] =
+                [SupportType::Full, SupportType::Center, SupportType::Rigid]
+                    .map(|kind| state.is_face_sturdy(Dir::Up, kind));
+            assert!(
+                full == center && center == rigid,
+                "{state} の上面が割れる。stands_on_a_rigid_top に、その行を足す"
+            );
         }
     }
 
