@@ -662,6 +662,38 @@ mod tests {
             ]
         );
         assert_eq!(probe_receivers(&lv), trace_receivers(&lv));
+        // 記録は、受け手の口を呼ぶ直前。口の中で積んだ予約は、CU の後ろに並ぶ。最外でも、入れ子 (NC の中で積む) でも。
+        for nested in [false, true] {
+            let mut lv = level();
+            let start = Pos::new(0, 5, 0);
+            lv.set_state_raw(north, near);
+            lv.rules.on_nc.insert(
+                north,
+                vec![Act::Schedule(
+                    north,
+                    block::COMPARATOR,
+                    2,
+                    TickPriority::Normal,
+                )],
+            );
+            let mut expect = Vec::new();
+            if nested {
+                lv.rules.on_nc.insert(start, vec![Act::Cu(P, LAMP)]);
+                lv.neighbor_changed(start, STONE, None);
+                expect.push(nc(start, AIR, STONE));
+            } else {
+                lv.update_neighbour_for_output_signal(P, LAMP);
+            }
+            expect.push(cu(north, near, LAMP));
+            expect.push(sched(
+                north,
+                block::COMPARATOR,
+                2,
+                TickPriority::Normal,
+                true,
+            ));
+            assert_eq!(events(&lv), expect, "入れ子 {nested}");
+        }
         // 届け先が無ければ、何も記録しない。
         let mut lv = level();
         for d in Dir::HORIZONTAL {
