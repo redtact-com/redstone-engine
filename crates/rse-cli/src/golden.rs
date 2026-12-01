@@ -59,14 +59,14 @@ const HEADER: &str = "\
 # `cargo run -p rse-cli --features trace -- golden write conformance/golden.tsv conformance/fixtures/*.json`。
 # 1 行は fixture の 1 tick。state[t] を読む時点までの分 (tick t の相と、tick t の入力)。
 # order: 事象の列のハッシュ (rse-core の trace の正規の文を 1 件 1 行で並べた字の FNV-1a 64)。
-# state: 状態の要約 (空気でないマスの全部・時刻とカウンター・設定・予約 tick の中身・ブロックイベントの列の FNV-1a 64)。
-# nc〜input: 事象の種類ごとの件数。
+# state: 状態の要約のハッシュ (rse-core の summary の字の FNV-1a 64)。入れる物と並びは summary の冒頭。
+# nc〜be: 事象の種類ごとの件数。
 # golden を変える PR は挙動の変更として扱い、典拠のメモの節を本文に書く (docs/architecture.md §6)。
 ";
 
 /// 列の名前 (頭の最後の行)。
-const COLUMNS: [&str; 10] = [
-    "fixture", "t", "order", "state", "nc", "su", "cu", "tick", "event", "input",
+const COLUMNS: [&str; 12] = [
+    "fixture", "t", "order", "state", "nc", "su", "cu", "tick", "event", "input", "sched", "be",
 ];
 
 /// golden の全部の字を作る。`fixtures` は名前の順。
@@ -119,8 +119,11 @@ fn parse(text: &str) -> Result<Vec<Line<'_>>, String> {
             continue;
         }
         let tick = cells.get(1).and_then(|t| t.parse::<u32>().ok());
-        let (Some(tick), 10) = (tick, cells.len()) else {
-            return Err(format!("golden の {number} 行目: 10 列の行でない"));
+        let Some(tick) = tick.filter(|_| cells.len() == COLUMNS.len()) else {
+            return Err(format!(
+                "golden の {number} 行目: {} 列の行でない",
+                COLUMNS.len()
+            ));
         };
         lines.push(Line {
             number,
@@ -307,6 +310,20 @@ pub fn events_json(name: &str, rows: &[TickRow]) -> serde_json::Value {
                 "b": b,
                 "handled": handled,
             }),
+            // 積んだ種類は block に書く (kind は事象の種類の鍵)。
+            Event::Sched {
+                pos,
+                kind,
+                delay,
+                priority,
+                added,
+            } => json!({
+                "pos": at(pos),
+                "block": kind.name(),
+                "delay": delay,
+                "priority": priority as i8,
+                "added": added,
+            }),
         };
         if let (Value::Object(out), Value::Object(fields)) = (&mut out, fields) {
             out.extend(fields);
@@ -447,13 +464,22 @@ mod tests {
         let fixtures = observed();
         let text = golden_text();
         let at = first_data_line(&text);
-        let mut lines: Vec<&str> = text.lines().collect();
-        lines[at - 1] = "lever-wire-lamp\t0\tx";
-        let broken = lines.join("\n");
-        assert_eq!(
-            check(&broken, &fixtures).unwrap_err(),
-            [format!("golden の {at} 行目: 10 列の行でない")]
-        );
+        // 列が足りない行・列を足す前の形 (10 列) の行・列の多い行。
+        let whole = text.lines().nth(at - 1).unwrap();
+        let cells: Vec<&str> = whole.split('\t').collect();
+        for row in [
+            "lever-wire-lamp\t0\tx".to_owned(),
+            cells[..10].join("\t"),
+            format!("{whole}\t0"),
+        ] {
+            let mut lines: Vec<&str> = text.lines().collect();
+            lines[at - 1] = &row;
+            assert_eq!(
+                check(&lines.join("\n"), &fixtures).unwrap_err(),
+                [format!("golden の {at} 行目: 12 列の行でない")],
+                "{row}"
+            );
+        }
         assert_eq!(
             check("# 注だけ\n", &fixtures).unwrap_err(),
             ["golden に列の名前の行が無い"]
@@ -492,7 +518,7 @@ mod tests {
         let text = golden_text();
         let fixtures = observed();
         let at = first_data_line(&text);
-        for column in [2, 4, 9] {
+        for column in [2, 4, 9, 10, 11] {
             let cell = text
                 .lines()
                 .nth(at - 1)
@@ -520,6 +546,29 @@ mod tests {
     fn count_columns_follow_the_event_kinds() {
         let names: Vec<&str> = Kind::ALL.iter().map(|k| k.name()).collect();
         assert_eq!(COLUMNS[4..], names[..]);
+    }
+
+    // 積んだ予約の件数の合計は、毎 tick、予約順のカウンターと合う (捨てた予約も番号を 1 つ使う。V02 §3.6)。
+    // 予約を積む口が増えて (流体の口ほか) 記録し忘れると、ここで落ちる。カウンターが 0 から始まる世界の話で、カウンターから
+    // 番号を取らない予約 (読み込みと /clone。V02 §4.7・§4.8) は、sched に入れない。
+    #[cfg(feature = "trace")]
+    #[test]
+    fn sched_total_is_the_order_counter() {
+        let mut seen = 0;
+        for (name, _) in observed() {
+            let path = conformance().join("fixtures").join(format!("{name}.json"));
+            let fixture = Fixture::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let mut total = 0;
+            fixture
+                .run_observed(|tick, world| {
+                    let print = Fingerprint::of(&world.take_trace());
+                    total += i64::from(print.count(Kind::Sched));
+                    assert_eq!(total, world.sub_tick(), "{name} の tick {tick}");
+                })
+                .unwrap();
+            seen += total;
+        }
+        assert!(seen > 0);
     }
 
     // 作り直した golden は、件数が事象の列の数と合う。
@@ -573,5 +622,44 @@ mod tests {
             let events = tick["events"].as_array().unwrap();
             assert!(events.iter().all(|e| e["section"].is_null()));
         }
+    }
+
+    // 事象の列の JSON: 積んだ予約の鍵と値。積んだ種類は block に書く (kind は事象の種類の鍵なので重ねない)。
+    #[cfg(feature = "trace")]
+    #[test]
+    fn events_json_holds_every_field_of_a_sched() {
+        use serde_json::{Value, json};
+        let fixtures = observed();
+        let (name, rows) = fixtures
+            .iter()
+            .find(|(n, _)| n == "lamp-off-delay")
+            .unwrap();
+        let json = events_json(name, rows);
+        let tick = &json["ticks"][10];
+        assert_eq!(
+            (&tick["tick"], &tick["counts"]["sched"]),
+            (&json!(10), &json!(14))
+        );
+        let scheds: Vec<&Value> = tick["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "sched")
+            .collect();
+        assert_eq!(scheds.len(), 14);
+        // 1 件目は入り、2 件目は重複で捨てられる。鍵と値は全部見る。
+        let want = |added: bool| {
+            json!({
+                "section": "A",
+                "kind": "sched",
+                "pos": [4, 1, 0],
+                "block": "redstone_lamp",
+                "delay": 4,
+                "priority": 0,
+                "added": added,
+            })
+        };
+        assert_eq!(*scheds[0], want(true));
+        assert_eq!(*scheds[1], want(false));
     }
 }

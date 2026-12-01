@@ -292,13 +292,22 @@ impl<R: Rules> Level<R> {
     ) -> bool {
         let sub = self.sub_tick;
         self.sub_tick += 1;
-        self.block_ticks.schedule(ScheduledTick {
+        let added = self.block_ticks.schedule(ScheduledTick {
             kind,
             pos,
             trigger: self.game_time + delay as i64,
             priority,
             sub,
-        })
+        });
+        #[cfg(feature = "trace")]
+        self.trace.record(crate::trace::Event::Sched {
+            pos,
+            kind,
+            delay,
+            priority,
+            added,
+        });
+        added
     }
 
     /// ブロックの予約が入れ物にあるか (V02 §4.5。hasScheduledTick)。
