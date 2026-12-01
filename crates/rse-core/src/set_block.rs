@@ -101,9 +101,9 @@ impl<R: Rules> Level<R> {
             return true;
         }
         // 手順 8: NC。送り元は古いブロック (V04 §5.4)。続けて CU。送り元は新しいブロック。
-        // UNVERIFIED: 最外では、NC の連鎖を回し切ってから CU を積む。その間に `pos` が別のブロックになっていても、CU を出すかと
-        // 送り元は、書いた状態で決め、世界を読み直さない。V04 §4.1 の手順 8 は、読み直さないことまでは書いていない
-        // (redstone-sim#454 の「CU の送り元」が入ったら、そちらを典拠にして印を消す)。
+        // 最外では、NC の連鎖を回し切ってから CU を積む。その間に `pos` が別のブロックになっていても、CU を出すかと
+        // 送り元は、書いた状態で決め、世界を読み直さない (V04 §4.8 の CU の送り元)。読み直すのは、NC の前の 1 回
+        // (手順 5) だけである。
         if flags.has(UpdateFlags::NEIGHBORS) {
             self.update_neighbors_at(pos, old.block(), None);
             if state.has(flag::ANALOG_OUTPUT) {
