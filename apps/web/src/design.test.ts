@@ -199,6 +199,11 @@ describe('設計図 (design.ts)', () => {
       [altered(b => (b.delete(cellKey(3, 1, 3)), b.set(cellKey(2, 1, 0), 'stone'))), [
         { x: 2, y: 1, z: 0, design: 'stone', built: null }, { x: 3, y: 1, z: 3, design: null, built: dust },
       ]],
+      // 並びは y・z・x の順 (書いた順でも x の順でもない)
+      [altered(b => (b.set(cellKey(9, 1, 9), 'stone'), b.set(cellKey(12, 1, 2), 'stone'), b.set(cellKey(4, 1, 2), 'stone'), b.delete(cellKey(15, 0, 15)))), [
+        { x: 15, y: 0, z: 15, design: null, built: 'stone' }, { x: 4, y: 1, z: 2, design: 'stone', built: null },
+        { x: 12, y: 1, z: 2, design: 'stone', built: null }, { x: 9, y: 1, z: 9, design: 'stone', built: null },
+      ]],
     ]
     for (const [d, differs] of cases) {
       const built = buildWorld(engine, d)

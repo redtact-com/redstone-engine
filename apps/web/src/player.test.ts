@@ -503,6 +503,22 @@ describe('再生器 (player.ts)', () => {
     editor.dispose()
   })
 
+  it('開始の入れ直しで状態コードが立ち、盤面も設計図と違ったら、状態コードの名前と違いの両方を出し、onDiffers で知らせる', async () => {
+    const odd = patchedEngine(real => ({
+      rse_input: (...args: Parameters<RseExports['rse_input']>) => real.rse_input(...args) | ENGINE_STATUS.CHAIN_LIMIT,
+    }))
+    const onDiffers = vi.fn()
+    const player = await started(new Player({ engine: async () => odd, onDiffers }), {
+      board: createBoard(), moves: [{ kind: 'place', pos: [3, 1, 2], state: 'stone' }],
+    })
+    expect(player.getSnapshot()).toMatchObject({
+      status: ENGINE_STATUS.CHAIN_LIMIT,
+      message: '読み込みで状態コード: CHAIN_LIMIT (近隣更新の連鎖が上限に達し、新しい分を捨てた)。手順を入れ直した盤面が、設計図と 1 マス違った (最初は (3, 1, 2))。入れ直した盤面で始めた',
+    })
+    expect(onDiffers).toHaveBeenCalledTimes(1)
+    player.stop()
+  })
+
   // P5: 開始の入れ直しの途中の trap
   it('開始の入れ直しで trap が起きたら、idle に戻り、世界を持たず、onTrap が 1 回', async () => {
     const design = await designOf(readFixture('lever-wire-lamp'))
@@ -787,6 +803,26 @@ describe('再生器 (player.ts)', () => {
     // 見張りが効くこと: 呼び出しは拾い、注と文字列は拾わない
     expect(calls('x.tsx', 'const t = player.world?.gameTime()\nconst u = <b>{w.gameTime()}</b>')).toBe(2)
     expect(calls('x.tsx', "// w.gameTime()\nconst s = 'w.gameTime()'")).toBe(0)
+  })
+
+  // P3 は試験の中でつなぐので、本番のつなぎ (main.tsx の 1 行) はここで見る
+  it('main.tsx は、再生器の onDiffers を編集の流れの resync につなぐ', () => {
+    /** `onDiffers: …` の値の中の `editor.resync()` の呼び出しの数 (構文木で数える。注と文字列は数えない) */
+    const wired = (text: string) => {
+      const sf = ts.createSourceFile('main.tsx', text, ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX)
+      let n = 0
+      const walk = (node: ts.Node, inside: boolean): void => {
+        const here = inside || (ts.isPropertyAssignment(node) && node.name.getText(sf) === 'onDiffers')
+        if (here && ts.isCallExpression(node) && node.expression.getText(sf) === 'editor.resync') n++
+        ts.forEachChild(node, child => walk(child, here))
+      }
+      walk(sf, false)
+      return n
+    }
+    expect(wired(readFileSync(new URL('main.tsx', import.meta.url), 'utf-8'))).toBe(1)
+    // 見張りが効くこと
+    expect(wired('new Player({ onDiffers: () => editor.resync() })')).toBe(1)
+    expect(wired('// onDiffers: () => editor.resync()\nnew Player({ onTrap: () => editor.resync(), onDiffers: () => {} })')).toBe(0)
   })
 
   it('e2e の窓口 (testHook.ts) は読む関数 4 つだけで、読むたびに今の設計図・動かす盤面の写し・描く側から引き、時計を読まない', async () => {

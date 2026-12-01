@@ -1327,7 +1327,8 @@ mod repeaters {
     // 西のレバー → ダスト → ランプ → 南のレバーの順だと、ダストが東西の直線のうちにランプが点き、後でダストが角に曲がっても、
     // 指さなくなったランプは点いたまま残る (形だけの変化は形状更新で、ランプへ近隣更新が届かない。V06 §4.6・§5.3)。
     // ランプ → 南のレバー → ダスト → 西のレバーの順だと、ダストは初めから角で、ランプは消えたまま。
-    // UNVERIFIED: V06 §5.3 の実機の記録は 1.21.1 (dust-reshape-stale-target)。26.3 では、この PR の突き合わせ (束 c) で見る。
+    // V06 §5.3 の実機の記録は 1.21.1 (dust-reshape-stale-target)。26.3 でも、この 2 つの手順で同じになった
+    // (手元の記録。redstone-engine#52 の本文の束 c。fixture にはしていない)。
     // redstone-engine#45 の PR 13 の fixture (hand-order-*) とは別の 4 マス。
     #[test]
     fn r3_four_cells_whose_board_depends_on_the_order() {
@@ -1365,7 +1366,7 @@ mod repeaters {
             (0..8).for_each(|_| assert!(world.tick().is_ok()));
             assert_eq!(whole(world).0, before);
         }
-        // レバーを使うのを全部の後に回すと、どの順でも消えたまま (割れない)。
+        // レバーを使うのを全部の後に回すと、この順でも消えたまま (26.3 では、置く 24 順 × 使う順 2 通りの全部が消えたまま)。
         let late = [
             put(west, LEVER_OFF),
             put(dust, "redstone_wire"),

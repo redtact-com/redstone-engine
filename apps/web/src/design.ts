@@ -9,8 +9,10 @@
  * - 手をエンジンへ入れるのは `applyMove` の 1 か所だけ。編集の流れ (editor.ts) も `buildWorld` も、これを通す
  *   (書き漏らすと、編集の世界と入れ直した世界が黙ってずれる。apps/web/src/editor.test.ts がソースを読んで見張る)
  * - 開始・置き直しの失敗の戻し・trap の後は、どれも `buildWorld` (同じ手を新しい世界へ入れ直す)。設計図を settled で読む道は無い
- * - UNVERIFIED: 「編集の世界は、実機で時間を凍結した中で手で組むのと同じ」は V01 §4.8 の読解だけで、実機では確かめていない
- *   (redstone-engine#45 のチェックリスト)。この repo が合否にするのは「同じ境界に手を順に入れてから進める」ことで、凍結そのものではない
+ * - UNVERIFIED: 「編集の世界は、実機で時間を凍結した中で手で組むのと同じ」は V01 §4.8 の読解。手元の 26.3 では、凍結した中へ 1 手ずつ
+ *   入れた記録 (サーバのタスクと、パケットの受け口の 2 通り) が、凍結せずに同じ境界へ続けて入れた記録と、盤面・予約の列・番号の差まで
+ *   一致した (数は PR #52 の本文)。コミットした正解が無いので印は残す (redstone-engine#45 のチェックリスト)。
+ *   この repo が合否にするのは「同じ境界に手を順に入れてから進める」ことで、凍結そのものではない
  */
 
 import { EngineStoppedError, type Engine, type RustWorld, type StateTable } from '@redstone-engine/engine-js'
@@ -19,8 +21,9 @@ import { readChanges, toEngineCells } from './bridge'
 
 /**
  * 編集の 1 手。エンジンの入力 1 件と 1 対 1 (区間はいつも A)。
- * place の `state` は blockstate の文字列 (board の `placeState` が作る「置きたい状態」)。置く入力は、名前と、プレイヤーの操作で
- * 決まる値 (face・facing) のほかを読まないので、頼んだ状態でも、fixture の `place` の読み直した状態でも、そのまま渡せる
+ * place の `state` は、頼んだ状態の、全部の値を書いた blockstate の文字列 (board の `placeState` が作る「置きたい状態」)。置く入力は、
+ * 名前と、プレイヤーの操作で決まる値 (face・facing) のほかを読まない。fixture の `place` の block は 26.3 の記録 (答え) なので、手の列に
+ * 写す時は、名前と face・facing だけを取り、残りを既定の値にした状態の文字列に替えてから渡す (省略した名前のままでは引けない)
  */
 export type Move =
   | { readonly kind: 'place'; readonly pos: Pos3; readonly state: string }
