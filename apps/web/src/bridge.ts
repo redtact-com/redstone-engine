@@ -1,5 +1,5 @@
 /**
- * エンジン (engine-js) と盤面 (board) の橋渡し。編集の流れ (editor.ts) と再生器 (player.ts) が使う。React を知らない。
+ * エンジン (engine-js) と盤面 (board) の橋渡し。設計図 (design.ts)・編集の流れ (editor.ts)・再生器 (player.ts) が使う。React を知らない。
  *
  * - 依存は engine-js と board だけ (view-3d・React・deepslate を読まない。試験が見張る)。押せる物の判定 (`pickRoleOf`) は
  *   描く側の `pickRoleFrom` を使うので、画面 (App.tsx) に置いた
