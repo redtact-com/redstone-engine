@@ -218,7 +218,14 @@ rse-java → rse-core → rse-blocks-*  ┐
 - Node は 22 の 22.12 以上・24・26 以上が要る (ルートの engines。vitest 5 の engines と同じ範囲で、Vite 8 の `^20.19.0 || >=22.12.0` はこれを全部含む。#23)。
 - vite はルートの 1 つにまとめ、vitest と apps/web が同じ物を使う (試験の変換と束の vite を食い違わせない。#23)。
   ルートと apps/web の devDependencies の両方に同じ版を書くので、上げる時は一緒に上げる。分かれても `npm ls --all` は通り、tools/browser-typecheck.test.ts の (a) が落とす。
-- fixture は毎 tick、領域の全ブロックの blockstate の文字列を期待と比べる。fixture の expect をエンジンに合わせて書き換えない。
+- fixture は毎 tick、領域の全ブロックの blockstate の文字列を期待と比べる。fixture の expect と、place の block (26.3 の記録) を、エンジンに合わせて書き換えない。
+- 実行器が読む入力は use・place・break で、どれも区間 A。同じ tick の中は書いてある順に当てる。setblock・strict・範囲ほかの入力と、
+  撮る側の欄 (hand) は断る。形は `{tick, pos, action: "place", block}` と `{tick, pos, action: "break"}` (V04 §8 と redstone-sim#458)。
+  - place の block は 26.3 の記録 (置いた直後に読み直した状態)。エンジンに渡すのは名前と face・facing だけにし、置いた後のマスを block と
+    全部の値で比べる。操作で決まる値がほかにある素子を足す時は、2 つの実行器の要求の関数 (rse-cli の `request_of`・engine-js の `requestOf`) に足す。
+  - 置く前と後でマスが変わらない place は、block と同じでも合わないとする。空気を壊す break は、受けて何もしない。
+  - 領域の外の place と break・高さの外か格子の枠の外の place は、盤面を進める前に断る。
+  - startGameTime (撮った時の tick 0 の gameTime) は持つだけで、時計は 0 から始まる。
 - golden (conformance/golden.tsv) は、全 fixture の毎 tick の順序の指紋 (事象の列のハッシュと種類ごとの件数) と状態の要約 (全状態。マス・時刻と予約順のカウンター・
   設定・予約 tick の中身・ブロックイベントの列。中身と並びは crates/rse-core/src/summary.rs の冒頭) を、1 つのファイルに持つ
   (fixture ごとに分けない。1 本 30 ファイルの決まりのため)。事象の選び方・区間の印・ハッシュの作り方は crates/rse-core/src/trace.rs の冒頭にある。

@@ -8,7 +8,7 @@
 - **Java のコードを写さない**。典拠は redstone-sim の docs/vanilla の節 (「V06 §4.3」) と「Class.method」の名前、それに自分の言葉で書く。
 - **書く役はデコンパイルの出力を読まない**。redstone-sim の tools/decompile/out と、ほかのエンジン (Nucleation・mc-tick・redsim) の clone を開かない。メモで足りなければ、実装を止めて redstone-sim に「メモへの質問」の issue を立てる。
 - **PR は 1 本 30 ファイルまで**。新しい機能は draft PR で方針の承認をもらってから作る。
-- fixture の expect をエンジンに合わせて書き換えない。合わない時は、エンジンかメモを疑う。
+- fixture の expect と、place の block (26.3 の記録) を、エンジンに合わせて書き換えない。合わない時は、エンジンかメモを疑う。
 - テクスチャ・モデル・第三者のリソースパックを同梱しない。
 - 生成物 (wasm・状態表の JSON・target/・dist/) と手元の絶対パスをコミットしない。
 

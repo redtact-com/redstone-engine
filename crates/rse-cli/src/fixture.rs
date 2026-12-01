@@ -16,6 +16,20 @@
 //! - 期待の文字列は、書いてあるまま比べる。エンジンに合わせて直さない。
 //! - 状態コードが立ったら不一致と同じに扱う (未実装の経路を黙って通らない)。
 //! - 表に無いブロック・知らない入力は、エラーで止める (19 §11 の 5)。
+//! - 読む入力は use・place・break で、どれもプレイヤーの操作 (区間 A。19 §4.1)。同じ tick の中は書いてある順に当てる。
+//!   形は `{tick, pos, action: "place", block}` と `{tick, pos, action: "break"}` (V04 §8 と redstone-sim#458)。
+//!   撮る側の欄 (hand)・setblock・範囲ほかは断る。
+//! - **place の `block` は 26.3 の記録** (置いた直後に読み直した状態) で、期待である。
+//!   - エンジンに渡す要求は、`block` の名前と、プレイヤーの操作で決まる値 (face・facing) だけにし、ほかは既定の値にする
+//!     ([`request_of`])。記録をそのまま渡すと、答えをエンジンに教えることになる (点いて置かれるランプ・ダストの形ほか)。
+//!   - 置いた後のマスを、`block` と全部の値で比べる。違えば「記録と違う place」として報告に出し、合わないとする。
+//!   - 置く前と後でマスが変わらなければ、`block` と同じでも合わないとする。「(マスが変わらない)」の札が付くのは、断られた時と、
+//!     受けた物がその入力の連鎖で消えた時である (V04 §4.13)。fixture の place は、26.3 で置けた物だけである。
+//!   - 同じ tick の後の手に上書きされる物は、tick の終わりの盤面の比べには出ない。ここでだけ見える。
+//! - 空気を壊す break は、受けて何もしない (V04 §4.14 の「空気を壊そうとした時」)。
+//! - place と break の座標が領域の外・place の座標が高さの外か格子の枠の外なら、盤面を進める前に断る
+//!   ([`Fixture::run_observed`])。領域の外は比べないので、そこへ置いた結果を誰も見ない。
+//! - startGameTime (撮った時の tick 0 の gameTime) は読むが、持つだけ。世界の時計は 0 から始まるままで、報告も変わらない。
 //! - **読まない欄があれば、エラーで止める**。redstone-sim の fixture には、ここがまだ読まない欄
 //!   (trustAuthored・scheduled・comparators・cooldowns・blocks の items ほか) を持つ物がある。
 //!   黙って読み飛ばすと、違う比べ方のまま「一致」と出てしまう。
@@ -31,6 +45,7 @@
 //! - wasm の実行器 (packages/engine-js/test/fixture.ts) も、同じ物を同じ文で断る。
 
 use rse_engine::rse_core::input::{MarkedInput, sort_by_section};
+use rse_engine::rse_core::state::block;
 use rse_engine::{Config, Input, InputSection, Pos, StateId, Status, World, new_world};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -56,10 +71,16 @@ pub struct Fixture {
     pub to: Pos,
     /// 初めの盤面。
     pub blocks: Vec<(Pos, StateId)>,
-    /// 入力。fixture に書いてある並びのまま持つ。
+    /// 入力。fixture に書いてある並びのまま持つ。place の状態は、書いてある記録のまま (要求に削るのは [`apply`])。
     pub inputs: Vec<(u32, MarkedInput)>,
     /// 期待。tick ごとの「位置と blockstate の文字列」。
     pub expect: Vec<(u32, Vec<(Pos, String)>)>,
+    /// 撮った時の tick 0 の gameTime (startGameTime)。持つだけで、何にも使わない (冒頭の注)。
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "持つだけ。使う所ができたら、この印を外す")
+    )]
+    pub start_game_time: Option<u64>,
 }
 
 /// 1 マスの不一致。
@@ -69,6 +90,19 @@ pub struct Mismatch {
     pub pos: Pos,
     pub expect: String,
     pub actual: String,
+}
+
+/// 記録と違う結果になった place (冒頭の注)。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PlaceMismatch {
+    pub tick: u32,
+    pub pos: Pos,
+    /// 記録 (fixture の `block`)。
+    pub expect: StateId,
+    /// 置いた後のマス。
+    pub actual: StateId,
+    /// 置く前と後で、マスが変わらない。
+    pub unchanged: bool,
 }
 
 /// 実行の結果。
@@ -83,16 +117,19 @@ pub struct Report {
     pub mismatches: Vec<Mismatch>,
     /// 状態コードが立った tick と、その値。
     pub statuses: Vec<(u32, Status)>,
+    /// 記録と違う結果になった place (当てた順)。
+    pub places: Vec<PlaceMismatch>,
 }
 
 impl Report {
-    /// 毎 tick の全マスが一致し、状態コードも立たなかったか。
+    /// 毎 tick の全マスが一致し、状態コードも立たず、place も記録と同じだったか。
     pub fn passed(&self) -> bool {
-        self.mismatches.is_empty() && self.statuses.is_empty()
+        self.mismatches.is_empty() && self.statuses.is_empty() && self.places.is_empty()
     }
 }
 
-/// 合わない tick と座標が分かる形で書く。
+/// 合わない tick と座標が分かる形で書く。行の並びは、頭の項と同じ (不一致 → 状態コード → place)。
+/// 頭の 3 つ目の項は、記録と違う place が 1 件以上の時だけ書く。
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.passed() {
@@ -109,6 +146,9 @@ impl fmt::Display for Report {
             self.mismatches.len(),
             self.statuses.len()
         )?;
+        if !self.places.is_empty() {
+            write!(f, "・記録と違う place {} 件", self.places.len())?;
+        }
         for m in &self.mismatches {
             write!(
                 f,
@@ -124,12 +164,24 @@ impl fmt::Display for Report {
                 .collect();
             write!(f, "\n  tick {tick}: 状態コード {}", names.join(" | "))?;
         }
+        for p in &self.places {
+            let mark = if p.unchanged {
+                " (マスが変わらない)"
+            } else {
+                ""
+            };
+            write!(
+                f,
+                "\n  tick {} の place ({}, {}, {}){mark}: 期待 {} / 実際 {}",
+                p.tick, p.pos.x, p.pos.y, p.pos.z, p.expect, p.actual
+            )?;
+        }
         Ok(())
     }
 }
 
 /// 今読む欄 (上の段)。description・generated・skipUntil・skipReason は中身を使わないが、
-/// 比べ方を変えない欄なので通す (skipUntil と skipReason は文字列であることだけを確かめる)。
+/// 比べ方を変えない欄なので通す (skipUntil と skipReason は文字列であることだけを確かめる)。startGameTime は持つだけ。
 const ROOT_KEYS: &[&str] = &[
     "name",
     "description",
@@ -141,16 +193,22 @@ const ROOT_KEYS: &[&str] = &[
     "blocks",
     "inputs",
     "expect",
+    "startGameTime",
     "generated",
 ];
 const REGION_KEYS: &[&str] = &["from", "to"];
 const BLOCK_KEYS: &[&str] = &["pos", "block"];
 /// 入力の項目 (action が use の時)。
 const USE_INPUT_KEYS: &[&str] = &["tick", "pos", "action"];
+/// 入力の項目 (action が place の時)。撮る側の欄 (hand) は読まない。
+const PLACE_INPUT_KEYS: &[&str] = &["tick", "pos", "action", "block"];
+/// 入力の項目 (action が break の時)。
+const BREAK_INPUT_KEYS: &[&str] = &["tick", "pos", "action"];
 const EXPECT_KEYS: &[&str] = &["tick", "changes"];
 const CHANGE_KEYS: &[&str] = &["pos", "block"];
 
 /// 読まない欄があれば断る。`place` は、エラーに出す場所の名前。
+/// 読まない欄は、名前の UTF-8 のバイト順に並べて出す (serde_json の Map の順)。wasm の実行器も同じ順。
 fn only_known(value: &Value, place: &str, known: &[&str]) -> Result<(), String> {
     let object = value
         .as_object()
@@ -201,6 +259,55 @@ fn tick_of(value: &Value, name: &str) -> Result<u32, String> {
         .ok_or(format!("欄 {name} が 0 以上の整数でない"))
 }
 
+/// startGameTime の上限 (2^53 − 1)。wasm の実行器の数 (f64) が、どの整数も字面のとおりに持てる所まで。
+const MAX_GAME_TIME: u64 = (1 << 53) - 1;
+
+/// 書いてなくてもよい時刻の欄。書いてあれば、0 以上で [`MAX_GAME_TIME`] 以下の整数の字面であること (null も断る)。
+fn optional_game_time(value: &Value, name: &str) -> Result<Option<u64>, String> {
+    let Some(value) = value.get(name) else {
+        return Ok(None);
+    };
+    match value.as_u64() {
+        Some(n) if n <= MAX_GAME_TIME => Ok(Some(n)),
+        _ => Err(format!("欄 {name} が 0 以上の整数でない")),
+    }
+}
+
+/// place の記録 (置いた直後に読み直した状態) から、エンジンに渡す要求を作る (冒頭の注)。
+/// 残すのは、ブロックと、プレイヤーの操作で決まる値 (面に付く素子の face と facing・リピーターの facing。V09 §4.1・V07 §4.13) だけで、
+/// ほかは既定の値にする。操作で決まる値がほかにある素子を入れる時に、ここへ足す
+/// (足し忘れると、置いた後のマスが記録と合わない)。
+fn request_of(record: StateId) -> StateId {
+    let block = record.block();
+    ["face", "facing"]
+        .into_iter()
+        .filter_map(|name| block.prop(name))
+        .fold(block.default_state(), |request, prop| {
+            request.with_value(prop, record.value(prop))
+        })
+}
+
+/// 入力 1 件を世界に当てる。立った状態コードと、記録と違う結果になった place (あれば) を返す。
+fn apply(world: &mut World, tick: u32, marked: MarkedInput) -> (Status, Option<PlaceMismatch>) {
+    let MarkedInput { section, input } = marked;
+    let Input::Place { pos, state: expect } = input else {
+        return (world.input(section, input).status, None);
+    };
+    let before = world.get_state(pos);
+    let state = request_of(expect);
+    let status = world.input(section, Input::Place { pos, state }).status;
+    let actual = world.get_state(pos);
+    let unchanged = actual == before;
+    let wrong = PlaceMismatch {
+        tick,
+        pos,
+        expect,
+        actual,
+        unchanged,
+    };
+    (status, (unchanged || actual != expect).then_some(wrong))
+}
+
 /// 座標の欄。i32 に収まる整数の字面 3 つだけを読む (`-0` ほかは、上の `tick_of` と同じく断る)。
 fn pos_of(value: &Value, name: &str) -> Result<Pos, String> {
     let bad = || format!("欄 {name} が整数 3 つの配列でない");
@@ -244,21 +351,47 @@ impl Fixture {
             return Err(format!("状態表に無いブロック: {}", unknown.join(", ")));
         }
 
+        // use (右クリック)・place・break は、どれもプレイヤーの操作 (区間 A。19 §4.1)。
+        // place の表に無いブロックは、blocks と同じく、全部の入力を読んでから断る (expect を読む前)。
         let mut inputs = Vec::new();
         for entry in list(&root, "inputs")? {
             let pos = pos_of(entry, "pos")?;
-            let marked = match text(entry, "action")?.as_str() {
-                // 右クリックはプレイヤーの操作 (区間 A。19 §4.1)。
+            let input = match text(entry, "action")?.as_str() {
                 "use" => {
                     only_known(entry, "inputs の項目 (use)", USE_INPUT_KEYS)?;
-                    MarkedInput {
-                        section: InputSection::A,
-                        input: Input::Use { pos },
+                    Some(Input::Use { pos })
+                }
+                "place" => {
+                    only_known(entry, "inputs の項目 (place)", PLACE_INPUT_KEYS)?;
+                    let name = text(entry, "block")?;
+                    match StateId::parse(&name) {
+                        Ok(state) if state.is_air() => {
+                            return Err("inputs の place の block が空気".to_owned());
+                        }
+                        Ok(state) => Some(Input::Place { pos, state }),
+                        Err(_) => {
+                            if !unknown.contains(&name) {
+                                unknown.push(name);
+                            }
+                            None
+                        }
                     }
+                }
+                "break" => {
+                    only_known(entry, "inputs の項目 (break)", BREAK_INPUT_KEYS)?;
+                    Some(Input::Break { pos })
                 }
                 other => return Err(format!("対応していない入力: {other}")),
             };
-            inputs.push((tick_of(entry, "tick")?, marked));
+            let tick = tick_of(entry, "tick")?;
+            let section = InputSection::A;
+            inputs.extend(input.map(|input| (tick, MarkedInput { section, input })));
+        }
+        if !unknown.is_empty() {
+            return Err(format!(
+                "inputs の place に状態表に無いブロック: {}",
+                unknown.join(", ")
+            ));
         }
 
         let mut expect = Vec::new();
@@ -279,6 +412,7 @@ impl Fixture {
         // TS の CI の飛ばす印と、その理由の文。中身は使わず、比べ方を変えない (冒頭の注)。
         optional_text(&root, "skipUntil")?;
         optional_text(&root, "skipReason")?;
+        let start_game_time = optional_game_time(&root, "startGameTime")?;
         Ok(Fixture {
             name,
             mc_version,
@@ -288,6 +422,7 @@ impl Fixture {
             blocks,
             inputs,
             expect,
+            start_game_time,
         })
     }
 
@@ -334,10 +469,54 @@ impl Fixture {
         Ok(())
     }
 
+    /// 領域の外の place と break を断る (冒頭の注)。書いてある順に見て、最初の 1 つを出す。
+    /// use と、初めの盤面のブロックは、領域の外でもよい。
+    fn check_region(&self) -> Result<(), String> {
+        for (_, marked) in &self.inputs {
+            let (action, pos) = match marked.input {
+                Input::Place { pos, .. } => ("place", pos),
+                Input::Break { pos } => ("break", pos),
+                _ => continue,
+            };
+            let inside = (self.from.x..=self.to.x).contains(&pos.x)
+                && (self.from.y..=self.to.y).contains(&pos.y)
+                && (self.from.z..=self.to.z).contains(&pos.z);
+            if !inside {
+                return Err(format!(
+                    "inputs の {action} ({}, {}, {}) が領域の外にある",
+                    pos.x, pos.y, pos.z
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// 高さの外・格子の枠の外の place を断る (冒頭の注)。書いてある順に見て、最初の 1 つを出す。
+    ///
+    /// 枠 (1 辺 256 セクション) は、初めの盤面を置いた `world` に、place のマスを書いてある順に足した箱で見る
+    /// (入力は世界の格子を広げるだけで、縮めない)。聞く時の状態は、空気でない決まった 1 つ (石) にする。
+    fn check_room(&self, world: &World) -> Result<(), String> {
+        let mut cells = Vec::new();
+        for (_, marked) in &self.inputs {
+            let Input::Place { pos, .. } = marked.input else {
+                continue;
+            };
+            cells.push((pos, block::STONE.default_state()));
+            if !world.can_set_all_raw(cells.iter().copied()) {
+                return Err(format!(
+                    "inputs の place ({}, {}, {}) に置けない (高さか格子の枠の外)",
+                    pos.x, pos.y, pos.z
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// 回して、毎 tick の領域の全マスを期待と比べる。
     ///
-    /// `ticks` を超える tick は、読んだ時でなく、ここで盤面を置く前に断る。回す所で確かめるので、
-    /// 読んだ後に写しを変えた試験でも、tick の繰り返しが届かない入力と期待を黙って残さない。
+    /// `ticks` を超える tick・領域の外の place と break・高さか格子の枠の外の place は、読んだ時でなく、ここで盤面を進める前に断る
+    /// (ticks → 領域 → 初めの盤面 → 高さと枠の順)。回す所で確かめるので、読んだ後に写しを変えた試験でも、
+    /// tick の繰り返しが届かない入力と期待や、比べない所への入力を黙って残さない。golden と events もここを通る。
     pub fn run(&self) -> Result<Report, String> {
         self.run_observed(|_, _| {})
     }
@@ -346,6 +525,7 @@ impl Fixture {
     /// `observe` を呼ぶ。golden (crate::golden) が、その tick の事象の列と状態の要約を取る。
     pub fn run_observed(&self, mut observe: impl FnMut(u32, &mut World)) -> Result<Report, String> {
         self.check_ticks()?;
+        self.check_region()?;
         let mut world = new_world(Config::default());
         // 期待の盤面。領域の全マスを空気で埋め、初めの盤面を載せる。
         let mut board: BTreeMap<Key, String> = self
@@ -366,6 +546,8 @@ impl Fixture {
             }
         }
 
+        self.check_room(&world)?;
+
         let mut report = Report {
             name: self.name.clone(),
             ticks: self.ticks,
@@ -373,6 +555,7 @@ impl Fixture {
             compared: 0,
             mismatches: Vec::new(),
             statuses: Vec::new(),
+            places: Vec::new(),
         };
         for t in 0..=self.ticks {
             // 初めの盤面は tick −1 の状態。t = 0 では進めず、tick 0 の入力だけを適用する (冒頭の注)。
@@ -382,7 +565,9 @@ impl Fixture {
                 report.ticked += 1;
             }
             for marked in self.inputs_at(t) {
-                status |= world.input(marked.section, marked.input).status;
+                let (raised, wrong) = apply(&mut world, t, marked);
+                status |= raised;
+                report.places.extend(wrong);
             }
             if !status.is_ok() {
                 report.statuses.push((t, status));
@@ -630,7 +815,8 @@ mod tests {
     }
 
     // 2 か所が崩れた写しは、読む順で先に当たる方の文を出す。読む順は、上の段の読まない欄 → region → blocks → inputs → expect →
-    // name → mcVersion → ticks → skipUntil → skipReason で、回す前に inputs → expect の ticks、その後に盤面を置く。
+    // name → mcVersion → ticks → skipUntil → skipReason → startGameTime で、回す前に inputs → expect の ticks、その後に盤面を置く
+    // (place・break の項目と、領域・高さと枠の検査は、place_and_break_report_the_first_broken_spot が見る)。
     // ticks を超える入力が 2 つなら、書いてある並びの先の方 (小さい方ではない)。wasm の実行器の試験も同じ写しを見る。
     #[test]
     fn two_broken_spots_report_the_first_in_reading_order() {
@@ -923,8 +1109,8 @@ mod tests {
         .unwrap_err();
         // 名前は出た順に並べ、重なりは 1 回 (名前順と逆に並べた盤面で見る)。
         assert_eq!(err, "状態表に無いブロック: no_such_block, another_unknown");
-        let err = with("[]", r#"[{"tick":0,"pos":[0,0,0],"action":"place"}]"#).unwrap_err();
-        assert_eq!(err, "対応していない入力: place");
+        let err = with("[]", r#"[{"tick":0,"pos":[0,0,0],"action":"setblock"}]"#).unwrap_err();
+        assert_eq!(err, "対応していない入力: setblock");
         assert!(with("[]", "[]").unwrap().passed());
         assert!(run_json("{").is_err());
     }
@@ -952,7 +1138,7 @@ mod tests {
     //   ダストの要求は既定の状態 (4 方向 none) で、形は置いた時の規則と形状更新が決める。
     // - そこから fixture の入力で回すと、更新なしで読んだ世界 (上の試験が expect と比べている世界) と、
     //   毎 tick 全マスが同じになる。
-    // fixture のファイルは変えない。入力の action に置くを足さない (実機のハーネスに無い)。
+    // fixture のファイルは変えない。
     #[test]
     fn initial_boards_can_be_built_by_placing_in_any_order() {
         let orders = permutations(5);
@@ -1035,5 +1221,1074 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ---- 入力の place・break と startGameTime (#51)。wasm の実行器の試験も、同じ盤面と同じ文を見る ----
+    //
+    // 期待は自分で書いた物で、「実行器が崩れを見つけるか」だけに使う。26.3 の記録の fixture は conformance に入れる (#45 の PR 13 から)。
+
+    /// 穴 (`VERSION`・`TICKS`・`REGION`・`BLOCKS`・`INPUTS`・`EXPECT`) の一部だけを替えた盤面の JSON。
+    /// 既定は、石の床 (x 0〜2・y 0・z 0〜1) の (0, 1, 0) に入った床置きのレバー・領域 (0,0,0)〜(2,1,1)・ticks 0・入力も期待も無し。
+    fn board(holes: &[(&str, &str)]) -> String {
+        let mut json = String::from(
+            r#"{"name":"x","mcVersion":VERSION,"ticks":TICKS,"region":REGION,"blocks":BLOCKS,"inputs":INPUTS,"expect":EXPECT}"#,
+        );
+        for (hole, default) in [
+            ("VERSION", r#""26.3""#),
+            ("TICKS", "0"),
+            ("REGION", r#"{"from":[0,0,0],"to":[2,1,1]}"#),
+            ("BLOCKS", &blocks(&[])),
+            ("INPUTS", "[]"),
+            ("EXPECT", "[]"),
+        ] {
+            let value = holes
+                .iter()
+                .find(|(h, _)| *h == hole)
+                .map_or(default, |(_, v)| *v);
+            json = json.replace(hole, value);
+        }
+        json
+    }
+
+    /// 既定の盤面のブロックに、`extra` (座標と名前) を足した列。
+    fn blocks(extra: &[(&str, &str)]) -> String {
+        let floor = ["0,0,0", "0,0,1", "1,0,0", "1,0,1", "2,0,0", "2,0,1"].map(|p| (p, "stone"));
+        let lever = ("0,1,0", "lever[face=floor,facing=east,powered=true]");
+        let all: Vec<String> = floor
+            .iter()
+            .chain([&lever])
+            .chain(extra)
+            .map(|(pos, block)| format!(r#"{{"pos":[{pos}],"block":"{block}"}}"#))
+            .collect();
+        list_of(&all)
+    }
+
+    fn list_of(items: &[String]) -> String {
+        format!("[{}]", items.join(","))
+    }
+
+    fn place(tick: i32, pos: &str, block: &str) -> String {
+        format!(r#"{{"tick":{tick},"pos":[{pos}],"action":"place","block":"{block}"}}"#)
+    }
+
+    /// place 以外の入力 (use・break ほか)。
+    fn act(tick: i32, pos: &str, action: &str) -> String {
+        format!(r#"{{"tick":{tick},"pos":[{pos}],"action":"{action}"}}"#)
+    }
+
+    /// 期待の 1 tick 分。
+    fn changes(tick: u32, cells: &[(&str, &str)]) -> String {
+        let cells: Vec<String> = cells
+            .iter()
+            .map(|(pos, block)| format!(r#"{{"pos":[{pos}],"block":"{block}"}}"#))
+            .collect();
+        format!(r#"{{"tick":{tick},"changes":{}}}"#, list_of(&cells))
+    }
+
+    /// 回した報告の全文か、断りの文。
+    fn text_of(json: &str) -> String {
+        run_json(json).map_or_else(|e| e, |report| report.to_string())
+    }
+
+    /// 既定の盤面に入力だけを入れた報告の全文か、断りの文。
+    fn with_inputs(inputs: &[String]) -> String {
+        text_of(&board(&[("INPUTS", &list_of(inputs))]))
+    }
+
+    fn wire(east: &str, north: &str, power: u8, south: &str, west: &str) -> String {
+        format!("redstone_wire[east={east},north={north},power={power},south={south},west={west}]")
+    }
+
+    const LIT: &str = "redstone_lamp[lit=true]";
+    const UNLIT: &str = "redstone_lamp[lit=false]";
+    const LEVER_OFF: &str = "lever[face=floor,facing=east,powered=false]";
+    const REPEATER: &str = "repeater[delay=1,facing=west,locked=false,powered=false]";
+    const PASSED: &str = "x: 一致 (tick 0〜0・12 マス)";
+
+    // 同じ tick の入力は、書いてある順に当たる。順を替えると結果が変わる盤面で見る。
+    // ダスト (1,1,0) は入ったレバーの東。ランプ (2,1,0) はその東で、ダスト (1,1,1) が無い間は直線の延長に指される。
+    // ダスト (1,1,1) を置くと、1 本目の形が西と南になり、ランプを指さなくなる (V06 §2.1・§4.3)。
+    // 置く状態は、置く前の盤面で決まる (V04 §4.13 の手順 4・V11 §4.1)。点いて置かれたランプは 4 gt 後に消える (V11 §4.1)。
+    #[test]
+    fn inputs_run_in_written_order() {
+        let straight = wire("side", "none", 15, "none", "side");
+        let (bent, second) = (
+            wire("none", "none", 15, "side", "side"),
+            wire("none", "side", 14, "side", "none"),
+        );
+        let first = place(0, "1,1,0", &straight);
+        let last = place(0, "1,1,1", &second);
+        let run = |lamp: &str, inputs: &[String]| {
+            let mut at_0 = vec![("1,1,0", bent.as_str()), ("1,1,1", second.as_str())];
+            at_0.push(("2,1,0", lamp));
+            let expect = [changes(0, &at_0), changes(4, &[("2,1,0", UNLIT)])];
+            text_of(&board(&[
+                ("TICKS", "4"),
+                ("INPUTS", &list_of(inputs)),
+                ("EXPECT", &list_of(&expect)),
+            ]))
+        };
+        let lit = place(0, "2,1,0", LIT);
+        let unlit = place(0, "2,1,0", UNLIT);
+        let passed = "x: 一致 (tick 0〜4・60 マス)";
+        assert_eq!(
+            run(LIT, &[first.clone(), lit.clone(), last.clone()]),
+            passed
+        );
+        assert_eq!(
+            run(UNLIT, &[first.clone(), last.clone(), unlit.clone()]),
+            passed
+        );
+        // 順だけを替えると、ランプの記録と、tick 0〜3 のランプのマスが合わない。
+        let swapped = run(LIT, &[first.clone(), last.clone(), lit]);
+        let cell = |t| format!("\n  tick {t} (2, 1, 0): 期待 {LIT} / 実際 {UNLIT}");
+        let want = format!(
+            "x: 不一致 4 マス・状態コード 0 件・記録と違う place 1 件{}{}{}{}\n  tick 0 の place (2, 1, 0): 期待 {LIT} / 実際 {UNLIT}",
+            cell(0),
+            cell(1),
+            cell(2),
+            cell(3)
+        );
+        assert_eq!(swapped, want);
+
+        // use と place・break と place の前後。どれも区間 A なので、26.3 の fixture でも並べ替えない。
+        let (use_lever, break_lever) = (act(0, "0,1,0", "use"), act(0, "0,1,0", "break"));
+        let lamp = |lamp: &str| place(0, "1,1,0", lamp);
+        for (inputs, lever, lamp) in [
+            ([use_lever.clone(), lamp(UNLIT)], LEVER_OFF, UNLIT),
+            ([lamp(LIT), use_lever], LEVER_OFF, LIT),
+            ([break_lever.clone(), lamp(UNLIT)], "air", UNLIT),
+            ([lamp(LIT), break_lever], "air", LIT),
+        ] {
+            let expect = changes(0, &[("0,1,0", lever), ("1,1,0", lamp)]);
+            let json = board(&[
+                ("INPUTS", &list_of(&inputs)),
+                ("EXPECT", &list_of(&[expect])),
+            ]);
+            assert_eq!(text_of(&json), PASSED, "{inputs:?}");
+        }
+
+        // tick 1 に置いて tick 2 に切ると、4 gt 後の tick 6 に消える。リピーターは、入力のある所に置くと 1 gt 後に点く (V07 §4.13)。
+        let late = [place(1, "1,1,0", LIT), act(2, "0,1,0", "use")];
+        let expect = [
+            changes(1, &[("1,1,0", LIT)]),
+            changes(2, &[("0,1,0", LEVER_OFF)]),
+            changes(6, &[("1,1,0", UNLIT)]),
+        ];
+        let json = board(&[
+            ("TICKS", "6"),
+            ("INPUTS", &list_of(&late)),
+            ("EXPECT", &list_of(&expect)),
+        ]);
+        assert_eq!(text_of(&json), "x: 一致 (tick 0〜6・84 マス)");
+        let on = "repeater[delay=1,facing=west,locked=false,powered=true]";
+        let expect = list_of(&[
+            changes(0, &[("1,1,0", REPEATER)]),
+            changes(1, &[("1,1,0", on)]),
+        ]);
+        // 1.21.1 の fixture でも place を読む。block は `minecraft:` つきで、値を省いてもよい (blocks と同じ読み方。省いた値は既定)。
+        for (version, block) in [
+            (r#""26.3""#, REPEATER),
+            (r#""1.21.1""#, REPEATER),
+            (r#""26.3""#, "minecraft:repeater[facing=west]"),
+        ] {
+            let json = board(&[
+                ("VERSION", version),
+                ("TICKS", "1"),
+                ("INPUTS", &list_of(&[place(0, "1,1,0", block)])),
+                ("EXPECT", &expect),
+            ]);
+            assert_eq!(text_of(&json), "x: 一致 (tick 0〜1・24 マス)", "{block}");
+        }
+    }
+
+    // 既定でない face と facing の物 (壁付きのレバー・天井付きのボタン) も、記録のとおりに置かれる。
+    #[test]
+    fn face_and_facing_reach_the_engine() {
+        let lever = "lever[face=wall,facing=south,powered=false]";
+        let button = "stone_button[face=ceiling,facing=east,powered=false]";
+        let json = board(&[
+            ("REGION", r#"{"from":[0,0,0],"to":[2,2,1]}"#),
+            ("BLOCKS", &blocks(&[("1,1,0", "stone"), ("2,2,0", "stone")])),
+            (
+                "INPUTS",
+                &list_of(&[place(0, "1,1,1", lever), place(0, "2,1,0", button)]),
+            ),
+            (
+                "EXPECT",
+                &list_of(&[changes(0, &[("1,1,1", lever), ("2,1,0", button)])]),
+            ),
+        ]);
+        assert_eq!(text_of(&json), "x: 一致 (tick 0〜0・18 マス)");
+    }
+
+    // エンジンに渡す要求は、ブロックと face・facing だけが記録のとおりで、ほかは既定の値 (状態表の全部)。
+    #[test]
+    fn request_keeps_only_what_the_player_decides() {
+        use rse_engine::rse_core::state::STATE_COUNT;
+        let mut kept = 0;
+        for id in 0..STATE_COUNT as u16 {
+            let record = StateId(id);
+            let request = request_of(record);
+            let block = record.block();
+            assert_eq!(request.block(), block, "{record}");
+            for (prop, def) in block.def().props.iter().enumerate() {
+                let from = match def.name {
+                    "face" | "facing" => record,
+                    _ => block.default_state(),
+                };
+                assert_eq!(
+                    request.value(prop),
+                    from.value(prop),
+                    "{record} {}",
+                    def.name
+                );
+                kept += usize::from(request.value(prop) != block.default_state().value(prop));
+            }
+        }
+        assert!(kept > 0);
+        let parse = |text| StateId::parse(text).unwrap();
+        for (record, request) in [
+            (LIT, UNLIT),
+            (
+                "redstone_wire[east=side,north=up,power=15,south=side,west=side]",
+                "redstone_wire",
+            ),
+            (
+                "repeater[delay=4,facing=east,locked=true,powered=true]",
+                "repeater[delay=1,facing=east,locked=false,powered=false]",
+            ),
+            (
+                "lever[face=ceiling,facing=south,powered=true]",
+                "lever[face=ceiling,facing=south,powered=false]",
+            ),
+            (
+                "oak_button[face=floor,facing=west,powered=true]",
+                "oak_button[face=floor,facing=west,powered=false]",
+            ),
+        ] {
+            assert_eq!(request_of(parse(record)), parse(request), "{record}");
+        }
+    }
+
+    // trace の入力の事象に載る状態 (エンジンに渡した物) も、削った要求である。tick 1 からも同じで、区間はどれも A。
+    #[cfg(feature = "trace")]
+    #[test]
+    fn traced_input_is_the_request() {
+        use rse_engine::rse_core::trace::Event;
+        let records = [
+            (
+                "1,1,0",
+                "redstone_wire[east=side,north=none,power=15,south=none,west=side]",
+                "redstone_wire",
+            ),
+            ("2,1,0", LIT, UNLIT),
+            (
+                "2,1,1",
+                "repeater[delay=4,facing=south,locked=true,powered=true]",
+                "repeater[facing=south]",
+            ),
+        ];
+        let inputs: Vec<String> = (0..)
+            .zip(records)
+            .map(|(t, (pos, record, _))| place(t, pos, record))
+            .collect();
+        let json = board(&[("TICKS", "2"), ("INPUTS", &list_of(&inputs))]);
+        let fixture = Fixture::parse(&json).unwrap();
+        let rows = crate::golden::observe(&fixture).unwrap();
+        let given: Vec<StateId> = rows
+            .iter()
+            .flat_map(|row| &row.records)
+            .filter_map(|record| match record.event {
+                Event::Input(Input::Place { state, .. })
+                    if record.section == Some(InputSection::A) =>
+                {
+                    Some(state)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            given,
+            records.map(|(_, _, request)| StateId::parse(request).unwrap())
+        );
+        // 記録のままの状態は、要求と違う (上の比べが同じ物どうしにならない)。
+        assert_ne!(given[1], StateId::parse(LIT).unwrap());
+    }
+
+    /// 支えの無いリピーター (1, 2, 0) の真下に、天井付きのレバーを置く盤面。エンジンは受ける (リピーターの下面は支える) が、
+    /// 連鎖でリピーターが落ち、レバーも支えを失って消える (V04 §4.13 の「書き込みが真を返した後で…消えた場合」)。
+    fn vanishing() -> String {
+        board(&[
+            ("REGION", r#"{"from":[0,0,0],"to":[2,2,1]}"#),
+            ("BLOCKS", &blocks(&[("1,2,0", REPEATER)])),
+            (
+                "INPUTS",
+                &list_of(&[place(
+                    0,
+                    "1,1,0",
+                    "lever[face=ceiling,facing=north,powered=false]",
+                )]),
+            ),
+            ("EXPECT", &list_of(&[changes(0, &[("1,2,0", "air")])])),
+        ])
+    }
+
+    // 置いた後のマスを記録と全部の値で比べる。置く前と後で変わらなければ、記録と同じでも合わないとする。
+    #[test]
+    fn place_result_is_compared_with_the_record() {
+        // マスが変わらない: 支えが無い・ほかのブロックがある・同じブロックがある・受けた物が連鎖で消える。
+        let air = "x: 不一致 0 マス・状態コード 0 件・記録と違う place 1 件\n  tick 0 の place";
+        let cross = wire("side", "side", 0, "side", "side");
+        let no_support = board(&[
+            ("BLOCKS", "[]"),
+            ("INPUTS", &list_of(&[place(0, "1,1,0", &cross)])),
+        ]);
+        assert_eq!(
+            text_of(&no_support),
+            format!("{air} (1, 1, 0) (マスが変わらない): 期待 {cross} / 実際 air")
+        );
+        assert_eq!(
+            with_inputs(&[place(0, "0,0,0", UNLIT)]),
+            format!("{air} (0, 0, 0) (マスが変わらない): 期待 {UNLIT} / 実際 stone")
+        );
+        assert_eq!(
+            with_inputs(&[place(0, "0,0,0", "stone")]),
+            format!("{air} (0, 0, 0) (マスが変わらない): 期待 stone / 実際 stone")
+        );
+        assert_eq!(
+            text_of(&vanishing()),
+            format!(
+                "{air} (1, 1, 0) (マスが変わらない): 期待 lever[face=ceiling,facing=north,powered=false] / 実際 air"
+            )
+        );
+
+        // 値が違う: ランプの lit・ダストの形・リピーターの delay・locked。種類は同じ。盤面の期待は、エンジンの答えに合わせてある。
+        let values = [
+            ("1,1,0", UNLIT, LIT),
+            (
+                "1,1,0",
+                "redstone_wire[east=none,north=none,power=15,south=none,west=side]",
+                "redstone_wire[east=side,north=none,power=15,south=none,west=side]",
+            ),
+            (
+                "1,1,0",
+                "repeater[delay=4,facing=west,locked=false,powered=false]",
+                REPEATER,
+            ),
+            (
+                "1,1,0",
+                "repeater[delay=1,facing=west,locked=true,powered=false]",
+                REPEATER,
+            ),
+        ];
+        for (pos, record, actual) in values {
+            let json = board(&[
+                ("INPUTS", &list_of(&[place(0, pos, record)])),
+                ("EXPECT", &list_of(&[changes(0, &[(pos, actual)])])),
+            ]);
+            assert_eq!(
+                text_of(&json),
+                format!(
+                    "x: 不一致 0 マス・状態コード 0 件・記録と違う place 1 件\n  tick 0 の place (1, 1, 0): 期待 {record} / 実際 {actual}"
+                )
+            );
+            assert!(!run_json(&json).unwrap().passed());
+        }
+
+        // 行には、その入力の tick と座標が出る。2 件あれば 2 行で、当てた順。盤面の不一致があれば、その後に出る。
+        let json = board(&[
+            ("TICKS", "3"),
+            (
+                "INPUTS",
+                &list_of(&[place(3, "2,0,1", "stone"), place(1, "1,0,0", UNLIT)]),
+            ),
+            ("EXPECT", &list_of(&[changes(3, &[("2,1,1", "stone")])])),
+        ]);
+        assert_eq!(
+            text_of(&json),
+            format!(
+                "x: 不一致 1 マス・状態コード 0 件・記録と違う place 2 件\n  tick 3 (2, 1, 1): 期待 stone / 実際 air\n  tick 1 の place (1, 0, 0) (マスが変わらない): 期待 {UNLIT} / 実際 stone\n  tick 3 の place (2, 0, 1) (マスが変わらない): 期待 stone / 実際 stone"
+            )
+        );
+        // 同じ tick の 2 件目からも、同じマスの 2 件目も、後の手に上書きされた手も、当てた順に全部出る (startGameTime があっても、1.21.1 でも同じ)。
+        // 記録は、JSON に書いてある字でなく、状態の名前で書く。
+        for version in [r#""26.3""#, r#""1.21.1""#] {
+            let json = board(&[
+                ("VERSION", version),
+                (
+                    "INPUTS",
+                    &list_of(&[
+                        place(0, "1,1,0", "minecraft:redstone_lamp"),
+                        act(0, "1,1,0", "break"),
+                        place(0, "1,1,0", "stone"),
+                        place(0, "1,0,0", UNLIT),
+                        place(0, "0,0,0", "stone"),
+                        place(0, "0,0,0", UNLIT),
+                    ]),
+                ),
+                ("EXPECT", &list_of(&[changes(0, &[("1,1,0", "stone")])])),
+            ])
+            .replacen('{', r#"{"startGameTime": 7, "#, 1);
+            assert_eq!(
+                text_of(&json),
+                format!(
+                    "x: 不一致 0 マス・状態コード 0 件・記録と違う place 4 件\n  tick 0 の place (1, 1, 0): 期待 {UNLIT} / 実際 {LIT}\n  tick 0 の place (1, 0, 0) (マスが変わらない): 期待 {UNLIT} / 実際 stone\n  tick 0 の place (0, 0, 0) (マスが変わらない): 期待 stone / 実際 stone\n  tick 0 の place (0, 0, 0) (マスが変わらない): 期待 {UNLIT} / 実際 stone"
+                )
+            );
+        }
+        // 変わらない place の後も続けて回す (同じ tick の次の入力も、次の tick も)。
+        let json = board(&[
+            ("TICKS", "1"),
+            (
+                "INPUTS",
+                &list_of(&[
+                    place(0, "1,0,0", "stone"),
+                    place(0, "1,1,0", "stone"),
+                    place(1, "2,1,0", "stone"),
+                ]),
+            ),
+            (
+                "EXPECT",
+                &list_of(&[
+                    changes(0, &[("1,1,0", "stone")]),
+                    changes(1, &[("2,1,0", "stone")]),
+                ]),
+            ),
+        ]);
+        assert_eq!(
+            text_of(&json),
+            "x: 不一致 0 マス・状態コード 0 件・記録と違う place 1 件\n  tick 0 の place (1, 0, 0) (マスが変わらない): 期待 stone / 実際 stone"
+        );
+    }
+
+    // 報告の 3 種の行。頭の 3 つ目の項は place が 1 件以上の時だけで、行の並びは頭と同じ。wasm の試験も同じ字を見る。
+    #[test]
+    fn report_lines_are_in_the_order_of_the_head() {
+        let at = Pos::new(1, -2, 3);
+        let parse = |text| StateId::parse(text).unwrap();
+        let place = |tick, unchanged| PlaceMismatch {
+            tick,
+            pos: at,
+            expect: parse(LIT),
+            actual: parse("stone"),
+            unchanged,
+        };
+        let mut report = Report {
+            name: "r".to_owned(),
+            ticks: 9,
+            ticked: 9,
+            compared: 120,
+            mismatches: vec![Mismatch {
+                tick: 5,
+                pos: at,
+                expect: "stone".to_owned(),
+                actual: "air".to_owned(),
+            }],
+            statuses: vec![(6, Status::CHAIN_LIMIT | Status::SAFETY)],
+            places: vec![place(7, false), place(8, true)],
+        };
+        assert_eq!(
+            report.to_string(),
+            "r: 不一致 1 マス・状態コード 1 件・記録と違う place 2 件\n  tick 5 (1, -2, 3): 期待 stone / 実際 air\n  tick 6: 状態コード CHAIN_LIMIT | SAFETY\n  tick 7 の place (1, -2, 3): 期待 redstone_lamp[lit=true] / 実際 stone\n  tick 8 の place (1, -2, 3) (マスが変わらない): 期待 redstone_lamp[lit=true] / 実際 stone"
+        );
+        report.places.clear();
+        assert!(!report.passed());
+        assert_eq!(
+            report.to_string(),
+            "r: 不一致 1 マス・状態コード 1 件\n  tick 5 (1, -2, 3): 期待 stone / 実際 air\n  tick 6: 状態コード CHAIN_LIMIT | SAFETY"
+        );
+        // どの 1 種だけでも、合わないとする。
+        report.mismatches.clear();
+        assert!(!report.passed());
+        report.statuses.clear();
+        assert!(report.passed());
+        assert_eq!(report.to_string(), "r: 一致 (tick 0〜9・120 マス)");
+        report.places.push(place(0, false));
+        assert!(!report.passed());
+    }
+
+    // 入力が立てた状態コードを捨てない。連鎖の上限 0 の世界では、ダストの place と break・レバーの use が CHAIN_LIMIT を立てる
+    // (置けた手でも立つ。盤面が合っていれば、捨てると黙って一致になる)。
+    #[test]
+    fn statuses_of_place_and_break_are_kept() {
+        let pos = Pos::new(1, 1, 0);
+        let marked = |input| MarkedInput {
+            section: InputSection::A,
+            input,
+        };
+        for (limit, want) in [(0, Status::CHAIN_LIMIT), (1000, Status::OK)] {
+            let mut world = new_world(Config {
+                max_chained_updates: limit,
+                ..Config::default()
+            });
+            world.set_state_raw(Pos::new(1, 0, 0), block::STONE.default_state());
+            let cross = StateId::parse(&wire("side", "side", 0, "side", "side")).unwrap();
+            let (status, wrong) = apply(&mut world, 0, marked(Input::Place { pos, state: cross }));
+            assert_eq!((status, wrong), (want, None), "place {limit}");
+            let (status, wrong) = apply(&mut world, 0, marked(Input::Break { pos }));
+            assert_eq!((status, wrong), (want, None), "break {limit}");
+            assert!(world.get_state(pos).is_air());
+            let (lever, off) = (Pos::new(1, 1, 1), StateId::parse(LEVER_OFF).unwrap());
+            world.set_state_raw(Pos::new(1, 0, 1), block::STONE.default_state());
+            world.set_state_raw(lever, off);
+            let (status, wrong) = apply(&mut world, 0, marked(Input::Use { pos: lever }));
+            assert_eq!((status, wrong), (want, None), "use {limit}");
+        }
+        // 回す所も、入力が立てた分を、その tick の状態コードとして報告に出す (読んだ写しの 1 手目を、いつも UNIMPLEMENTED を
+        // 立てる setblock に替えて見る)。同じ tick の後の手 (空気への use) が 0 を返しても残る。
+        let json = board(&[
+            ("TICKS", "2"),
+            (
+                "INPUTS",
+                &list_of(&[act(1, "1,1,0", "break"), act(1, "2,1,0", "use")]),
+            ),
+        ]);
+        let mut fixture = Fixture::parse(&json).unwrap();
+        fixture.inputs[0].1.input = Input::SetBlock {
+            pos,
+            state: block::STONE.default_state(),
+            strict: false,
+        };
+        let report = fixture.run().unwrap();
+        assert_eq!(report.statuses, [(1, Status::UNIMPLEMENTED)]);
+        assert_eq!(
+            report.to_string(),
+            "x: 不一致 0 マス・状態コード 1 件\n  tick 1: 状態コード UNIMPLEMENTED"
+        );
+    }
+
+    // 「マスが変わったか」は、孤立した所 (周りに落ちる物が無い所) では、エンジンの答え (accepted) と同じ。
+    // 同じでない盤面が 1 つある (vanishing)。受けた物が、その入力の連鎖で消える。
+    #[test]
+    fn unchanged_means_not_accepted_on_isolated_cells() {
+        use rse_engine::rse_core::state::STATE_COUNT;
+        let (mut accepted, mut refused) = (0, 0);
+        for id in 0..STATE_COUNT as u16 {
+            let state = request_of(StateId(id));
+            if state.is_air() {
+                continue;
+            }
+            // 床の上・床の中・支えの無い宙・天井の下。
+            for pos in [
+                Pos::new(1, 1, 1),
+                Pos::new(1, 0, 1),
+                Pos::new(1, 2, 1),
+                Pos::new(5, 2, 5),
+            ] {
+                let mut world = new_world(Config::default());
+                for (x, z) in (0..3).flat_map(|x| (0..3).map(move |z| (x, z))) {
+                    world.set_state_raw(Pos::new(x, 0, z), block::STONE.default_state());
+                }
+                world.set_state_raw(Pos::new(5, 3, 5), block::STONE.default_state());
+                let before = world.get_state(pos);
+                let out = world.input(InputSection::A, Input::Place { pos, state });
+                assert_eq!(
+                    out.accepted,
+                    world.get_state(pos) != before,
+                    "{state} {pos:?}"
+                );
+                *(if out.accepted {
+                    &mut accepted
+                } else {
+                    &mut refused
+                }) += 1;
+            }
+        }
+        assert!(accepted > 100 && refused > 100, "{accepted} {refused}");
+
+        let fixture = Fixture::parse(&vanishing()).unwrap();
+        let mut world = new_world(Config::default());
+        for (pos, state) in &fixture.blocks {
+            world.set_state_raw(*pos, *state);
+        }
+        let Input::Place { pos, .. } = fixture.inputs[0].1.input else {
+            panic!("place でない")
+        };
+        let out = world.input(InputSection::A, fixture.inputs[0].1.input);
+        assert!(out.accepted && out.status.is_ok());
+        assert!(world.get_state(pos).is_air() && world.get_state(Pos::new(1, 2, 0)).is_air());
+    }
+
+    // 空気を壊す break は、受けて何もしない (V04 §4.14)。高さの外でも、領域の中なら同じ。壊して同じ物を置くのは、置けた手である。
+    #[test]
+    fn breaking_air_does_nothing() {
+        assert_eq!(with_inputs(&[act(0, "1,1,0", "break")]), PASSED);
+        let tall = board(&[
+            ("REGION", r#"{"from":[0,-70,0],"to":[0,400,0]}"#),
+            ("BLOCKS", "[]"),
+            (
+                "INPUTS",
+                &list_of(&[act(0, "0,320,0", "break"), act(0, "0,-65,0", "break")]),
+            ),
+        ]);
+        assert_eq!(text_of(&tall), "x: 一致 (tick 0〜0・471 マス)");
+        assert_eq!(
+            with_inputs(&[act(0, "1,0,1", "break"), place(0, "1,0,1", "stone")]),
+            PASSED
+        );
+        let late = [act(2, "1,0,1", "break"), place(2, "1,0,1", "stone")];
+        let json = board(&[("TICKS", "2"), ("INPUTS", &list_of(&late))]);
+        assert_eq!(text_of(&json), "x: 一致 (tick 0〜2・36 マス)");
+        // 壊せば空気になる。
+        let lever = board(&[
+            ("INPUTS", &list_of(&[act(0, "0,1,0", "break")])),
+            ("EXPECT", &list_of(&[changes(0, &[("0,1,0", "air")])])),
+        ]);
+        assert_eq!(text_of(&lever), PASSED);
+    }
+
+    // 領域の外の place と break は断る (6 面とも)。領域の外の use と blocks は、今のまま通る。
+    #[test]
+    fn places_and_breaks_outside_the_region_are_refused() {
+        for pos in [
+            "-1, 0, 0", "3, 0, 0", "0, -1, 0", "0, 2, 0", "0, 0, -1", "0, 0, 2",
+        ] {
+            assert_eq!(
+                with_inputs(&[place(0, pos, "stone")]),
+                format!("inputs の place ({pos}) が領域の外にある")
+            );
+            assert_eq!(
+                with_inputs(&[act(0, pos, "break")]),
+                format!("inputs の break ({pos}) が領域の外にある")
+            );
+            assert_eq!(with_inputs(&[act(0, pos, "use")]), PASSED);
+        }
+        // 領域の角は中。
+        for pos in ["0,0,0", "2,1,1"] {
+            assert_eq!(
+                text_of(&board(&[
+                    ("BLOCKS", "[]"),
+                    ("INPUTS", &list_of(&[place(0, pos, "stone")])),
+                    ("EXPECT", &list_of(&[changes(0, &[(pos, "stone")])])),
+                ])),
+                PASSED
+            );
+        }
+        // 端が 0 でない領域。断るのは 3 手目。
+        for (action, pos, input) in [
+            ("place", "4, 0, 3", place(0, "4, 0, 3", "stone")),
+            ("break", "5, 0, 2", act(0, "5, 0, 2", "break")),
+        ] {
+            let json = board(&[
+                ("REGION", r#"{"from":[5,0,3],"to":[7,1,4]}"#),
+                ("BLOCKS", "[]"),
+                (
+                    "INPUTS",
+                    &list_of(&[act(0, "5,0,3", "use"), act(0, "7,1,4", "break"), input]),
+                ),
+            ]);
+            assert_eq!(
+                text_of(&json),
+                format!("inputs の {action} ({pos}) が領域の外にある")
+            );
+        }
+        let outside = board(&[("BLOCKS", &blocks(&[("9,9,9", "stone")]))]);
+        assert_eq!(text_of(&outside), PASSED);
+        // 2 つとも外なら、書いてある先の方 (種類にも tick にも依らない)。
+        let (far, near) = (place(0, "8,0,0", "stone"), act(0, "0,9,0", "break"));
+        assert_eq!(
+            with_inputs(&[near.clone(), far.clone()]),
+            "inputs の break (0, 9, 0) が領域の外にある"
+        );
+        assert_eq!(
+            with_inputs(&[far, near]),
+            "inputs の place (8, 0, 0) が領域の外にある"
+        );
+        let by_tick = [place(2, "8,0,0", "stone"), place(0, "7,0,0", "stone")];
+        let json = board(&[("TICKS", "2"), ("INPUTS", &list_of(&by_tick))]);
+        assert_eq!(text_of(&json), "inputs の place (8, 0, 0) が領域の外にある");
+    }
+
+    /// 長い領域 (x 0〜4096・y -70〜400 の 1 列ずつ) の JSON。ブロックは `blocks`、入力は `inputs`。
+    fn long(region: &str, blocks: &[(&str, &str)], inputs: &[String]) -> String {
+        let cells: Vec<String> = blocks
+            .iter()
+            .map(|(pos, block)| format!(r#"{{"pos":[{pos}],"block":"{block}"}}"#))
+            .collect();
+        board(&[
+            ("REGION", region),
+            ("BLOCKS", &list_of(&cells)),
+            ("INPUTS", &list_of(inputs)),
+            ("TICKS", "1"),
+        ])
+    }
+    const TALL: &str = r#"{"from":[0,-70,0],"to":[0,400,0]}"#;
+    const WIDE: &str = r#"{"from":[0,0,0],"to":[4096,0,0]}"#;
+
+    // 高さの外・格子の枠 (1 辺 256 セクション) の外の place は断る。枠は、初めの盤面と、書いてある順に足した place のマスの箱で見る。
+    #[test]
+    fn places_outside_the_height_or_the_grid_are_refused() {
+        let refused =
+            |pos: &str| format!("inputs の place ({pos}) に置けない (高さか格子の枠の外)");
+        for pos in ["0, 320, 0", "0, -65, 0"] {
+            let inputs = [place(0, pos, "stone")];
+            assert_eq!(text_of(&long(TALL, &[], &inputs)), refused(pos));
+        }
+        for pos in ["0,319,0", "0,-64,0"] {
+            let report = run_json(&long(TALL, &[], &[place(0, pos, "stone")])).unwrap();
+            assert!(
+                report.places.is_empty() && report.statuses.is_empty(),
+                "{pos}"
+            );
+        }
+        // 初めの盤面と合わせて枠を超える。
+        let one = |pos: &str| vec![place(0, pos, "stone")];
+        assert_eq!(
+            text_of(&long(WIDE, &[("4096,0,0", "stone")], &one("1, 0, 0"))),
+            refused("1, 0, 0")
+        );
+        // 初めの盤面の空気は、枠に数えない。
+        let air = long(WIDE, &[("4096,0,0", "air")], &one("1,0,0"));
+        assert!(run_json(&air).unwrap().places.is_empty());
+        // place どうしで超える。書いてある先から足して、初めて超えた物を言う (tick の順に足さない)。
+        let pair = |a: String, b: String| text_of(&long(WIDE, &[], &[a, b]));
+        assert_eq!(
+            pair(place(0, "4095,0,0", "stone"), place(0, "0,0,0", "stone")),
+            "x: 不一致 4 マス・状態コード 0 件\n  tick 0 (0, 0, 0): 期待 air / 実際 stone\n  tick 0 (4095, 0, 0): 期待 air / 実際 stone\n  tick 1 (0, 0, 0): 期待 air / 実際 stone\n  tick 1 (4095, 0, 0): 期待 air / 実際 stone"
+        );
+        assert_eq!(
+            pair(
+                place(0, "4096, 0, 0", "stone"),
+                place(0, "0, 0, 0", "stone")
+            ),
+            refused("0, 0, 0")
+        );
+        assert_eq!(
+            pair(
+                place(1, "0, 0, 0", "stone"),
+                place(0, "4096, 0, 0", "stone")
+            ),
+            refused("4096, 0, 0")
+        );
+        // 高さの外が 2 つなら、書いてある先の方。
+        let two = [
+            place(1, "0, 320, 0", "stone"),
+            place(0, "0, -65, 0", "stone"),
+        ];
+        assert_eq!(text_of(&long(TALL, &[], &two)), refused("0, 320, 0"));
+    }
+
+    // 領域と、高さと枠は、回す所 (run_observed) で見る。読んだ後に写しを変えても、golden でも、黙って残さない。
+    #[test]
+    fn ranges_are_checked_where_the_fixture_runs() {
+        let json = board(&[(
+            "INPUTS",
+            &list_of(&[place(0, "1,1,0", UNLIT), act(0, "1,1,0", "break")]),
+        )]);
+        let base = Fixture::parse(&json).unwrap();
+        let check = |fixture: &Fixture, want: &str| {
+            assert_eq!(fixture.run().unwrap_err(), want);
+            assert_eq!(fixture.run_observed(|_, _| {}).unwrap_err(), want);
+            assert_eq!(crate::golden::observe(fixture).unwrap_err(), want);
+        };
+        let far = Pos::new(3, 1, 0);
+        let state = block::STONE.default_state();
+        let mut moved = base.clone();
+        moved.inputs[0].1.input = Input::Place { pos: far, state };
+        check(&moved, "inputs の place (3, 1, 0) が領域の外にある");
+        let mut moved = base.clone();
+        moved.inputs[1].1.input = Input::Break { pos: far };
+        check(&moved, "inputs の break (3, 1, 0) が領域の外にある");
+        let mut moved = base.clone();
+        moved.to = Pos::new(2, 400, 1);
+        let pos = Pos::new(0, 320, 0);
+        moved.inputs[0].1.input = Input::Place { pos, state };
+        check(
+            &moved,
+            "inputs の place (0, 320, 0) に置けない (高さか格子の枠の外)",
+        );
+        assert!(base.run().is_ok());
+    }
+
+    // place・break の項目の検査。1 項目の中は pos → action → 読まない欄 → block → 空気 → tick の順に見る。
+    #[test]
+    fn place_and_break_items_are_checked() {
+        let item = |fields: &str| with_inputs(&[format!("{{{fields}}}")]);
+        let place_of =
+            |rest: &str| item(&format!(r#""tick":0,"pos":[1,1,0],"action":"place"{rest}"#));
+        let break_of =
+            |rest: &str| item(&format!(r#""tick":0,"pos":[1,1,0],"action":"break"{rest}"#));
+        let hand = r#","hand":{"on":[1,0,0],"face":"up","item":"stone"}"#;
+        let stone = r#","block":"stone""#;
+        for (got, want) in [
+            // 読まない欄。撮る側の欄 (hand)・ばらの撮る側の欄・断られた印・strict。
+            (
+                place_of(&format!("{stone}{hand}")),
+                "inputs の項目 (place) に読まない欄がある: hand",
+            ),
+            (
+                break_of(r#","hand":{"mode":"creative"}"#),
+                "inputs の項目 (break) に読まない欄がある: hand",
+            ),
+            (
+                place_of(&format!(
+                    r#"{stone},"yaw":0,"on":[1,0,0],"item":"stone","face":"up""#
+                )),
+                "inputs の項目 (place) に読まない欄がある: face, item, on, yaw",
+            ),
+            (
+                break_of(r#","mode":"creative""#),
+                "inputs の項目 (break) に読まない欄がある: mode",
+            ),
+            (
+                place_of(&format!(r#"{stone},"refused":true"#)),
+                "inputs の項目 (place) に読まない欄がある: refused",
+            ),
+            (
+                place_of(&format!(r#"{stone},"strict":true"#)),
+                "inputs の項目 (place) に読まない欄がある: strict",
+            ),
+            (
+                break_of(stone),
+                "inputs の項目 (break) に読まない欄がある: block",
+            ),
+            (
+                item(&format!(r#""tick":0,"pos":[1,1,0],"action":"use"{stone}"#)),
+                "inputs の項目 (use) に読まない欄がある: block",
+            ),
+            // block。
+            (place_of(""), "欄 block が無い"),
+            (place_of(r#","block":1"#), "欄 block が文字列でない"),
+            (
+                place_of(r#","block":"air""#),
+                "inputs の place の block が空気",
+            ),
+            (
+                place_of(r#","block":"minecraft:air""#),
+                "inputs の place の block が空気",
+            ),
+            // tick と pos。
+            (
+                item(r#""tick":-1,"pos":[1,1,0],"action":"break""#),
+                "欄 tick が 0 以上の整数でない",
+            ),
+            (
+                item(r#""tick":1.0,"pos":[1,1,0],"action":"place","block":"stone""#),
+                "欄 tick が 0 以上の整数でない",
+            ),
+            (
+                item(r#""tick":0,"action":"place","block":"stone""#),
+                "欄 pos が無い",
+            ),
+            (item(r#""tick":0,"pos":[1,1,0]"#), "欄 action が無い"),
+        ] {
+            assert_eq!(got, want);
+        }
+        // 知らない名前・プロパティ・値・形は、全部の入力を読んでから、出た順に 1 回ずつ。
+        let named = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|n| place(0, "1,1,0", n)).collect()
+        };
+        assert_eq!(
+            with_inputs(&named(&[
+                "no_such_block",
+                "another_unknown",
+                "no_such_block"
+            ])),
+            "inputs の place に状態表に無いブロック: no_such_block, another_unknown"
+        );
+        assert_eq!(
+            with_inputs(&named(&[
+                "stone[x=1]",
+                "redstone_lamp[lit=maybe]",
+                "lever["
+            ])),
+            "inputs の place に状態表に無いブロック: stone[x=1], redstone_lamp[lit=maybe], lever["
+        );
+        // 読む入力は use・place・break だけ。
+        for action in [
+            "setblock", "item", "lectern", "summon", "kill", "step", "tp", "fill", "Place", "",
+        ] {
+            assert_eq!(
+                with_inputs(&[act(0, "1,1,0", action)]),
+                format!("対応していない入力: {action}")
+            );
+        }
+    }
+
+    // place・break・startGameTime の 2 か所が崩れた写しは、読む順で先に当たる方の文を出す。
+    // 1 項目の中は pos → action → 読まない欄 → block → 空気 → tick。入力を読み終えた直後に知らない名前。その後に expect。
+    // 一番後が skipUntil → skipReason → startGameTime。回す前は ticks → 領域 → 初めの盤面 → 高さと枠。回してから領域の外の期待。
+    #[test]
+    fn place_and_break_report_the_first_broken_spot() {
+        let item = |fields: &str| with_inputs(&[format!("{{{fields}}}")]);
+        let unknown = || place(0, "1,1,0", "no_such_block");
+        let stone = |pos: &str| place(0, pos, "stone");
+        let inputs = |items: &[String]| list_of(items);
+        let tall = |pos: &str| format!(r#"{{"from":[0,0,0],"to":[{pos}]}}"#);
+        let too_high = r#"{"pos":[0,400,0],"block":"stone"}"#;
+        let bad_board = |region: &str, input: String| {
+            text_of(&board(&[
+                ("REGION", region),
+                ("BLOCKS", &format!("[{too_high}]")),
+                ("INPUTS", &inputs(&[input])),
+            ]))
+        };
+        let region = tall("2,400,1");
+        for (got, want) in [
+            (
+                item(r#""tick":0,"pos":[1,1],"action":"setblock""#),
+                "欄 pos が整数 3 つの配列でない",
+            ),
+            (
+                item(r#""tick":0,"pos":[1,1,0],"action":"setblock","hand":{}"#),
+                "対応していない入力: setblock",
+            ),
+            (
+                item(r#""tick":0,"pos":[1,1,0],"action":"place","hand":{}"#),
+                "inputs の項目 (place) に読まない欄がある: hand",
+            ),
+            (
+                item(r#""tick":-1,"pos":[1,1,0],"action":"place","block":"stone","hand":{}"#),
+                "inputs の項目 (place) に読まない欄がある: hand",
+            ),
+            (
+                item(r#""tick":-1,"pos":[1,1,0],"action":"break","hand":{}"#),
+                "inputs の項目 (break) に読まない欄がある: hand",
+            ),
+            (
+                item(r#""tick":-1,"pos":[1,1,0],"action":"place""#),
+                "欄 block が無い",
+            ),
+            (
+                with_inputs(&[place(-1, "1,1,0", "air")]),
+                "inputs の place の block が空気",
+            ),
+            (
+                with_inputs(&[place(-1, "1,1,0", "no_such_block")]),
+                "欄 tick が 0 以上の整数でない",
+            ),
+            (
+                with_inputs(&[unknown(), place(0, "1,1,0", "air")]),
+                "inputs の place の block が空気",
+            ),
+            (
+                with_inputs(&[unknown(), act(0, "1,1,0", "setblock")]),
+                "対応していない入力: setblock",
+            ),
+            (
+                text_of(&board(&[
+                    ("INPUTS", &inputs(&[unknown()])),
+                    ("EXPECT", r#"[{"tick":-1,"changes":[]}]"#),
+                ])),
+                "inputs の place に状態表に無いブロック: no_such_block",
+            ),
+            (
+                text_of(&board(&[
+                    ("BLOCKS", r#"[{"pos":[0,0,0],"block":"another_unknown"}]"#),
+                    ("INPUTS", &inputs(&[unknown()])),
+                ])),
+                "状態表に無いブロック: another_unknown",
+            ),
+            (
+                with_inputs(&[stone("9,9,9"), place(1, "1,1,0", "stone")]),
+                "inputs の tick 1 が ticks (0) を超える",
+            ),
+            (
+                text_of(&board(&[
+                    ("INPUTS", &inputs(&[stone("9,9,9")])),
+                    ("EXPECT", &list_of(&[changes(1, &[])])),
+                ])),
+                "expect の tick 1 が ticks (0) を超える",
+            ),
+            (
+                bad_board(&region, stone("9, 0, 0")),
+                "inputs の place (9, 0, 0) が領域の外にある",
+            ),
+            (
+                bad_board(&region, stone("0, 320, 0")),
+                "(0, 400, 0) に置けない (高さか格子の枠の外)",
+            ),
+            (
+                text_of(&board(&[
+                    ("REGION", &region),
+                    ("INPUTS", &inputs(&[stone("0, 320, 0"), stone("9, 0, 0")])),
+                ])),
+                "inputs の place (9, 0, 0) が領域の外にある",
+            ),
+            (
+                text_of(&board(&[
+                    ("REGION", &region),
+                    ("INPUTS", &inputs(&[stone("0, 320, 0")])),
+                    ("EXPECT", &list_of(&[changes(0, &[("9,9,9", "stone")])])),
+                ])),
+                "inputs の place (0, 320, 0) に置けない (高さか格子の枠の外)",
+            ),
+            (
+                text_of(&board(&[]).replacen('{', r#"{"skipReason": 1, "startGameTime": -1, "#, 1)),
+                "欄 skipReason が文字列でない",
+            ),
+        ] {
+            assert_eq!(got, want);
+        }
+    }
+
+    // startGameTime は読むが、持つだけ。報告は 1 字も変わらない。26.3 の fixture の形 (redstone-sim#449) も、そのまま読める。
+    #[test]
+    fn start_game_time_is_only_kept() {
+        let with =
+            |value: &str| board(&[]).replacen('{', &format!(r#"{{"startGameTime": {value}, "#), 1);
+        let kept = |value: &str| Fixture::parse(&with(value)).map(|f| f.start_game_time);
+        for (text, value) in [
+            ("0", 0),
+            ("100", 100),
+            ("4294967296", 1 << 32),
+            ("9007199254740991", (1 << 53) - 1),
+        ] {
+            assert_eq!(kept(text).unwrap(), Some(value), "{text}");
+            assert_eq!(text_of(&with(text)), PASSED);
+        }
+        assert_eq!(Fixture::parse(&board(&[])).unwrap().start_game_time, None);
+        for value in [
+            "-1",
+            "-0",
+            "100.0",
+            "1e2",
+            "null",
+            "\"100\"",
+            "[100]",
+            "true",
+            "9007199254740992",
+            "9007199254740993",
+            "18446744073709551616",
+        ] {
+            assert_eq!(
+                kept(value).unwrap_err(),
+                "欄 startGameTime が 0 以上の整数でない",
+                "{value}"
+            );
+        }
+        // 一致する全部と、合わない写し。26.3 の fixture の形 (版・startGameTime・採取系の欄) にする。
+        let mut sources = all_fixtures();
+        sources.push(("lamp-off-delay から t14 を抜いた写し".into(), without_t14()));
+        for (name, json) in sources {
+            let mut root: Value = serde_json::from_str(&json).unwrap();
+            root["mcVersion"] = "26.3".into();
+            root["startGameTime"] = 123.into();
+            root["generated"] = serde_json::json!({
+                "at": "2026-12-01T00:00:00Z", "mc": "26.3", "carpet": "none",
+                "oracle": {"name": "gt-oracle", "commit": "0000000"}
+            });
+            let fixture = Fixture::parse(&root.to_string()).unwrap();
+            assert_eq!(fixture.start_game_time, Some(123), "{name}");
+            let (got, plain) = (fixture.run().unwrap(), run_json(&json).unwrap());
+            assert_eq!(got.to_string(), plain.to_string(), "{name}");
+            assert_eq!(got.passed(), plain.passed(), "{name}");
+        }
+    }
+
+    // 読まない欄は、名前の UTF-8 のバイト順に並べて出す。BMP の外の字 (😀) は、UTF-16 の順では ～ (U+FF5E) より前になる。
+    #[test]
+    fn unread_fields_are_listed_in_utf8_order() {
+        let root = board(&[]).replacen('{', r#"{"😀":1,"～":2,"z":3,"9":4,"10":5,"#, 1);
+        assert_eq!(
+            text_of(&root),
+            "fixture に読まない欄がある: 10, 9, z, ～, 😀"
+        );
+        let item = r#"{"tick":0,"pos":[1,1,0],"action":"break","😀":1,"～":2}"#;
+        assert_eq!(
+            with_inputs(&[item.to_owned()]),
+            "inputs の項目 (break) に読まない欄がある: ～, 😀"
+        );
     }
 }
