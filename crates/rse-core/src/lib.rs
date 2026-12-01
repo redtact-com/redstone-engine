@@ -11,6 +11,7 @@
 //! | [`world`] | セクションと格子・読み書き・変化の記録 | 19 §3.2・§3.8 |
 //! | [`level`] | 世界 1 つ分の状態 (`Level<R: Rules>`) | docs/architecture.md §3 |
 //! | [`rules`] | 振る舞いの振り分けの口 | 19 §2.4 |
+//! | [`be`] | BlockEntity の値と表・「BE が変わった」の知らせ・読み込みの前の確かめ | 19 §3.3・V04 §4.2・§4.8 |
 //! | [`set_block`] | 書き込みの手順とフラグ | V04 §3.1・§4.1・§4.2・§4.10 |
 //! | [`update`] | 近隣更新・形状更新・コンパレーター更新の深さ優先のスタック | V04 §4.3〜§4.8・19 §3.6 |
 //! | [`ticks`] | 予約 tick (2 層・予約順・重複の抑止) | V02・19 §3.4 |
@@ -28,6 +29,7 @@
 
 extern crate alloc;
 
+pub mod be;
 pub mod events;
 pub mod input;
 pub mod level;
@@ -48,11 +50,12 @@ pub mod world;
 #[cfg(test)]
 mod testing;
 
+pub use be::{BlockEntities, BlockEntity};
 pub use input::{Input, InputOutcome, InputSection};
 pub use level::{Config, Level};
 pub use phases::{PHASES, Phase};
 pub use rse_java::{Dir, JavaHashSet, Pos};
-pub use rules::{Placement, Rules};
+pub use rules::{NewBlockEntity, Placement, Rules};
 pub use set_block::UpdateFlags;
 pub use state::{Behavior, BlockId, StateId, SupportType, WireConnect};
 pub use status::Status;

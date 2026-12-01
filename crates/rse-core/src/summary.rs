@@ -11,8 +11,10 @@
 //! 3. 動きを変える設定 (高さの範囲・連鎖の上限・1 tick の予約の上限・ブロックイベントの安全弁)。`config` の 1 行
 //! 4. 予約 tick の中身 (位置・種類・発火 tick・優先度・予約順) を、キューの鍵の順で (V02 §2.4・§5.4)
 //! 5. ブロックイベントの列 (位置・種類・A・B) を、配る順で (V03 §7.3)
+//! 6. BE (位置・BE の種類の名前・値) を、y・z・x の順で。回るのは BE の表で、マスの状態からは引かない
+//!    (状態は BE を持たないのに表に残った BE も書く。[`crate::be`])
 //!
-//! 足し方: 件のある節 (マス・予約・ブロックイベントと、後で足す BE ほか) は 1 件 1 行・無ければ 0 行なので、節を足しても、
+//! 足し方: 件のある節 (マス・予約・ブロックイベント・BE と、後で足す物) は 1 件 1 行・無ければ 0 行なので、節を足しても、
 //! 持たない世界の字は動かない。`time` と `config` はいつも 1 行で、欄を足すと全部の行の state が動く。
 //! 世界に 1 つの値を後で足す時は、既定と違う時だけの 1 行にする。
 //!
@@ -26,7 +28,7 @@
 //!   ([`Level::first_dropped_update`])・trace の事象の列。世界の続きには効かない
 //! - 格子の覆う範囲。書いて消したマスの分も縮まず、枠 (1 辺 256 セクション。エンジンの決めで、実機には無い) を超える書き込みの
 //!   成否にだけ効く。入れるか、空のセクションを畳むかは、書き出しと読み込みを入れる段で決める (20 §6.1 の RT0)
-//! - BE と乱数。入る段で足す
+//! - 乱数。入る段で足す
 
 use crate::level::Level;
 use crate::rules::Rules;
@@ -49,7 +51,7 @@ impl Write for Fnv {
 }
 
 impl<R: Rules> Level<R> {
-    /// 状態の要約の字 (冒頭の 1〜5) を書く。
+    /// 状態の要約の字 (冒頭の 1〜6) を書く。
     pub fn write_state_summary(&self, out: &mut impl Write) -> fmt::Result {
         // 1. マス。
         self.world.try_for_each_block(|pos, state| {
@@ -101,6 +103,12 @@ impl<R: Rules> Level<R> {
                 event.a,
                 event.b
             )?;
+        }
+        // 6. BE。
+        for (pos, be) in self.block_entities() {
+            write!(out, "be {},{},{} {} ", pos.x, pos.y, pos.z, be.kind_name())?;
+            be.write_value(out)?;
+            writeln!(out)?;
         }
         Ok(())
     }
@@ -196,6 +204,54 @@ mod tests {
         assert_eq!(lv.state_summary(), hash_of(&whole));
         // 重複で捨てた予約も予約順のカウンターを進める (V02 §3.6)。予約の中身が同じでも、要約が変わる。
         assert!(!lv.schedule_tick(a, REDSTONE_LAMP, 4, TickPriority::Normal));
+        assert_ne!(lv.state_summary(), hash_of(&whole));
+    }
+
+    // BE の節: 位置・BE の種類の名前・値を、y・z・x の順に、末尾に書く。回るのは表で、マスの状態からは引かない:
+    // 「状態は石・表に BE」の行は出て、「状態はコンパレーター・表に無し」の行は出ない。入れた順には依らない。
+    #[test]
+    fn be_section_lists_position_kind_and_value() {
+        use crate::be::BlockEntity;
+        use crate::state::block::COMPARATOR;
+        let mut lv = level();
+        let comparator = COMPARATOR.default_state();
+        let (a, b, c, d) = (
+            Pos::new(1, 2, -3),
+            Pos::new(-4, 2, -3),
+            Pos::new(9, -1, 5),
+            Pos::new(0, 2, -4),
+        );
+        // y・z・x の順は c → d → b → a。入れる順はそれと違う。
+        for pos in [a, c, b] {
+            lv.set_state_raw(pos, comparator);
+        }
+        lv.block_entity_mut(b)
+            .unwrap()
+            .clone_from(&BlockEntity::Comparator { output: -2 });
+        // 状態は石で、表に BE が残った形。
+        lv.set_state_raw(d, STONE.default_state());
+        lv.block_entities
+            .insert(d, BlockEntity::Comparator { output: 7 });
+        // 状態はコンパレーターで、表に無い形。
+        lv.block_entities.remove(c);
+        lv.block_event(a, REDSTONE_LAMP, 1, 2);
+        let whole = text(&lv);
+        assert_eq!(
+            whole,
+            "9,-1,5 comparator[facing=north,mode=compare,powered=false]\n\
+             0,2,-4 stone\n\
+             -4,2,-3 comparator[facing=north,mode=compare,powered=false]\n\
+             1,2,-3 comparator[facing=north,mode=compare,powered=false]\n\
+             time 0 clock 0 sky 0 sub 0\n\
+             config -64 384 1000000 65536 -\n\
+             event 1,2,-3 redstone_lamp 1 2\n\
+             be 0,2,-4 comparator 7\n\
+             be -4,2,-3 comparator -2\n\
+             be 1,2,-3 comparator 0\n"
+        );
+        assert_eq!(lv.state_summary(), hash_of(&whole));
+        // BE の値が変われば、要約が変わる。
+        *lv.block_entity_mut(a).unwrap() = BlockEntity::Comparator { output: 1 };
         assert_ne!(lv.state_summary(), hash_of(&whole));
     }
 

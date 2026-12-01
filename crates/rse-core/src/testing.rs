@@ -10,8 +10,9 @@
 //! - 入ったコンパレーター: 同じ向きにだけ、強い信号 7・弱い信号 9。本物はどちらも BE の値 (V07 §4.1) で、ここでは、
 //!   リピーターの 15 とも、互いとも違う決まった数にする (どの口を読んだかを見分けるため)
 
+use crate::be::BlockEntity;
 use crate::level::{Config, Level};
-use crate::rules::{Placement, Rules};
+use crate::rules::{NewBlockEntity, Placement, Rules};
 use crate::set_block::UpdateFlags;
 use crate::state::{Behavior, BlockId, StateId, block};
 use crate::ticks::TickPriority;
@@ -79,6 +80,18 @@ pub enum Ev {
         time: i64,
         handling_tick: bool,
     },
+    /// BE を外す前の口。`old` は渡った状態、`world` は呼ばれた時の世界の状態、`be` は呼ばれた時の表の値。
+    PreRemove {
+        pos: Pos,
+        old: StateId,
+        world: StateId,
+        be: Option<i32>,
+    },
+    /// その時の表の値 ([`Act::LogBe`])。BE が無ければ `None`。
+    Be {
+        pos: Pos,
+        value: Option<i32>,
+    },
     Mark(&'static str),
 }
 
@@ -115,6 +128,10 @@ pub enum Act {
     Query(Pos, BlockId),
     /// ゲーム時刻と handling_tick を記録する。
     Snapshot,
+    /// その位置の BE の値を記録する ([`Ev::Be`])。
+    LogBe(Pos),
+    /// その位置の BE を、この値のコンパレーターの BE にする (無ければ入れる。状態の印は見ない)。
+    SetBe(Pos, i32),
     Mark(&'static str),
 }
 
@@ -152,6 +169,7 @@ pub struct Probe {
     pub on_place: Scripts,
     pub on_remove: Scripts,
     pub on_placed_by: Scripts,
+    pub on_pre_remove: Scripts,
     pub on_tick: Scripts,
     pub on_event: Scripts,
     pub on_use: Scripts,
@@ -161,6 +179,13 @@ pub struct Probe {
     pub placement: Answers<Placement>,
     /// 支えの答え (位置ごと。使っても消えない)。仕込みが無ければ真。
     pub survive: Answers<bool>,
+    /// BE を作る口の答え (位置ごと。使っても消えない)。仕込みが無ければ、コンパレーターは値 0 の BE、ほかの BE を持つ
+    /// 状態は「規則が無い」。
+    pub maker: Answers<NewBlockEntity>,
+    /// 「合わない」と答える BE の値 (口が位置を受けないので、値で引く)。仕込みが無ければ、どれも合う。
+    pub unfit: Vec<i32>,
+    /// 引き継ぐと答える (新しい状態, 古い状態) の組。仕込みが無ければ、引き継がない。
+    pub keeps: Vec<(StateId, StateId)>,
     /// 置いた時の状態と支えの口が呼ばれた記録。口は世界を書けない (`&Level`) ので、内側で書き換える。
     pub asked: RefCell<Vec<Asked>>,
 }
@@ -174,13 +199,13 @@ impl<T> Default for Answers<T> {
     }
 }
 
-impl<T: Copy> Answers<T> {
+impl<T: Clone> Answers<T> {
     pub fn insert(&mut self, pos: Pos, answer: T) {
         self.0.insert(pos.into(), answer);
     }
 
     fn get(&self, pos: Pos) -> Option<T> {
-        self.0.get(&pos.into()).copied()
+        self.0.get(&pos.into()).cloned()
     }
 }
 
@@ -229,10 +254,24 @@ fn run(lv: &mut Level<Probe>, acts: Option<Vec<Act>>) -> bool {
                 };
                 lv.rules.log.push(ev);
             }
+            Act::LogBe(pos) => {
+                let value = be_value(lv, pos);
+                lv.rules.log.push(Ev::Be { pos, value });
+            }
+            Act::SetBe(pos, output) => {
+                lv.block_entities
+                    .insert(pos, BlockEntity::Comparator { output });
+            }
             Act::Mark(text) => lv.rules.log.push(Ev::Mark(text)),
         }
     }
     true
+}
+
+/// その位置の BE の値。無ければ `None`。
+pub fn be_value(lv: &Level<Probe>, pos: Pos) -> Option<i32> {
+    lv.block_entity(pos)
+        .map(|BlockEntity::Comparator { output }| *output)
 }
 
 impl Rules for Probe {
@@ -342,6 +381,38 @@ impl Rules for Probe {
         lv.rules.log.push(Ev::PlacedBy { pos, state });
         let acts = lv.rules.on_placed_by.take(pos);
         run(lv, acts);
+    }
+
+    fn new_block_entity(lv: &Level<Self>, pos: Pos, state: StateId) -> NewBlockEntity {
+        lv.rules.maker.get(pos).unwrap_or(match state.behavior() {
+            Behavior::Comparator => NewBlockEntity::Made(BlockEntity::Comparator { output: 0 }),
+            _ => NewBlockEntity::Unimplemented,
+        })
+    }
+
+    fn block_entity_fits(lv: &Level<Self>, be: &BlockEntity, _state: StateId) -> bool {
+        let BlockEntity::Comparator { output } = be;
+        !lv.rules.unfit.contains(output)
+    }
+
+    fn keeps_block_entity(lv: &Level<Self>, state: StateId, old: StateId) -> bool {
+        lv.rules.keeps.contains(&(state, old))
+    }
+
+    fn pre_remove_side_effects(lv: &mut Level<Self>, pos: Pos, old: StateId) {
+        let ev = Ev::PreRemove {
+            pos,
+            old,
+            world: lv.get_state(pos),
+            be: be_value(lv, pos),
+        };
+        lv.rules.log.push(ev);
+        let acts = lv.rules.on_pre_remove.take(pos);
+        run(lv, acts);
+    }
+
+    fn analog_output_signal(_lv: &Level<Self>, _pos: Pos, _state: StateId, _dir: Dir) -> i32 {
+        0
     }
 
     fn signal(_lv: &Level<Self>, _pos: Pos, state: StateId, dir: Dir) -> i32 {
