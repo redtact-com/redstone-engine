@@ -407,7 +407,7 @@ export function requestOf(record: number, engine: Engine): number {
 }
 
 /**
- * wasm の世界で回して、毎 tick の領域の全マスを期待と比べる。初めの盤面は `build` で組む。`observe` は、毎 tick、状態を読む時点で呼ぶ。
+ * wasm の世界で回して、毎 tick の領域の全マスを期待と比べる。初めの盤面は `build` で組む。
  * `ticks` を超える tick・領域の外の place と break・高さか格子の枠の外の place は、読んだ時でなく、ここで盤面を進める前に断る
  * (ticks → 領域 → 初めの盤面 → 高さと枠の順。読んだ後に写しを変えた試験でも、黙って残さない)
  */

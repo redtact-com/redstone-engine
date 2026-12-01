@@ -199,6 +199,28 @@ mod tests {
         assert_ne!(lv.state_summary(), hash_of(&whole));
     }
 
+    // 読んでも、世界も変化の列も動かない。
+    #[test]
+    fn reading_changes_nothing() {
+        let mut lv = level();
+        lv.set_state_raw(Pos::new(0, 0, 0), lit_lamp());
+        let first = lv.state_summary();
+        assert_eq!(lv.state_summary(), first);
+        assert_eq!(lv.drain_changes().len(), 1);
+        assert_eq!(lv.state_summary(), first);
+    }
+
+    // 空気でないマスを StateId::AIR との比べで決めている前提: 表で空気の印を持つ状態は、StateId::AIR だけ。
+    // 増えたら落ちる。その時に、要約に書くかを決め直す。
+    #[test]
+    fn air_is_the_only_state_marked_as_air() {
+        let marked: Vec<StateId> = (0..STATE_COUNT)
+            .map(|i| StateId(i as u16))
+            .filter(|s| s.is_air())
+            .collect();
+        assert_eq!(marked, [StateId::AIR]);
+    }
+
     /// `left` 回目の書き込みだけ失敗し、ほかは通す書き手。書けた回数と、失敗の後に来た回数も数える。
     struct FailOnce {
         left: usize,
@@ -262,28 +284,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    // 読んでも、世界も変化の列も動かない。
-    #[test]
-    fn reading_changes_nothing() {
-        let mut lv = level();
-        lv.set_state_raw(Pos::new(0, 0, 0), lit_lamp());
-        let first = lv.state_summary();
-        assert_eq!(lv.state_summary(), first);
-        assert_eq!(lv.drain_changes().len(), 1);
-        assert_eq!(lv.state_summary(), first);
-    }
-
-    // 空気でないマスを StateId::AIR との比べで決めている前提: 表で空気の印を持つ状態は、StateId::AIR だけ。
-    // 増えたら落ちる。その時に、要約に書くかを決め直す。
-    #[test]
-    fn air_is_the_only_state_marked_as_air() {
-        let marked: Vec<StateId> = (0..STATE_COUNT)
-            .map(|i| StateId(i as u16))
-            .filter(|s| s.is_air())
-            .collect();
-        assert_eq!(marked, [StateId::AIR]);
     }
 
     // FNV-1a (64 ビット) の公開の試験値 (「a」の 1 字)。
