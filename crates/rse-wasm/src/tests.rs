@@ -1189,14 +1189,19 @@ fn each_world_keeps_its_own_list() {
     let ptr = rse_scheduled_ticks(a, rse_scratch(12).cast());
     let first = peek_ticks(a, ptr, 3);
     let null = core::ptr::null_mut();
-    let calls: [(&str, &dyn Fn()); 21] = [
+    let calls: [(&str, &dyn Fn()); 27] = [
         ("a の一覧を読んだだけ", &|| {}),
         ("a の step", &|| assert_eq!(rse_step(a, 1), 0)),
+        ("a の step 0", &|| assert_eq!(rse_step(a, 0), 0)),
         ("a の使う", &|| assert_eq!(use_lever(a), 0)),
         ("a の置く", &|| assert_eq!(place(a, 0, 9, 0, "stone"), 0)),
         ("a の壊す", &|| assert_eq!(break_at(a, 0, 50, 0), 0)),
         ("a の断られた置く", &|| {
             assert_eq!(place(a, 0, 400, 0, "stone"), status::OUT_OF_WORLD);
+        }),
+        ("a の setblock", &|| {
+            let r = rse_input(a, input_kind::SET_BLOCK, A, 0, 60, 0, id("stone"));
+            assert_eq!(r, Status::UNIMPLEMENTED.0);
         }),
         ("a の読み込み", &|| {
             assert_eq!(load(a, &[cell(5, 5, 5, "stone")], 0), 0);
@@ -1206,6 +1211,14 @@ fn each_world_keeps_its_own_list() {
             assert_eq!(load(a, &high, 0), status::OUT_OF_WORLD);
             assert_eq!(rse_load(a, core::ptr::null(), 1, 0), status::ARGUMENT);
         }),
+        ("a の断られた種類と区間", &|| {
+            let one = [cell(0, 0, 0, "stone")];
+            let rebuild = load(a, &one, load_mode::REBUILD);
+            assert_eq!(rebuild, Status::UNIMPLEMENTED.0);
+            assert_eq!(load(a, &one, 9), status::ARGUMENT);
+            let input = rse_input(a, input_kind::USE, 9, 0, 0, 0, 0);
+            assert_eq!(input, status::ARGUMENT);
+        }),
         ("a の要約", &|| assert!(summary(a).is_ok())),
         ("b の step", &|| assert_eq!(rse_step(b, 1), 0)),
         ("b の変化", &|| assert_eq!(changes(b), Some(vec![]))),
@@ -1214,8 +1227,15 @@ fn each_world_keeps_its_own_list() {
             assert_eq!((list.len(), next), (5, 5));
         }),
         ("b の要約", &|| assert!(summary(b).is_ok())),
+        ("b の読み込みと入力", &|| {
+            assert_eq!(load(b, &[cell(70, 5, 5, "stone")], 0), 0);
+            assert_eq!(break_at(b, 0, 50, 0), 0);
+        }),
         ("a の時計", &|| assert_eq!(rse_game_time(a), 1)),
         ("名前の解決", &|| assert!(resolve("stone").is_ok())),
+        ("名前の解決の失敗", &|| {
+            assert_eq!(resolve("no_such_block"), Err(status::UNKNOWN_BLOCK));
+        }),
         ("作業領域をそのまま", &|| {
             assert!(!rse_scratch(0).is_null());
         }),
@@ -1234,6 +1254,12 @@ fn each_world_keeps_its_own_list() {
             assert_eq!((scheduled(0), changes(0)), (None, None));
             assert_eq!(summary(0), Err(status::HANDLE));
             assert_eq!(rse_world_free(0), status::HANDLE);
+        }),
+        ("無いハンドルの step ほか", &|| {
+            assert_eq!(rse_step(0, 1), status::HANDLE);
+            assert_eq!(load(0, &[cell(0, 0, 0, "stone")], 0), status::HANDLE);
+            let input = rse_input(0, input_kind::USE, A, 0, 0, 0, 0);
+            assert_eq!(input, status::HANDLE);
         }),
         ("別の世界を作って捨てる", &|| {
             assert_eq!(rse_world_free(rse_world_new()), 0);
