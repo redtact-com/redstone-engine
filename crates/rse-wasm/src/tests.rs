@@ -994,6 +994,14 @@ fn the_list_has_no_limit() {
     assert_eq!((ticks.len(), next), (n as usize, n as i64));
     let orders = ticks.iter().map(|t| join(t.order_lo, t.order_hi));
     assert!(orders.eq(0..n as i64));
+    // 先頭に来る 1 件の番号が 16 ビットを超えていても、そのまま (優先度が高いので、最後に積んで先頭に並ぶ)。
+    let pos = Pos::new(0, 1, 0);
+    let first = |w: &mut World| w.schedule_tick(pos, block::REPEATER, 1, TickPriority::High);
+    assert!(with_world(h, first));
+    let (ticks, next) = scheduled(h).unwrap();
+    let repeater = block::REPEATER.default_state().0 as u32;
+    assert_eq!(row(&ticks[0]), ([0, 1, 0], repeater, 1, -1, n as i64));
+    assert_eq!((ticks.len(), next), (n as usize + 1, n as i64 + 1));
     assert_eq!(rse_world_free(h), 0);
 }
 
