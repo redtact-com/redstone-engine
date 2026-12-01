@@ -212,7 +212,7 @@ test('(5) 動かす間の trap (疑似) → 編集に戻り、Engine を読み�
   expect(log.errors).toEqual([])
 })
 
-test('(6) 編集の世界の読み込みが trap でない例外を投げる (疑似) → failed・作った世界を 1 回捨てる (#attach の dispose) → 読み直すで準備済み', async ({ page }) => {
+test('(6) 編集の世界の読み込みが trap でない例外を投げる (疑似) → failed・作った世界を 1 回捨てる (buildWorld の dispose) → 読み直すで準備済み', async ({ page }) => {
   const log = watchPage(page)
   await probeWasm(page, [{ name: 'rse_load', kind: 'error' }])
   await page.goto('/')

@@ -1,8 +1,11 @@
 /**
  * 再生器 (React を知らない)。開始・+1 tick・連続・止める・入力・編集に戻るを持つ (redstone-sim の 20 §5.2・§5.3)。
  *
- * - 開始: 設計図の文字列を `StateTable.id` で引き (引けない名前は一覧を出して断る。PR #2 の「19 §11 の扱い」の 5)、
- *   新しい世界に settled で読み込んで、変化を 1 回読み切る。全部切れの設計図は、置いて組んだ世界と同じ状態になる (#13 の試験)。
+ * - 開始: 設計図 (手の列と盤面。design.ts) を受け、新しい世界へ床を読んで**同じ手を順に入れ直してから**、時間を動かす
+ *   (design.ts の `buildWorld`)。編集の世界で溜まった予約と予約順は、入れ直しで同じ物が出来る (設計図を settled で読む道は無い)。
+ *   引けない名前の手は一覧を出して断り (PR #2 の「19 §11 の扱い」の 5)、盤面の鍵の崩れと範囲の外も断る。
+ *   入れ直した盤面が設計図と違った時は、入れ直した世界で始め (開始の定義がそれなので)、状態の行と `onDiffers` で知らせる
+ *   (編集の流れが、手の列から設計図を作り直す。だから知らせは 1 回だけになる)。
  *   エンジンの準備の前に押されたら、準備を待ってから始める (19 §6.3)。待つ間に「編集に戻る」を押せば取り消す
  * - 動かす世界は編集の世界と別にする。編集に戻ると、timer を止めて動かす世界を dispose する。動かした後の盤面は残さない
  *   (19 §6.3・20 §1.3・§4.3)
@@ -21,7 +24,8 @@
 
 import { EngineStoppedError, type Engine, type RustWorld } from '@redstone-engine/engine-js'
 import { applyChanges, cellKey, cellsToLoad, delayOf, type Board, type CellChange, type Pos3 } from '@redstone-engine/board'
-import { readChanges, statusMessage, toEngineCells } from './bridge'
+import { readChanges, statusMessage } from './bridge'
+import { UnknownStatesError, buildWorld, differsLabel, type CellDiff, type Design } from './design'
 
 /** idle は編集の間。starting は準備を待って始める間。paused と playing は動かす世界がある間 */
 export type PlayerPhase = 'idle' | 'starting' | 'paused' | 'playing'
@@ -60,6 +64,8 @@ export interface PlayerOptions {
   readonly onChanges?: (changes: readonly CellChange[]) => void
   /** trap を受けた (Engine ごと読み直す時) */
   readonly onTrap?: (error: EngineStoppedError) => void
+  /** 開始で入れ直した盤面が、設計図と違った (編集の流れが、手の列から設計図を作り直す) */
+  readonly onDiffers?: (differs: readonly CellDiff[]) => void
   /** 連続の間隔 (既定 100 ms) */
   readonly intervalMs?: number
   readonly timers?: Timers
@@ -111,10 +117,10 @@ export class Player {
 
   /**
    * 設計図から動かし始める。準備の前なら準備を待つ (待つ間は phase が starting)。編集の間 (idle) だけ受ける。
-   * 始めたら true。引けない名前があった・設計図が崩れていた・準備に失敗した・待つ間に戻った・動かしている時は false
-   * (理由は状態の行。動かしている時は何も変えない)
+   * 始めたら true。引けない名前があった・設計図の盤面が崩れていた・準備に失敗した・待つ間に戻った・動かしている時は false
+   * (理由は状態の行。動かしている時は何も変えない)。入れ直した盤面が設計図と違っても始める (知らせる)
    */
-  async start(design: Board): Promise<boolean> {
+  async start(design: Design): Promise<boolean> {
     if (this.#snapshot.phase !== 'idle') return false
     const generation = ++this.#generation
     this.#set({ ...IDLE, phase: 'starting', message: 'エンジンの準備を待って始める (取り消すには「編集に戻る」)' })
@@ -127,29 +133,28 @@ export class Player {
     }
     if (generation !== this.#generation) return false
 
-    let world: RustWorld | null = null
     try {
-      const { cells, unknown } = toEngineCells(engine.states, cellsToLoad(design))
-      if (unknown.length > 0) {
-        this.#set({ ...IDLE, message: `状態表に無いブロックがあるので始めない: ${unknown.join(', ')}` })
-        return false
-      }
-      world = engine.createWorld()
-      const status = world.load(cells, 'settled')
-      const changes = readChanges(world, engine.states)
-      const opened = applyChanges({ bounds: design.bounds, blocks: new Map() }, changes)
+      const built = buildWorld(engine, design)
+      // 開始の盤面は、入れ直した盤面 (設計図と別の参照)。描く側へは、その全マスを変化の列として渡す
+      const opened = built.board
       this.#engine = engine
-      this.#world = world
-      this.#options.onChanges?.(changes)
-      const tick = world.gameTime()
+      this.#world = built.world
+      this.#options.onChanges?.(cellsToLoad(opened))
+      const tick = built.world.gameTime()
+      const differs = built.differs.length > 0 ? `。手順を入れ直した盤面が、${differsLabel(built.differs)}。入れ直した盤面で始めた` : ''
       this.#set({
-        phase: 'paused', tick, opened, board: opened, status, inputs: [],
-        message: status !== 0 ? `読み込みで状態コード: ${statusMessage(status)}` : `開始した (tick ${tick})。レバー・ボタン・リピーターを押す・+1 tick・連続`,
+        phase: 'paused', tick, opened, board: opened, status: built.status, inputs: [],
+        message: built.status !== 0 ? `読み込みで状態コード: ${statusMessage(built.status)}${differs}`
+          : `開始した (tick ${tick})。レバー・ボタン・リピーターを押す・+1 tick・連続${differs}`,
       })
+      if (built.differs.length > 0) this.#options.onDiffers?.(built.differs)
       return true
     } catch (e) {
+      if (e instanceof UnknownStatesError) {
+        this.#set({ ...IDLE, message: `状態表に無いブロックがあるので始めない: ${e.unknown.join(', ')}` })
+        return false
+      }
       this.#fail('開始', e)
-      if (this.#world === null) world?.dispose()
       return false
     }
   }

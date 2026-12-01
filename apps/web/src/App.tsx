@@ -2,7 +2,8 @@
  * 画面: 編集は真上の 2D (左クリックで置く・右クリックで消す)、「開始」で 3D にしてレバー・ボタン・リピーターを押す。
  *
  * - IsometricView は 1 つだけ置き、`topDown` を切り替える (資源を作り直さない。外さない・key も替えない)
- * - 編集の間は設計図を `board` の props で渡す。動かす間は開始の盤面 (`opened`) を渡したままにし、変化は再生器が
+ * - 編集の間は設計図の盤面を `board` の props で渡す。開始には設計図 (手の列と盤面。`editor.design`) を渡し、再生器が同じ手を
+ *   新しい世界へ入れ直してから動かす (design.ts)。動かす間は開始の盤面 (`opened`) を渡したままにし、変化は再生器が
  *   `viewRef.applyChanges` へ同期で渡す (main.tsx)
  * - 押せる物は状態表の振る舞いが `Lever`・`Button`・`Repeater` の状態だけ (`pickRoleOf`)。`preloadNames` は最初から渡す
  * - 向きのある道具 (レバー・ボタン・リピーター) は、置く前に棚の「向き」(`btn-orientation`) か R キーで向きを回す (#28 の決め事 5)。
@@ -119,7 +120,7 @@ export function App({ editor, player, viewRef }: AppProps) {
   }, [running, rotate])
 
   const onStart = useCallback(() => {
-    void player.start(editor.board)
+    void player.start(editor.design)
   }, [editor, player])
 
   // 編集の間は、再生器が残した理由 (開始を断った・trap) があれば先に出す
