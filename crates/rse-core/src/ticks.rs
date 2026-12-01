@@ -202,6 +202,8 @@ impl<K: Copy + Ord> LevelTicks<K> {
     /// 4. チャンクに期限の来た先頭が残っていれば、新しい鍵で候補へ戻す。
     ///
     /// 同じチャンクの中では発火 tick が最優先なので、期限切れは優先度に関係なく先に出る (V02 §5.4)。
+    /// UNVERIFIED(V02-§5.4): 上限で持ち越した予約 (優先度 0) が、同じチャンクの優先度 -3 の予約より先に出ることは、読みどおりにした
+    /// (プローブ P11。台帳は conformance/pending-probes.json)。
     pub(crate) fn collect(&mut self, now: i64, limit: usize) -> Status {
         let mut status = Status::OK;
         // 候補の鍵は (優先度, 予約順)。発火 tick は見ない (V02 §2.4)。
@@ -675,6 +677,110 @@ mod tests {
         assert_eq!(ticked(&lv), [0, 16]);
         assert_eq!(lv.tick(), Status::OK);
         assert_eq!(ticked(&lv), [0, 16, 1]);
+    }
+
+    /// 予約 1 件の (発火 tick, 優先度, 予約順)。
+    fn keys(lv: &Level<crate::testing::Probe>) -> Vec<(i64, TickPriority, i64)> {
+        lv.scheduled_ticks()
+            .iter()
+            .map(|t| (t.trigger, t.priority, t.sub))
+            .collect()
+    }
+
+    /// 1 tick に 1 件だけ走る世界。
+    fn one_per_tick() -> Level<crate::testing::Probe> {
+        level_with(Config {
+            max_ticks_per_tick: 1,
+            ..Config::default()
+        })
+    }
+
+    // 持ち越した予約は、発火 tick も優先度も予約順も変わらない (V02 §4.3 の「溢れた分」)。
+    // だから次の tick では期限切れになり、同じチャンクの中で優先度に関係なく先に出る (V02 §5.4 の 1)。
+    #[test]
+    fn carried_over_tick_goes_before_a_higher_priority_in_the_same_chunk() {
+        let mut lv = one_per_tick();
+        for (x, delay, priority) in [(0, 1, Normal), (1, 1, Low), (2, 2, ExtremelyHigh)] {
+            let pos = lamp_at(&mut lv, x);
+            lv.schedule_tick(pos, LAMP, delay, priority);
+        }
+        assert_eq!(lv.tick(), Status::TICK_CARRYOVER);
+        assert_eq!(keys(&lv), [(1, Low, 1), (2, ExtremelyHigh, 2)]);
+        assert_eq!(lv.tick(), Status::TICK_CARRYOVER);
+        assert_eq!(lv.tick(), Status::OK);
+        assert_eq!(ticked(&lv), [0, 1, 2]);
+    }
+
+    // 2 回持ち越しても同じ。持ち越した物どうしは優先度の順で、後から期限の来た -3 より先に出る。
+    #[test]
+    fn carried_over_ticks_keep_their_own_trigger() {
+        let mut lv = one_per_tick();
+        for (x, delay, priority) in [
+            (0, 1, Normal),
+            (1, 1, VeryLow),
+            (2, 1, Low),
+            (3, 2, ExtremelyHigh),
+        ] {
+            let pos = lamp_at(&mut lv, x);
+            lv.schedule_tick(pos, LAMP, delay, priority);
+        }
+        for _ in 0..4 {
+            lv.tick();
+        }
+        assert_eq!(ticked(&lv), [0, 2, 1, 3]);
+    }
+
+    // チャンクの間は、持ち越した物も (優先度, 予約順) だけで比べる (V02 §4.3・§5.4 の 2)。持ち越したチャンクを、先にも後にも
+    // 回さない。持ち越した先頭は、同じチャンクの後ろの -3 を塞ぐ (§5.4 の 3)。
+    // 持ち越す道は 2 つある: 上限に当たったチャンク (§4.3 の段 2 の手順 4) と、候補に残ったチャンク (段 3)。
+    // どちらも、優先度の違う組・同じ優先度で持ち越した物の予約順が後・先・持ち越した先頭の優先度が低い組の 4 つで見る。
+    #[test]
+    fn carried_over_chunk_competes_by_priority_then_schedule_order() {
+        // 段 3 の道の、優先度の違う組。
+        let kept_back: &[(i32, i32, i32)] = &[(0, 1, 0), (16, 1, 0), (17, 2, -3), (32, 2, -1)];
+        let load = |board: &[(i32, i32, i32)]| {
+            let mut lv = one_per_tick();
+            for (x, delay, priority) in board {
+                let pos = lamp_at(&mut lv, *x);
+                lv.schedule_tick(pos, LAMP, *delay, TickPriority::by_value(*priority));
+            }
+            lv
+        };
+        // (x, 遅延, 優先度) をこの順に積み、件数ぶん tick を進める → 走る順 (x)。
+        type Board<'a> = (&'a [(i32, i32, i32)], &'a [i32]);
+        let boards: [Board; 8] = [
+            // 段 2 の手順 4 の道: x = 0 のチャンクが上限に当たる。
+            (
+                &[(0, 1, 0), (1, 1, 0), (2, 2, -3), (16, 2, -1)],
+                &[0, 16, 1, 2],
+            ),
+            (
+                &[(16, 3, 0), (0, 1, 0), (1, 1, 0), (2, 1, 0)],
+                &[0, 1, 16, 2],
+            ),
+            (&[(0, 1, 0), (1, 1, 0), (16, 2, 0)], &[0, 1, 16]),
+            (&[(0, 1, 0), (1, 1, 1), (16, 2, 0)], &[0, 16, 1]),
+            // 段 3 の道: x = 16 のチャンクが、取り出されずに候補に残る。
+            (kept_back, &[0, 32, 16, 17]),
+            (&[(32, 2, 0), (0, 1, 0), (16, 1, 0)], &[0, 32, 16]),
+            (&[(0, 1, 0), (16, 1, 0), (32, 2, 0)], &[0, 16, 32]),
+            (&[(0, 1, 0), (16, 1, 1), (32, 2, 0)], &[0, 32, 16]),
+        ];
+        for (board, order) in boards {
+            let mut lv = load(board);
+            for _ in board {
+                lv.tick();
+            }
+            assert_eq!(ticked(&lv), order, "{board:?}");
+        }
+        // 段 3 の道で 2 回持ち越した後も、鍵の 3 つと集合は元のまま (§4.3 の「溢れた分」)。
+        let mut lv = load(kept_back);
+        lv.tick();
+        lv.tick();
+        assert_eq!(keys(&lv), [(1, Normal, 1), (2, ExtremelyHigh, 2)]);
+        let carried = Pos::new(16, 0, 0);
+        assert!(lv.has_scheduled_tick(carried, LAMP));
+        assert!(!lv.schedule_tick(carried, LAMP, 1, Normal));
     }
 
     // 別のチャンクの先頭どうしが同点なら、黙って進めず LOADED_ORDER_TIE を立てる (V02 §5.5)。
