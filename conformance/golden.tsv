@@ -2,331 +2,331 @@
 # `cargo run -p rse-cli --features trace -- golden write conformance/golden.tsv conformance/fixtures/*.json`。
 # 1 行は fixture の 1 tick。state[t] を読む時点までの分 (tick t の相と、tick t の入力)。
 # order: 事象の列のハッシュ (rse-core の trace の正規の文を 1 件 1 行で並べた字の FNV-1a 64)。
-# state: 状態の要約 (空気でないマスの全部・時刻とカウンター・設定・予約 tick の中身・ブロックイベントの列の FNV-1a 64)。
-# nc〜input: 事象の種類ごとの件数。
+# state: 状態の要約のハッシュ (rse-core の summary の字の FNV-1a 64)。入れる物と並びは summary の冒頭。
+# nc〜be: 事象の種類ごとの件数。
 # golden を変える PR は挙動の変更として扱い、典拠のメモの節を本文に書く (docs/architecture.md §6)。
-fixture	t	order	state	nc	su	cu	tick	event	input
-attenuation-15-16	0	cbf29ce484222325	9d759ffff5f3b629	0	0	0	0	0	0
-attenuation-15-16	1	cbf29ce484222325	cd20c3ed746f2171	0	0	0	0	0	0
-attenuation-15-16	2	2020087b45fb7039	cbe5acd571cc5ad6	648	96	0	0	0	1
-attenuation-15-16	3	cbf29ce484222325	16ea21282f10437e	0	0	0	0	0	0
-attenuation-15-16	4	cbf29ce484222325	f79ca7ac9a79e1aa	0	0	0	0	0	0
-attenuation-15-16	5	cbf29ce484222325	7d411ea6ff09f6a2	0	0	0	0	0	0
-attenuation-15-16	6	cbf29ce484222325	38bf2db1fe86c6b6	0	0	0	0	0	0
-attenuation-15-16	7	cbf29ce484222325	06db76013dee349e	0	0	0	0	0	0
-attenuation-15-16	8	213996ecc2360245	1fbde2fd62b22019	2706	390	0	0	0	1
-attenuation-15-16	9	cbf29ce484222325	1771027d8d407171	0	0	0	0	0	0
-attenuation-15-16	10	cbf29ce484222325	953757cec9e57bcb	0	0	0	0	0	0
-attenuation-15-16	11	cbf29ce484222325	a71ef6292f7a96d5	0	0	0	0	0	0
-attenuation-15-16	12	cbf29ce484222325	acd62ab158359f7f	0	0	0	0	0	0
-dust-block-repeater	0	cbf29ce484222325	57c1e03e8759522d	0	0	0	0	0	0
-dust-block-repeater	1	cbf29ce484222325	75ae7907d1629d55	0	0	0	0	0	0
-dust-block-repeater	2	462eaf2d5983fa24	329602199506aef8	102	18	0	0	0	1
-dust-block-repeater	3	cbf29ce484222325	61c5a4ccf2078520	0	0	0	0	0	0
-dust-block-repeater	4	eb53f7afcb83afba	f436938a83152947	48	12	0	1	0	0
-dust-block-repeater	5	cbf29ce484222325	03fff7078671156f	0	0	0	0	0	0
-dust-block-repeater	6	cbf29ce484222325	3b599c2a2880409b	0	0	0	0	0	0
-dust-block-repeater	7	cbf29ce484222325	89d6ff5a7e21e6b3	0	0	0	0	0	0
-dust-block-repeater	8	cbf29ce484222325	7888210748081bf7	0	0	0	0	0	0
-dust-block-repeater	9	cbf29ce484222325	310e37bf0d9a2dcf	0	0	0	0	0	0
-dust-block-repeater	10	db125c908b8115dc	dc8681f556ea9ae5	648	96	0	0	0	1
-dust-block-repeater	11	cbf29ce484222325	479fb263e3fa8c0f	0	0	0	0	0	0
-dust-block-repeater	12	0e78925ff2559afc	ccac56ee0a46b51b	48	12	0	1	0	0
-dust-block-repeater	13	cbf29ce484222325	f0d79cfc9c131139	0	0	0	0	0	0
-dust-block-repeater	14	cbf29ce484222325	04688a3aa8081c87	0	0	0	0	0	0
-dust-block-repeater	15	cbf29ce484222325	8d14b58a25732f01	0	0	0	0	0	0
-dust-block-repeater	16	cbf29ce484222325	b3c7132e8399c113	0	0	0	0	0	0
-dust-line-powering	0	cbf29ce484222325	943ace87fb7e0d67	0	0	0	0	0	0
-dust-line-powering	1	cbf29ce484222325	efe7eb46fcb0105f	0	0	0	0	0	0
-dust-line-powering	2	36d01d4f9048c6df	975d042d2ab01827	60	12	0	0	0	1
-dust-line-powering	3	cbf29ce484222325	b833f7d9b80fcc5f	0	0	0	0	0	0
-dust-line-powering	4	22fc573893740fe4	152db0c69e790c63	48	18	0	1	0	0
-dust-line-powering	5	cbf29ce484222325	43f6082fa02337cb	0	0	0	0	0	0
-dust-line-powering	6	cbf29ce484222325	f22911ef05f9f077	0	0	0	0	0	0
-dust-line-powering	7	cbf29ce484222325	75469ddb870ea1ef	0	0	0	0	0	0
-dust-line-powering	8	cbf29ce484222325	b2a64fdd4c6f75f3	0	0	0	0	0	0
-dust-line-powering	9	cbf29ce484222325	eb33501cbe478a6b	0	0	0	0	0	0
-dust-line-powering	10	8333dd58ef3660de	fb4de8d2681ab0ce	60	12	0	0	0	1
-dust-line-powering	11	cbf29ce484222325	e2f820dd5c20cccc	0	0	0	0	0	0
-dust-line-powering	12	efb44aafd1c17985	41a00b086a46a826	48	12	0	1	0	0
-dust-line-powering	13	cbf29ce484222325	95108928c8e6a118	0	0	0	0	0	0
-dust-line-powering	14	cbf29ce484222325	172c4dccf870d18e	0	0	0	0	0	0
-dust-line-powering	15	cbf29ce484222325	8dd9fe5374aebfec	0	0	0	0	0	0
-dust-line-powering	16	25512fc164ccd924	7c00ec3be533def9	0	6	0	1	0	0
-dust-line-powering	17	cbf29ce484222325	47f9cafbb53ee3df	0	0	0	0	0	0
-dust-line-powering	18	cbf29ce484222325	9a58e35dbc05dce5	0	0	0	0	0	0
-dust-line-powering	19	cbf29ce484222325	043f281f946e9d07	0	0	0	0	0	0
-dust-line-powering	20	cbf29ce484222325	5f23abf671c294bb	0	0	0	0	0	0
-instant-wire	0	cbf29ce484222325	fb7ff0b462620645	0	0	0	0	0	0
-instant-wire	1	cbf29ce484222325	ac2f2231f68b20cd	0	0	0	0	0	0
-instant-wire	2	c7d8e97f6e86cb10	1f2989fcf8f7a6fc	648	96	0	0	0	1
-instant-wire	3	cbf29ce484222325	c277b4741ae33014	0	0	0	0	0	0
-instant-wire	4	cbf29ce484222325	9a470bc31129b420	0	0	0	0	0	0
-instant-wire	5	cbf29ce484222325	cdff76d6958dd7e8	0	0	0	0	0	0
-instant-wire	6	cbf29ce484222325	3becb4eb5c60ddc4	0	0	0	0	0	0
-instant-wire	7	cbf29ce484222325	a581ae30d937b9fc	0	0	0	0	0	0
-instant-wire	8	32ace227d2697d41	e73a194e31dca4a5	2706	390	0	0	0	1
-instant-wire	9	cbf29ce484222325	55cc1e58316468bd	0	0	0	0	0	0
-instant-wire	10	cbf29ce484222325	c3624df3a5513ab7	0	0	0	0	0	0
-instant-wire	11	cbf29ce484222325	d27117b3556135b1	0	0	0	0	0	0
-instant-wire	12	cbf29ce484222325	944efc9cc900f7db	0	0	0	0	0	0
-instant-wire	13	cbf29ce484222325	740cb3702d157b99	0	0	0	0	0	0
-instant-wire	14	cbf29ce484222325	4db931e32b322337	0	0	0	0	0	0
-lamp-off-delay	0	cbf29ce484222325	9b4b153ee2e34b12	0	0	0	0	0	0
-lamp-off-delay	1	cbf29ce484222325	007a5891eabd58aa	0	0	0	0	0	0
-lamp-off-delay	2	ae9d0892034cac37	3ff807a1f3179705	144	30	0	0	0	1
-lamp-off-delay	3	cbf29ce484222325	8735a3dd0a2055fd	0	0	0	0	0	0
-lamp-off-delay	4	cbf29ce484222325	f168df2c49082939	0	0	0	0	0	0
-lamp-off-delay	5	cbf29ce484222325	32f8ccae41d1b301	0	0	0	0	0	0
-lamp-off-delay	6	cbf29ce484222325	0b5ca3fcba10eda5	0	0	0	0	0	0
-lamp-off-delay	7	cbf29ce484222325	69d4cdef616af8bd	0	0	0	0	0	0
-lamp-off-delay	8	cbf29ce484222325	ddd49ffdde72d7f1	0	0	0	0	0	0
-lamp-off-delay	9	cbf29ce484222325	fba28f143c3ad749	0	0	0	0	0	0
-lamp-off-delay	10	d3d534dc04487b95	48300126d2d9496c	942	138	0	0	0	1
-lamp-off-delay	11	cbf29ce484222325	4b6347ebbf29a19a	0	0	0	0	0	0
-lamp-off-delay	12	cbf29ce484222325	a33c111aeb500e88	0	0	0	0	0	0
-lamp-off-delay	13	cbf29ce484222325	cd729e59ab21e492	0	0	0	0	0	0
-lamp-off-delay	14	25512fc164ccd924	458d1916f648452b	0	6	0	1	0	0
-lamp-off-delay	15	cbf29ce484222325	869a452cd7d3644d	0	0	0	0	0	0
-lamp-off-delay	16	cbf29ce484222325	915e96a9a8f49663	0	0	0	0	0	0
-lamp-off-delay	17	cbf29ce484222325	74b297df4a185791	0	0	0	0	0	0
-lamp-off-delay	18	cbf29ce484222325	84e622885635ff0b	0	0	0	0	0	0
-lever-wire-lamp	0	cbf29ce484222325	9b4b153ee2e34b12	0	0	0	0	0	0
-lever-wire-lamp	1	cbf29ce484222325	007a5891eabd58aa	0	0	0	0	0	0
-lever-wire-lamp	2	ae9d0892034cac37	3ff807a1f3179705	144	30	0	0	0	1
-lever-wire-lamp	3	cbf29ce484222325	8735a3dd0a2055fd	0	0	0	0	0	0
-lever-wire-lamp	4	cbf29ce484222325	f168df2c49082939	0	0	0	0	0	0
-lever-wire-lamp	5	cbf29ce484222325	32f8ccae41d1b301	0	0	0	0	0	0
-lever-wire-lamp	6	cbf29ce484222325	0b5ca3fcba10eda5	0	0	0	0	0	0
-lever-wire-lamp	7	cbf29ce484222325	69d4cdef616af8bd	0	0	0	0	0	0
-lever-wire-lamp	8	cbf29ce484222325	ddd49ffdde72d7f1	0	0	0	0	0	0
-pulse-2gt-repeater-d2	0	cbf29ce484222325	565da9500bad79a0	0	0	0	0	0	0
-pulse-2gt-repeater-d2	1	cbf29ce484222325	42826702dab7e268	0	0	0	0	0	0
-pulse-2gt-repeater-d2	2	fe4132b48607d248	f50909e8bf5ed96e	60	12	0	0	0	1
-pulse-2gt-repeater-d2	3	cbf29ce484222325	d523419a2603f786	0	0	0	0	0	0
-pulse-2gt-repeater-d2	4	ff2ad62bf791b81f	ad589d7ff9c3f537	60	12	0	0	0	1
-pulse-2gt-repeater-d2	5	cbf29ce484222325	4035e6ffbd52896f	0	0	0	0	0	0
-pulse-2gt-repeater-d2	6	0806d3f328fbdaf2	65ad543dbd330eaf	90	18	0	1	0	0
-pulse-2gt-repeater-d2	7	cbf29ce484222325	9cd7baaafbbcde47	0	0	0	0	0	0
-pulse-2gt-repeater-d2	8	cbf29ce484222325	97065bd7e5b6a9d3	0	0	0	0	0	0
-pulse-2gt-repeater-d2	9	cbf29ce484222325	7ca4c9cd68991deb	0	0	0	0	0	0
-pulse-2gt-repeater-d2	10	0507bfca55b51111	8742630b97ab44f2	636	96	0	1	0	0
-pulse-2gt-repeater-d2	11	cbf29ce484222325	146b35b9cd59f050	0	0	0	0	0	0
-pulse-2gt-repeater-d2	12	cbf29ce484222325	7a5789a7314bd2ea	0	0	0	0	0	0
-pulse-2gt-repeater-d2	13	cbf29ce484222325	a3cf26b3e5347fdc	0	0	0	0	0	0
-pulse-2gt-repeater-d2	14	cbf29ce484222325	67e48d3ccb17b252	0	0	0	0	0	0
-pulse-2gt-repeater-d2	15	cbf29ce484222325	3bfebc7006453730	0	0	0	0	0	0
-pulse-2gt-repeater-d2	16	cbf29ce484222325	a1778082064c93fa	0	0	0	0	0	0
-repeater-chain-off	0	cbf29ce484222325	713b71abd3b9f427	0	0	0	0	0	0
-repeater-chain-off	1	cbf29ce484222325	245931eedd2a0b1f	0	0	0	0	0	0
-repeater-chain-off	2	146a79196e01ff1f	4837d6eace3bf891	60	12	0	0	0	1
-repeater-chain-off	3	cbf29ce484222325	9b6a8433bff0c9e9	0	0	0	0	0	0
-repeater-chain-off	4	de8165669282a8e3	cb7fee7dcc3cac63	6	6	0	1	0	0
-repeater-chain-off	5	cbf29ce484222325	e4316df1e2d9651b	0	0	0	0	0	0
-repeater-chain-off	6	f100d5a75e2b82c3	a9c77c6d4dde0fb3	90	18	0	1	0	0
-repeater-chain-off	7	cbf29ce484222325	73f1435f9e5f778b	0	0	0	0	0	0
-repeater-chain-off	8	cbf29ce484222325	7e9cc009e11e86df	0	0	0	0	0	0
-repeater-chain-off	9	cbf29ce484222325	cfe42413431e6cd7	0	0	0	0	0	0
-repeater-chain-off	10	2fb4f8216ef8d989	3cd922ff3d765870	60	12	0	0	0	1
-repeater-chain-off	11	cbf29ce484222325	49425573cbdb744e	0	0	0	0	0	0
-repeater-chain-off	12	07d8b6117d394aba	1f22c80ec60fd88f	6	6	0	1	0	0
-repeater-chain-off	13	cbf29ce484222325	5c0c7ef6e91fb03d	0	0	0	0	0	0
-repeater-chain-off	14	dd7b4424fff2131b	c619a9b44ecd5acd	636	96	0	1	0	0
-repeater-chain-off	15	cbf29ce484222325	7836a9de66ed0aa7	0	0	0	0	0	0
-repeater-chain-off	16	cbf29ce484222325	4608a103c07fbeb9	0	0	0	0	0	0
-repeater-chain-off	17	cbf29ce484222325	59db2ea9d437d79f	0	0	0	0	0	0
-repeater-chain-off	18	cbf29ce484222325	65b8a4263d2726a5	0	0	0	0	0	0
-repeater-delay-1	0	cbf29ce484222325	d0cfa17c2c285107	0	0	0	0	0	0
-repeater-delay-1	1	cbf29ce484222325	016ae4a756b590ff	0	0	0	0	0	0
-repeater-delay-1	2	d0b72cb03aa82ef6	a8cdf4ce152ee9e5	60	12	0	0	0	1
-repeater-delay-1	3	cbf29ce484222325	f9898af4c11f7eed	0	0	0	0	0	0
-repeater-delay-1	4	c1e326ce88ff9b8e	000fefd38ce3f1af	90	18	0	1	0	0
-repeater-delay-1	5	cbf29ce484222325	33065dbccda4aab7	0	0	0	0	0	0
-repeater-delay-1	6	cbf29ce484222325	45b246c8286a7d03	0	0	0	0	0	0
-repeater-delay-1	7	cbf29ce484222325	bcbd99bd5621c93b	0	0	0	0	0	0
-repeater-delay-1	8	cbf29ce484222325	06124fd82d47fe1f	0	0	0	0	0	0
-repeater-delay-1	9	cbf29ce484222325	4cc0f3ce93b9c157	0	0	0	0	0	0
-repeater-delay-1	10	10e77c620f82887b	c33e27db32717558	60	12	0	0	0	1
-repeater-delay-1	11	cbf29ce484222325	1ad916e41e278c3e	0	0	0	0	0	0
-repeater-delay-1	12	c6678c3d60a1dc13	fe644a5087d4e06b	636	96	0	1	0	0
-repeater-delay-1	13	cbf29ce484222325	59587b602d51bb05	0	0	0	0	0	0
-repeater-delay-1	14	cbf29ce484222325	2a097f12bf2bd487	0	0	0	0	0	0
-repeater-delay-1	15	cbf29ce484222325	e4ec8565be2962ad	0	0	0	0	0	0
-repeater-delay-1	16	cbf29ce484222325	ba40552aed1ec22b	0	0	0	0	0	0
-repeater-delay-1	17	cbf29ce484222325	881994fd42ebd105	0	0	0	0	0	0
-repeater-delay-1	18	cbf29ce484222325	6c88297ebd4b00ff	0	0	0	0	0	0
-repeater-delay-2	0	cbf29ce484222325	565da9500bad79a0	0	0	0	0	0	0
-repeater-delay-2	1	cbf29ce484222325	42826702dab7e268	0	0	0	0	0	0
-repeater-delay-2	2	fe4132b48607d248	f50909e8bf5ed96e	60	12	0	0	0	1
-repeater-delay-2	3	cbf29ce484222325	d523419a2603f786	0	0	0	0	0	0
-repeater-delay-2	4	cbf29ce484222325	7eb8cb95e5ccb782	0	0	0	0	0	0
-repeater-delay-2	5	cbf29ce484222325	fc6d21ade2d237aa	0	0	0	0	0	0
-repeater-delay-2	6	9ce0a1965250ac16	e81e3de42d446ff6	90	18	0	1	0	0
-repeater-delay-2	7	cbf29ce484222325	24fe7ed681c62ace	0	0	0	0	0	0
-repeater-delay-2	8	cbf29ce484222325	51c06bfec9aae652	0	0	0	0	0	0
-repeater-delay-2	9	cbf29ce484222325	1b526d591f9ab4aa	0	0	0	0	0	0
-repeater-delay-2	10	3e273b146de30f87	d2ecf911283b0a6f	60	12	0	0	0	1
-repeater-delay-2	11	cbf29ce484222325	fb067b67ccf19f05	0	0	0	0	0	0
-repeater-delay-2	12	cbf29ce484222325	42be48e0de59b717	0	0	0	0	0	0
-repeater-delay-2	13	cbf29ce484222325	23730b79fcac2891	0	0	0	0	0	0
-repeater-delay-2	14	0507bfca55b51111	a9698d79ee52f734	636	96	0	1	0	0
-repeater-delay-2	15	cbf29ce484222325	337fc47ff51f6b16	0	0	0	0	0	0
-repeater-delay-2	16	cbf29ce484222325	a602716877eac8fc	0	0	0	0	0	0
-repeater-delay-2	17	cbf29ce484222325	3f4592e75c6abc12	0	0	0	0	0	0
-repeater-delay-2	18	cbf29ce484222325	87f7d6bc11763514	0	0	0	0	0	0
-repeater-delay-3	0	cbf29ce484222325	7aeb553a13a895b9	0	0	0	0	0	0
-repeater-delay-3	1	cbf29ce484222325	06fceaf4bd437f01	0	0	0	0	0	0
-repeater-delay-3	2	87d7d850e7c6fe52	f8d2c104f93d6b13	60	12	0	0	0	1
-repeater-delay-3	3	cbf29ce484222325	21867ee527f91abb	0	0	0	0	0	0
-repeater-delay-3	4	cbf29ce484222325	7bac63af3fd48b2f	0	0	0	0	0	0
-repeater-delay-3	5	cbf29ce484222325	91693adeae19a147	0	0	0	0	0	0
-repeater-delay-3	6	cbf29ce484222325	3358a4b6ca00ee93	0	0	0	0	0	0
-repeater-delay-3	7	cbf29ce484222325	a7bcbdf61cf5f65b	0	0	0	0	0	0
-repeater-delay-3	8	928d5b0ae1d6cffe	31c58cb64812aef5	90	18	0	1	0	0
-repeater-delay-3	9	cbf29ce484222325	579705db4b867afd	0	0	0	0	0	0
-repeater-delay-3	10	22574aa7e178c4d7	3d8ce05f6cf1910a	60	12	0	0	0	1
-repeater-delay-3	11	cbf29ce484222325	a921cb8c74a182f8	0	0	0	0	0	0
-repeater-delay-3	12	cbf29ce484222325	9a7e26c40322902e	0	0	0	0	0	0
-repeater-delay-3	13	cbf29ce484222325	c27278a2f6634d20	0	0	0	0	0	0
-repeater-delay-3	14	cbf29ce484222325	e0efd17cc8f81902	0	0	0	0	0	0
-repeater-delay-3	15	cbf29ce484222325	5cb08769ce2bcd48	0	0	0	0	0	0
-repeater-delay-3	16	609f0e5ec5d66feb	b2bc4d9e47ab49a1	636	96	0	1	0	0
-repeater-delay-3	17	cbf29ce484222325	3443896b7e37ca33	0	0	0	0	0	0
-repeater-delay-3	18	cbf29ce484222325	f9df09d4917616a5	0	0	0	0	0	0
-repeater-delay-4	0	cbf29ce484222325	e1a4c402c72e250a	0	0	0	0	0	0
-repeater-delay-4	1	cbf29ce484222325	ec8a90e1a2c9f802	0	0	0	0	0	0
-repeater-delay-4	2	aedf23e6ec9c3198	04542d0eaa2cf61f	60	12	0	0	0	1
-repeater-delay-4	3	cbf29ce484222325	c0959075b925b6d7	0	0	0	0	0	0
-repeater-delay-4	4	cbf29ce484222325	338b24c16a03a453	0	0	0	0	0	0
-repeater-delay-4	5	cbf29ce484222325	b27f1e5261699f7b	0	0	0	0	0	0
-repeater-delay-4	6	cbf29ce484222325	f2b3e07ae184fa3f	0	0	0	0	0	0
-repeater-delay-4	7	cbf29ce484222325	f59af79b755e2957	0	0	0	0	0	0
-repeater-delay-4	8	cbf29ce484222325	951c2cf8e225680b	0	0	0	0	0	0
-repeater-delay-4	9	cbf29ce484222325	14187e77908ba3e3	0	0	0	0	0	0
-repeater-delay-4	10	21dae75acc02ab56	31bab3e6750fd8b5	150	30	0	1	0	1
-repeater-delay-4	11	cbf29ce484222325	4c38b515c1b156e3	0	0	0	0	0	0
-repeater-delay-4	12	cbf29ce484222325	9af47d4f1c523a8d	0	0	0	0	0	0
-repeater-delay-4	13	cbf29ce484222325	d47419edbd84bb3f	0	0	0	0	0	0
-repeater-delay-4	14	cbf29ce484222325	a18419029ad68605	0	0	0	0	0	0
-repeater-delay-4	15	cbf29ce484222325	0c92025acb17ec0b	0	0	0	0	0	0
-repeater-delay-4	16	cbf29ce484222325	a33f0fb63e46b5ad	0	0	0	0	0	0
-repeater-delay-4	17	cbf29ce484222325	131e0413c5e83e9f	0	0	0	0	0	0
-repeater-delay-4	18	45ddfc001e6d05ad	0194cb473d9d2b42	636	96	0	1	0	0
-repeater-lock	0	cbf29ce484222325	f4127a291c4faa28	0	0	0	0	0	0
-repeater-lock	1	cbf29ce484222325	be064408c411f0d0	0	0	0	0	0	0
-repeater-lock	2	bdaf89a2b9cc8f32	544df22cc4234487	60	12	0	0	0	1
-repeater-lock	3	cbf29ce484222325	c622e6dfa21de92f	0	0	0	0	0	0
-repeater-lock	4	cbf29ce484222325	2a58ed0d4d196d1b	0	0	0	0	0	0
-repeater-lock	5	cbf29ce484222325	3356483811a5c4b3	0	0	0	0	0	0
-repeater-lock	6	cbf29ce484222325	9828149ebd70503f	0	0	0	0	0	0
-repeater-lock	7	cbf29ce484222325	b3b0fd5593cbab47	0	0	0	0	0	0
-repeater-lock	8	cbf29ce484222325	dd30c3002e28b7fb	0	0	0	0	0	0
-repeater-lock	9	cbf29ce484222325	3dc6f5f9011911a3	0	0	0	0	0	0
-repeater-lock	10	cbf29ce484222325	85905ea40610f9bd	0	0	0	0	0	0
-repeater-lock	11	cbf29ce484222325	eecfa5b94f5a8767	0	0	0	0	0	0
-repeater-lock	12	bf767fda323a6812	4c7478c20b3e074e	18	6	0	0	0	1
-repeater-lock	13	cbf29ce484222325	b90c79955c870970	0	0	0	0	0	0
-repeater-lock	14	2ccd3641a7ab2e7b	ae0d0ff8d7922c12	12	12	0	1	0	0
-repeater-lock	15	cbf29ce484222325	4819aae13bccc7e4	0	0	0	0	0	0
-repeater-lock	16	a24a87efebc92083	1b06dbb36ad031cb	90	18	0	1	0	0
-repeater-lock	17	cbf29ce484222325	eab9447fcba531c9	0	0	0	0	0	0
-repeater-lock	18	cbf29ce484222325	f10b40d3796c4693	0	0	0	0	0	0
-repeater-lock	19	cbf29ce484222325	d4244517f46f40ed	0	0	0	0	0	0
-repeater-lock	20	cbf29ce484222325	f41359592c49484d	0	0	0	0	0	0
-repeater-lock-memory	0	cbf29ce484222325	37343c13d5a9ae9f	0	0	0	0	0	0
-repeater-lock-memory	1	cbf29ce484222325	701ac54b7f76fbb7	0	0	0	0	0	0
-repeater-lock-memory	2	e433cad1541bf4d6	fa1689fbece3e9e3	60	12	0	0	0	1
-repeater-lock-memory	3	cbf29ce484222325	bbc3c2c5b6586a5b	0	0	0	0	0	0
-repeater-lock-memory	4	8978724875a0537f	7a2ec2b34b38f767	48	18	0	1	0	0
-repeater-lock-memory	5	cbf29ce484222325	896e5dcb9a0e3d8f	0	0	0	0	0	0
-repeater-lock-memory	6	e43536b6dad0286c	c9dbc15263d4d20d	102	18	0	0	0	1
-repeater-lock-memory	7	cbf29ce484222325	6974ba697fb53b25	0	0	0	0	0	0
-repeater-lock-memory	8	38ce786171df144d	0058b4333d316035	12	12	0	1	0	0
-repeater-lock-memory	9	cbf29ce484222325	4f6e1abfe772104d	0	0	0	0	0	0
-repeater-lock-memory	10	9a61199bf3b8c5a5	339ee82bbce1eb3a	60	12	0	0	0	1
-repeater-lock-memory	11	cbf29ce484222325	32e644cad7a63368	0	0	0	0	0	0
-repeater-lock-memory	12	cbf29ce484222325	980ad4625af0f15e	0	0	0	0	0	0
-repeater-lock-memory	13	cbf29ce484222325	75d0a159f42c6520	0	0	0	0	0	0
-repeater-lock-memory	14	cbf29ce484222325	f8140f04146f319a	0	0	0	0	0	0
-repeater-lock-memory	15	cbf29ce484222325	acdd8f72640004c8	0	0	0	0	0	0
-repeater-lock-memory	16	cbf29ce484222325	be6b4adb11427536	0	0	0	0	0	0
-repeater-lock-memory	17	cbf29ce484222325	b22948e076cf98b0	0	0	0	0	0	0
-repeater-lock-memory	18	798fc1396f6b6e85	bb1eb64644fd725b	648	96	0	0	0	1
-repeater-lock-memory	19	cbf29ce484222325	60764c5f6def5245	0	0	0	0	0	0
-repeater-lock-memory	20	fff4d8d386975062	9a7d79fc83ae7fb0	12	12	0	1	0	0
-repeater-lock-memory	21	cbf29ce484222325	c62c57c1581ebffa	0	0	0	0	0	0
-repeater-lock-memory	22	c58eaf6fc94c5c48	871db0114d32e801	48	12	0	1	0	0
-repeater-lock-memory	23	cbf29ce484222325	1546f8e2838d3f1f	0	0	0	0	0	0
-repeater-lock-memory	24	cbf29ce484222325	538ce5401dab4019	0	0	0	0	0	0
-repeater-lock-memory	25	cbf29ce484222325	cf7a9c0bfc8352fb	0	0	0	0	0	0
-repeater-lock-memory	26	25512fc164ccd924	e1ca143a6618ff23	0	6	0	1	0	0
-repeater-lock-memory	27	cbf29ce484222325	62bf38ca299bf9f5	0	0	0	0	0	0
-repeater-lock-memory	28	cbf29ce484222325	784583170c796b7f	0	0	0	0	0	0
-repeater-nc-own-tick	0	cbf29ce484222325	58449693a0001d38	0	0	0	0	0	0
-repeater-nc-own-tick	1	cbf29ce484222325	64147ac0d4924360	0	0	0	0	0	0
-repeater-nc-own-tick	2	3d4c7f4f2c646908	ebc0f4bd56f8bf4b	120	24	0	0	0	2
-repeater-nc-own-tick	3	cbf29ce484222325	ef2cda413bb03e93	0	0	0	0	0	0
-repeater-nc-own-tick	4	9eafc22e6e435dc8	71b0eea1da085e48	102	30	0	2	0	0
-repeater-nc-own-tick	5	e1b57173152c33aa	2f252145cc3f5578	60	12	0	0	0	1
-repeater-nc-own-tick	6	cbf29ce484222325	f9edefeedb20c36c	0	0	0	0	0	0
-repeater-nc-own-tick	7	2d77d473fe5d4172	7e1c181069cf850c	636	96	0	1	0	0
-repeater-nc-own-tick	8	cbf29ce484222325	0125d9b3428beed0	0	0	0	0	0	0
-repeater-nc-own-tick	9	cbf29ce484222325	2caa5f9ea797ca28	0	0	0	0	0	0
-repeater-nc-own-tick	10	cbf29ce484222325	53b6cc51183e4d0e	0	0	0	0	0	0
-repeater-nc-own-tick	11	cbf29ce484222325	9e8fecb55db9ce4c	0	0	0	0	0	0
-repeater-nc-own-tick	12	cbf29ce484222325	10600a3a55211c82	0	0	0	0	0	0
-repeater-pulse-train-101	0	cbf29ce484222325	788cefa787603a41	0	0	0	0	0	0
-repeater-pulse-train-101	1	cbf29ce484222325	0e777021b46840a9	0	0	0	0	0	0
-repeater-pulse-train-101	2	947f1a661ba6796d	d7f403312f1cc0c1	36	12	0	0	0	2
-repeater-pulse-train-101	3	cbf29ce484222325	2ac5748d2baa5a49	0	0	0	0	0	0
-repeater-pulse-train-101	4	6f52d6fd51e9a9da	f88113c3fb68aca3	48	24	0	2	0	2
-repeater-pulse-train-101	5	cbf29ce484222325	0566657e98ea443b	0	0	0	0	0	0
-repeater-pulse-train-101	6	7e1d03f8314d1ee9	0ce4eb6b40aef4f6	60	42	0	4	0	2
-repeater-pulse-train-101	7	cbf29ce484222325	c04d2633c81c4b9e	0	0	0	0	0	0
-repeater-pulse-train-101	8	ea1650f0a205a5ba	879aa38704f5ea80	60	42	0	5	0	2
-repeater-pulse-train-101	9	cbf29ce484222325	2f3b2236fafff7a8	0	0	0	0	0	0
-repeater-pulse-train-101	10	190d839cffb1f8d0	43f1df1a84c9253c	18	18	0	4	0	0
-repeater-pulse-train-101	11	cbf29ce484222325	b524579a55477c42	0	0	0	0	0	0
-repeater-pulse-train-101	12	890f755d48820647	3fd4df912531c047	12	12	0	2	0	0
-repeater-pulse-train-101	13	cbf29ce484222325	d071d5a23ece61d1	0	0	0	0	0	0
-repeater-pulse-train-101	14	39d494b06874e879	4cc7f768ca11437e	6	6	0	1	0	0
-repeater-pulse-train-101	15	cbf29ce484222325	2491e24246d082c0	0	0	0	0	0	0
-repeater-pulse-train-101	16	bce9776eb515c78e	81b50572bf14af59	0	6	0	1	0	0
-short-pulse-repeater	0	cbf29ce484222325	d0cfa17c2c285107	0	0	0	0	0	0
-short-pulse-repeater	1	cbf29ce484222325	016ae4a756b590ff	0	0	0	0	0	0
-short-pulse-repeater	2	d0b72cb03aa82ef6	a8cdf4ce152ee9e5	60	12	0	0	0	1
-short-pulse-repeater	3	191928e96a750831	4b19882ea3e22a14	60	12	0	0	0	1
-short-pulse-repeater	4	8d3e0e46b9d87de6	e610b98d4299abef	90	18	0	1	0	0
-short-pulse-repeater	5	cbf29ce484222325	d30e2bf71a189007	0	0	0	0	0	0
-short-pulse-repeater	6	c6678c3d60a1dc13	b606ab00b4cb203f	636	96	0	1	0	0
-short-pulse-repeater	7	cbf29ce484222325	b35ebb6e9b323e47	0	0	0	0	0	0
-short-pulse-repeater	8	cbf29ce484222325	7bb83c1612a483f3	0	0	0	0	0	0
-short-pulse-repeater	9	cbf29ce484222325	8e903981ed92e37b	0	0	0	0	0	0
-short-pulse-repeater	10	cbf29ce484222325	dc578c35de534bd5	0	0	0	0	0	0
-short-pulse-repeater	11	cbf29ce484222325	94d180050aa57ff7	0	0	0	0	0	0
-short-pulse-repeater	12	cbf29ce484222325	f27f05126a8038d9	0	0	0	0	0	0
-stone-button	0	cbf29ce484222325	fea7b1c19041851a	0	0	0	0	0	0
-stone-button	1	cbf29ce484222325	1b0e8a874ba5e252	0	0	0	0	0	0
-stone-button	2	27131e8dc7cc081d	7c4952f670477057	144	24	0	0	0	1
-stone-button	3	cbf29ce484222325	f6074c926730075f	0	0	0	0	0	0
-stone-button	4	cbf29ce484222325	bbd3ec7e4d2a6aab	0	0	0	0	0	0
-stone-button	5	cbf29ce484222325	8a43e7eeae39bba3	0	0	0	0	0	0
-stone-button	6	cbf29ce484222325	8d7b5e19dceefebf	0	0	0	0	0	0
-stone-button	7	cbf29ce484222325	501e4a060f7a5227	0	0	0	0	0	0
-stone-button	8	cbf29ce484222325	6dcba6643c14787b	0	0	0	0	0	0
-stone-button	9	cbf29ce484222325	e7c8a57cd717e283	0	0	0	0	0	0
-stone-button	10	cbf29ce484222325	34ec88d985bcea0d	0	0	0	0	0	0
-stone-button	11	cbf29ce484222325	0159aed9a4fc79cf	0	0	0	0	0	0
-stone-button	12	cbf29ce484222325	18ba041c49651485	0	0	0	0	0	0
-stone-button	13	cbf29ce484222325	9b43a08014110e03	0	0	0	0	0	0
-stone-button	14	cbf29ce484222325	dd57ff2f1a82b6ad	0	0	0	0	0	0
-stone-button	15	cbf29ce484222325	045ff84ff2c79bef	0	0	0	0	0	0
-stone-button	16	cbf29ce484222325	fbf22778c45814d5	0	0	0	0	0	0
-stone-button	17	cbf29ce484222325	9eb3a27104fd57db	0	0	0	0	0	0
-stone-button	18	cbf29ce484222325	e55912ab8098676d	0	0	0	0	0	0
-stone-button	19	cbf29ce484222325	7b95321dcf791e3f	0	0	0	0	0	0
-stone-button	20	cbf29ce484222325	b35ef0dd530b1bff	0	0	0	0	0	0
-stone-button	21	cbf29ce484222325	fb03ce07cacc6ca9	0	0	0	0	0	0
-stone-button	22	71edcc19f67379b7	6647c3a99d66ee19	942	138	0	1	0	0
-stone-button	23	cbf29ce484222325	6f6cbacf47752f1b	0	0	0	0	0	0
-stone-button	24	cbf29ce484222325	8eb19dcc2a1c03c1	0	0	0	0	0	0
+fixture	t	order	state	nc	su	cu	tick	event	input	sched	be
+attenuation-15-16	0	cbf29ce484222325	9d759ffff5f3b629	0	0	0	0	0	0	0	0
+attenuation-15-16	1	cbf29ce484222325	cd20c3ed746f2171	0	0	0	0	0	0	0	0
+attenuation-15-16	2	2020087b45fb7039	cbe5acd571cc5ad6	648	96	0	0	0	1	0	0
+attenuation-15-16	3	cbf29ce484222325	16ea21282f10437e	0	0	0	0	0	0	0	0
+attenuation-15-16	4	cbf29ce484222325	f79ca7ac9a79e1aa	0	0	0	0	0	0	0	0
+attenuation-15-16	5	cbf29ce484222325	7d411ea6ff09f6a2	0	0	0	0	0	0	0	0
+attenuation-15-16	6	cbf29ce484222325	38bf2db1fe86c6b6	0	0	0	0	0	0	0	0
+attenuation-15-16	7	cbf29ce484222325	06db76013dee349e	0	0	0	0	0	0	0	0
+attenuation-15-16	8	213996ecc2360245	1fbde2fd62b22019	2706	390	0	0	0	1	0	0
+attenuation-15-16	9	cbf29ce484222325	1771027d8d407171	0	0	0	0	0	0	0	0
+attenuation-15-16	10	cbf29ce484222325	953757cec9e57bcb	0	0	0	0	0	0	0	0
+attenuation-15-16	11	cbf29ce484222325	a71ef6292f7a96d5	0	0	0	0	0	0	0	0
+attenuation-15-16	12	cbf29ce484222325	acd62ab158359f7f	0	0	0	0	0	0	0	0
+dust-block-repeater	0	cbf29ce484222325	57c1e03e8759522d	0	0	0	0	0	0	0	0
+dust-block-repeater	1	cbf29ce484222325	75ae7907d1629d55	0	0	0	0	0	0	0	0
+dust-block-repeater	2	a5e69991ea902a2f	329602199506aef8	102	18	0	0	0	1	1	0
+dust-block-repeater	3	cbf29ce484222325	61c5a4ccf2078520	0	0	0	0	0	0	0	0
+dust-block-repeater	4	eb53f7afcb83afba	f436938a83152947	48	12	0	1	0	0	0	0
+dust-block-repeater	5	cbf29ce484222325	03fff7078671156f	0	0	0	0	0	0	0	0
+dust-block-repeater	6	cbf29ce484222325	3b599c2a2880409b	0	0	0	0	0	0	0	0
+dust-block-repeater	7	cbf29ce484222325	89d6ff5a7e21e6b3	0	0	0	0	0	0	0	0
+dust-block-repeater	8	cbf29ce484222325	7888210748081bf7	0	0	0	0	0	0	0	0
+dust-block-repeater	9	cbf29ce484222325	310e37bf0d9a2dcf	0	0	0	0	0	0	0	0
+dust-block-repeater	10	341747e4b940b05e	dc8681f556ea9ae5	648	96	0	0	0	1	7	0
+dust-block-repeater	11	cbf29ce484222325	479fb263e3fa8c0f	0	0	0	0	0	0	0	0
+dust-block-repeater	12	0e78925ff2559afc	ccac56ee0a46b51b	48	12	0	1	0	0	0	0
+dust-block-repeater	13	cbf29ce484222325	f0d79cfc9c131139	0	0	0	0	0	0	0	0
+dust-block-repeater	14	cbf29ce484222325	04688a3aa8081c87	0	0	0	0	0	0	0	0
+dust-block-repeater	15	cbf29ce484222325	8d14b58a25732f01	0	0	0	0	0	0	0	0
+dust-block-repeater	16	cbf29ce484222325	b3c7132e8399c113	0	0	0	0	0	0	0	0
+dust-line-powering	0	cbf29ce484222325	943ace87fb7e0d67	0	0	0	0	0	0	0	0
+dust-line-powering	1	cbf29ce484222325	efe7eb46fcb0105f	0	0	0	0	0	0	0	0
+dust-line-powering	2	2732eb2422551e2a	975d042d2ab01827	60	12	0	0	0	1	1	0
+dust-line-powering	3	cbf29ce484222325	b833f7d9b80fcc5f	0	0	0	0	0	0	0	0
+dust-line-powering	4	22fc573893740fe4	152db0c69e790c63	48	18	0	1	0	0	0	0
+dust-line-powering	5	cbf29ce484222325	43f6082fa02337cb	0	0	0	0	0	0	0	0
+dust-line-powering	6	cbf29ce484222325	f22911ef05f9f077	0	0	0	0	0	0	0	0
+dust-line-powering	7	cbf29ce484222325	75469ddb870ea1ef	0	0	0	0	0	0	0	0
+dust-line-powering	8	cbf29ce484222325	b2a64fdd4c6f75f3	0	0	0	0	0	0	0	0
+dust-line-powering	9	cbf29ce484222325	eb33501cbe478a6b	0	0	0	0	0	0	0	0
+dust-line-powering	10	8c6f6a8f07d696b0	fb4de8d2681ab0ce	60	12	0	0	0	1	1	0
+dust-line-powering	11	cbf29ce484222325	e2f820dd5c20cccc	0	0	0	0	0	0	0	0
+dust-line-powering	12	bac673df24399cb8	41a00b086a46a826	48	12	0	1	0	0	2	0
+dust-line-powering	13	cbf29ce484222325	95108928c8e6a118	0	0	0	0	0	0	0	0
+dust-line-powering	14	cbf29ce484222325	172c4dccf870d18e	0	0	0	0	0	0	0	0
+dust-line-powering	15	cbf29ce484222325	8dd9fe5374aebfec	0	0	0	0	0	0	0	0
+dust-line-powering	16	25512fc164ccd924	7c00ec3be533def9	0	6	0	1	0	0	0	0
+dust-line-powering	17	cbf29ce484222325	47f9cafbb53ee3df	0	0	0	0	0	0	0	0
+dust-line-powering	18	cbf29ce484222325	9a58e35dbc05dce5	0	0	0	0	0	0	0	0
+dust-line-powering	19	cbf29ce484222325	043f281f946e9d07	0	0	0	0	0	0	0	0
+dust-line-powering	20	cbf29ce484222325	5f23abf671c294bb	0	0	0	0	0	0	0	0
+instant-wire	0	cbf29ce484222325	fb7ff0b462620645	0	0	0	0	0	0	0	0
+instant-wire	1	cbf29ce484222325	ac2f2231f68b20cd	0	0	0	0	0	0	0	0
+instant-wire	2	c7d8e97f6e86cb10	1f2989fcf8f7a6fc	648	96	0	0	0	1	0	0
+instant-wire	3	cbf29ce484222325	c277b4741ae33014	0	0	0	0	0	0	0	0
+instant-wire	4	cbf29ce484222325	9a470bc31129b420	0	0	0	0	0	0	0	0
+instant-wire	5	cbf29ce484222325	cdff76d6958dd7e8	0	0	0	0	0	0	0	0
+instant-wire	6	cbf29ce484222325	3becb4eb5c60ddc4	0	0	0	0	0	0	0	0
+instant-wire	7	cbf29ce484222325	a581ae30d937b9fc	0	0	0	0	0	0	0	0
+instant-wire	8	32ace227d2697d41	e73a194e31dca4a5	2706	390	0	0	0	1	0	0
+instant-wire	9	cbf29ce484222325	55cc1e58316468bd	0	0	0	0	0	0	0	0
+instant-wire	10	cbf29ce484222325	c3624df3a5513ab7	0	0	0	0	0	0	0	0
+instant-wire	11	cbf29ce484222325	d27117b3556135b1	0	0	0	0	0	0	0	0
+instant-wire	12	cbf29ce484222325	944efc9cc900f7db	0	0	0	0	0	0	0	0
+instant-wire	13	cbf29ce484222325	740cb3702d157b99	0	0	0	0	0	0	0	0
+instant-wire	14	cbf29ce484222325	4db931e32b322337	0	0	0	0	0	0	0	0
+lamp-off-delay	0	cbf29ce484222325	9b4b153ee2e34b12	0	0	0	0	0	0	0	0
+lamp-off-delay	1	cbf29ce484222325	007a5891eabd58aa	0	0	0	0	0	0	0	0
+lamp-off-delay	2	ae9d0892034cac37	3ff807a1f3179705	144	30	0	0	0	1	0	0
+lamp-off-delay	3	cbf29ce484222325	8735a3dd0a2055fd	0	0	0	0	0	0	0	0
+lamp-off-delay	4	cbf29ce484222325	f168df2c49082939	0	0	0	0	0	0	0	0
+lamp-off-delay	5	cbf29ce484222325	32f8ccae41d1b301	0	0	0	0	0	0	0	0
+lamp-off-delay	6	cbf29ce484222325	0b5ca3fcba10eda5	0	0	0	0	0	0	0	0
+lamp-off-delay	7	cbf29ce484222325	69d4cdef616af8bd	0	0	0	0	0	0	0	0
+lamp-off-delay	8	cbf29ce484222325	ddd49ffdde72d7f1	0	0	0	0	0	0	0	0
+lamp-off-delay	9	cbf29ce484222325	fba28f143c3ad749	0	0	0	0	0	0	0	0
+lamp-off-delay	10	194f7851e3614736	48300126d2d9496c	942	138	0	0	0	1	14	0
+lamp-off-delay	11	cbf29ce484222325	4b6347ebbf29a19a	0	0	0	0	0	0	0	0
+lamp-off-delay	12	cbf29ce484222325	a33c111aeb500e88	0	0	0	0	0	0	0	0
+lamp-off-delay	13	cbf29ce484222325	cd729e59ab21e492	0	0	0	0	0	0	0	0
+lamp-off-delay	14	25512fc164ccd924	458d1916f648452b	0	6	0	1	0	0	0	0
+lamp-off-delay	15	cbf29ce484222325	869a452cd7d3644d	0	0	0	0	0	0	0	0
+lamp-off-delay	16	cbf29ce484222325	915e96a9a8f49663	0	0	0	0	0	0	0	0
+lamp-off-delay	17	cbf29ce484222325	74b297df4a185791	0	0	0	0	0	0	0	0
+lamp-off-delay	18	cbf29ce484222325	84e622885635ff0b	0	0	0	0	0	0	0	0
+lever-wire-lamp	0	cbf29ce484222325	9b4b153ee2e34b12	0	0	0	0	0	0	0	0
+lever-wire-lamp	1	cbf29ce484222325	007a5891eabd58aa	0	0	0	0	0	0	0	0
+lever-wire-lamp	2	ae9d0892034cac37	3ff807a1f3179705	144	30	0	0	0	1	0	0
+lever-wire-lamp	3	cbf29ce484222325	8735a3dd0a2055fd	0	0	0	0	0	0	0	0
+lever-wire-lamp	4	cbf29ce484222325	f168df2c49082939	0	0	0	0	0	0	0	0
+lever-wire-lamp	5	cbf29ce484222325	32f8ccae41d1b301	0	0	0	0	0	0	0	0
+lever-wire-lamp	6	cbf29ce484222325	0b5ca3fcba10eda5	0	0	0	0	0	0	0	0
+lever-wire-lamp	7	cbf29ce484222325	69d4cdef616af8bd	0	0	0	0	0	0	0	0
+lever-wire-lamp	8	cbf29ce484222325	ddd49ffdde72d7f1	0	0	0	0	0	0	0	0
+pulse-2gt-repeater-d2	0	cbf29ce484222325	565da9500bad79a0	0	0	0	0	0	0	0	0
+pulse-2gt-repeater-d2	1	cbf29ce484222325	42826702dab7e268	0	0	0	0	0	0	0	0
+pulse-2gt-repeater-d2	2	6ed4305c03c10457	f50909e8bf5ed96e	60	12	0	0	0	1	1	0
+pulse-2gt-repeater-d2	3	cbf29ce484222325	d523419a2603f786	0	0	0	0	0	0	0	0
+pulse-2gt-repeater-d2	4	ff2ad62bf791b81f	ad589d7ff9c3f537	60	12	0	0	0	1	0	0
+pulse-2gt-repeater-d2	5	cbf29ce484222325	4035e6ffbd52896f	0	0	0	0	0	0	0	0
+pulse-2gt-repeater-d2	6	22936915f141cac6	65ad543dbd330eaf	90	18	0	1	0	0	3	0
+pulse-2gt-repeater-d2	7	cbf29ce484222325	9cd7baaafbbcde47	0	0	0	0	0	0	0	0
+pulse-2gt-repeater-d2	8	cbf29ce484222325	97065bd7e5b6a9d3	0	0	0	0	0	0	0	0
+pulse-2gt-repeater-d2	9	cbf29ce484222325	7ca4c9cd68991deb	0	0	0	0	0	0	0	0
+pulse-2gt-repeater-d2	10	0507bfca55b51111	8742630b97ab44f2	636	96	0	1	0	0	0	0
+pulse-2gt-repeater-d2	11	cbf29ce484222325	146b35b9cd59f050	0	0	0	0	0	0	0	0
+pulse-2gt-repeater-d2	12	cbf29ce484222325	7a5789a7314bd2ea	0	0	0	0	0	0	0	0
+pulse-2gt-repeater-d2	13	cbf29ce484222325	a3cf26b3e5347fdc	0	0	0	0	0	0	0	0
+pulse-2gt-repeater-d2	14	cbf29ce484222325	67e48d3ccb17b252	0	0	0	0	0	0	0	0
+pulse-2gt-repeater-d2	15	cbf29ce484222325	3bfebc7006453730	0	0	0	0	0	0	0	0
+pulse-2gt-repeater-d2	16	cbf29ce484222325	a1778082064c93fa	0	0	0	0	0	0	0	0
+repeater-chain-off	0	cbf29ce484222325	713b71abd3b9f427	0	0	0	0	0	0	0	0
+repeater-chain-off	1	cbf29ce484222325	245931eedd2a0b1f	0	0	0	0	0	0	0	0
+repeater-chain-off	2	720cb6195a79bd2c	4837d6eace3bf891	60	12	0	0	0	1	1	0
+repeater-chain-off	3	cbf29ce484222325	9b6a8433bff0c9e9	0	0	0	0	0	0	0	0
+repeater-chain-off	4	6cc8e2755d804b59	cb7fee7dcc3cac63	6	6	0	1	0	0	1	0
+repeater-chain-off	5	cbf29ce484222325	e4316df1e2d9651b	0	0	0	0	0	0	0	0
+repeater-chain-off	6	f100d5a75e2b82c3	a9c77c6d4dde0fb3	90	18	0	1	0	0	0	0
+repeater-chain-off	7	cbf29ce484222325	73f1435f9e5f778b	0	0	0	0	0	0	0	0
+repeater-chain-off	8	cbf29ce484222325	7e9cc009e11e86df	0	0	0	0	0	0	0	0
+repeater-chain-off	9	cbf29ce484222325	cfe42413431e6cd7	0	0	0	0	0	0	0	0
+repeater-chain-off	10	d122e5528203f55a	3cd922ff3d765870	60	12	0	0	0	1	1	0
+repeater-chain-off	11	cbf29ce484222325	49425573cbdb744e	0	0	0	0	0	0	0	0
+repeater-chain-off	12	2de54e485dd86df3	1f22c80ec60fd88f	6	6	0	1	0	0	1	0
+repeater-chain-off	13	cbf29ce484222325	5c0c7ef6e91fb03d	0	0	0	0	0	0	0	0
+repeater-chain-off	14	dd7b4424fff2131b	c619a9b44ecd5acd	636	96	0	1	0	0	0	0
+repeater-chain-off	15	cbf29ce484222325	7836a9de66ed0aa7	0	0	0	0	0	0	0	0
+repeater-chain-off	16	cbf29ce484222325	4608a103c07fbeb9	0	0	0	0	0	0	0	0
+repeater-chain-off	17	cbf29ce484222325	59db2ea9d437d79f	0	0	0	0	0	0	0	0
+repeater-chain-off	18	cbf29ce484222325	65b8a4263d2726a5	0	0	0	0	0	0	0	0
+repeater-delay-1	0	cbf29ce484222325	d0cfa17c2c285107	0	0	0	0	0	0	0	0
+repeater-delay-1	1	cbf29ce484222325	016ae4a756b590ff	0	0	0	0	0	0	0	0
+repeater-delay-1	2	aee0430471c97cd7	a8cdf4ce152ee9e5	60	12	0	0	0	1	1	0
+repeater-delay-1	3	cbf29ce484222325	f9898af4c11f7eed	0	0	0	0	0	0	0	0
+repeater-delay-1	4	c1e326ce88ff9b8e	000fefd38ce3f1af	90	18	0	1	0	0	0	0
+repeater-delay-1	5	cbf29ce484222325	33065dbccda4aab7	0	0	0	0	0	0	0	0
+repeater-delay-1	6	cbf29ce484222325	45b246c8286a7d03	0	0	0	0	0	0	0	0
+repeater-delay-1	7	cbf29ce484222325	bcbd99bd5621c93b	0	0	0	0	0	0	0	0
+repeater-delay-1	8	cbf29ce484222325	06124fd82d47fe1f	0	0	0	0	0	0	0	0
+repeater-delay-1	9	cbf29ce484222325	4cc0f3ce93b9c157	0	0	0	0	0	0	0	0
+repeater-delay-1	10	2a1da31a3a491005	c33e27db32717558	60	12	0	0	0	1	1	0
+repeater-delay-1	11	cbf29ce484222325	1ad916e41e278c3e	0	0	0	0	0	0	0	0
+repeater-delay-1	12	c6678c3d60a1dc13	fe644a5087d4e06b	636	96	0	1	0	0	0	0
+repeater-delay-1	13	cbf29ce484222325	59587b602d51bb05	0	0	0	0	0	0	0	0
+repeater-delay-1	14	cbf29ce484222325	2a097f12bf2bd487	0	0	0	0	0	0	0	0
+repeater-delay-1	15	cbf29ce484222325	e4ec8565be2962ad	0	0	0	0	0	0	0	0
+repeater-delay-1	16	cbf29ce484222325	ba40552aed1ec22b	0	0	0	0	0	0	0	0
+repeater-delay-1	17	cbf29ce484222325	881994fd42ebd105	0	0	0	0	0	0	0	0
+repeater-delay-1	18	cbf29ce484222325	6c88297ebd4b00ff	0	0	0	0	0	0	0	0
+repeater-delay-2	0	cbf29ce484222325	565da9500bad79a0	0	0	0	0	0	0	0	0
+repeater-delay-2	1	cbf29ce484222325	42826702dab7e268	0	0	0	0	0	0	0	0
+repeater-delay-2	2	6ed4305c03c10457	f50909e8bf5ed96e	60	12	0	0	0	1	1	0
+repeater-delay-2	3	cbf29ce484222325	d523419a2603f786	0	0	0	0	0	0	0	0
+repeater-delay-2	4	cbf29ce484222325	7eb8cb95e5ccb782	0	0	0	0	0	0	0	0
+repeater-delay-2	5	cbf29ce484222325	fc6d21ade2d237aa	0	0	0	0	0	0	0	0
+repeater-delay-2	6	9ce0a1965250ac16	e81e3de42d446ff6	90	18	0	1	0	0	0	0
+repeater-delay-2	7	cbf29ce484222325	24fe7ed681c62ace	0	0	0	0	0	0	0	0
+repeater-delay-2	8	cbf29ce484222325	51c06bfec9aae652	0	0	0	0	0	0	0	0
+repeater-delay-2	9	cbf29ce484222325	1b526d591f9ab4aa	0	0	0	0	0	0	0	0
+repeater-delay-2	10	8b65c99918eec12b	d2ecf911283b0a6f	60	12	0	0	0	1	1	0
+repeater-delay-2	11	cbf29ce484222325	fb067b67ccf19f05	0	0	0	0	0	0	0	0
+repeater-delay-2	12	cbf29ce484222325	42be48e0de59b717	0	0	0	0	0	0	0	0
+repeater-delay-2	13	cbf29ce484222325	23730b79fcac2891	0	0	0	0	0	0	0	0
+repeater-delay-2	14	0507bfca55b51111	a9698d79ee52f734	636	96	0	1	0	0	0	0
+repeater-delay-2	15	cbf29ce484222325	337fc47ff51f6b16	0	0	0	0	0	0	0	0
+repeater-delay-2	16	cbf29ce484222325	a602716877eac8fc	0	0	0	0	0	0	0	0
+repeater-delay-2	17	cbf29ce484222325	3f4592e75c6abc12	0	0	0	0	0	0	0	0
+repeater-delay-2	18	cbf29ce484222325	87f7d6bc11763514	0	0	0	0	0	0	0	0
+repeater-delay-3	0	cbf29ce484222325	7aeb553a13a895b9	0	0	0	0	0	0	0	0
+repeater-delay-3	1	cbf29ce484222325	06fceaf4bd437f01	0	0	0	0	0	0	0	0
+repeater-delay-3	2	91b4660699c09057	f8d2c104f93d6b13	60	12	0	0	0	1	1	0
+repeater-delay-3	3	cbf29ce484222325	21867ee527f91abb	0	0	0	0	0	0	0	0
+repeater-delay-3	4	cbf29ce484222325	7bac63af3fd48b2f	0	0	0	0	0	0	0	0
+repeater-delay-3	5	cbf29ce484222325	91693adeae19a147	0	0	0	0	0	0	0	0
+repeater-delay-3	6	cbf29ce484222325	3358a4b6ca00ee93	0	0	0	0	0	0	0	0
+repeater-delay-3	7	cbf29ce484222325	a7bcbdf61cf5f65b	0	0	0	0	0	0	0	0
+repeater-delay-3	8	928d5b0ae1d6cffe	31c58cb64812aef5	90	18	0	1	0	0	0	0
+repeater-delay-3	9	cbf29ce484222325	579705db4b867afd	0	0	0	0	0	0	0	0
+repeater-delay-3	10	5bed00cb3be7004d	3d8ce05f6cf1910a	60	12	0	0	0	1	1	0
+repeater-delay-3	11	cbf29ce484222325	a921cb8c74a182f8	0	0	0	0	0	0	0	0
+repeater-delay-3	12	cbf29ce484222325	9a7e26c40322902e	0	0	0	0	0	0	0	0
+repeater-delay-3	13	cbf29ce484222325	c27278a2f6634d20	0	0	0	0	0	0	0	0
+repeater-delay-3	14	cbf29ce484222325	e0efd17cc8f81902	0	0	0	0	0	0	0	0
+repeater-delay-3	15	cbf29ce484222325	5cb08769ce2bcd48	0	0	0	0	0	0	0	0
+repeater-delay-3	16	609f0e5ec5d66feb	b2bc4d9e47ab49a1	636	96	0	1	0	0	0	0
+repeater-delay-3	17	cbf29ce484222325	3443896b7e37ca33	0	0	0	0	0	0	0	0
+repeater-delay-3	18	cbf29ce484222325	f9df09d4917616a5	0	0	0	0	0	0	0	0
+repeater-delay-4	0	cbf29ce484222325	e1a4c402c72e250a	0	0	0	0	0	0	0	0
+repeater-delay-4	1	cbf29ce484222325	ec8a90e1a2c9f802	0	0	0	0	0	0	0	0
+repeater-delay-4	2	9dc906ee5bf2f8c3	04542d0eaa2cf61f	60	12	0	0	0	1	1	0
+repeater-delay-4	3	cbf29ce484222325	c0959075b925b6d7	0	0	0	0	0	0	0	0
+repeater-delay-4	4	cbf29ce484222325	338b24c16a03a453	0	0	0	0	0	0	0	0
+repeater-delay-4	5	cbf29ce484222325	b27f1e5261699f7b	0	0	0	0	0	0	0	0
+repeater-delay-4	6	cbf29ce484222325	f2b3e07ae184fa3f	0	0	0	0	0	0	0	0
+repeater-delay-4	7	cbf29ce484222325	f59af79b755e2957	0	0	0	0	0	0	0	0
+repeater-delay-4	8	cbf29ce484222325	951c2cf8e225680b	0	0	0	0	0	0	0	0
+repeater-delay-4	9	cbf29ce484222325	14187e77908ba3e3	0	0	0	0	0	0	0	0
+repeater-delay-4	10	7f4d229f8201e480	31bab3e6750fd8b5	150	30	0	1	0	1	1	0
+repeater-delay-4	11	cbf29ce484222325	4c38b515c1b156e3	0	0	0	0	0	0	0	0
+repeater-delay-4	12	cbf29ce484222325	9af47d4f1c523a8d	0	0	0	0	0	0	0	0
+repeater-delay-4	13	cbf29ce484222325	d47419edbd84bb3f	0	0	0	0	0	0	0	0
+repeater-delay-4	14	cbf29ce484222325	a18419029ad68605	0	0	0	0	0	0	0	0
+repeater-delay-4	15	cbf29ce484222325	0c92025acb17ec0b	0	0	0	0	0	0	0	0
+repeater-delay-4	16	cbf29ce484222325	a33f0fb63e46b5ad	0	0	0	0	0	0	0	0
+repeater-delay-4	17	cbf29ce484222325	131e0413c5e83e9f	0	0	0	0	0	0	0	0
+repeater-delay-4	18	45ddfc001e6d05ad	0194cb473d9d2b42	636	96	0	1	0	0	0	0
+repeater-lock	0	cbf29ce484222325	f4127a291c4faa28	0	0	0	0	0	0	0	0
+repeater-lock	1	cbf29ce484222325	be064408c411f0d0	0	0	0	0	0	0	0	0
+repeater-lock	2	bdaf89a2b9cc8f32	544df22cc4234487	60	12	0	0	0	1	0	0
+repeater-lock	3	cbf29ce484222325	c622e6dfa21de92f	0	0	0	0	0	0	0	0
+repeater-lock	4	cbf29ce484222325	2a58ed0d4d196d1b	0	0	0	0	0	0	0	0
+repeater-lock	5	cbf29ce484222325	3356483811a5c4b3	0	0	0	0	0	0	0	0
+repeater-lock	6	cbf29ce484222325	9828149ebd70503f	0	0	0	0	0	0	0	0
+repeater-lock	7	cbf29ce484222325	b3b0fd5593cbab47	0	0	0	0	0	0	0	0
+repeater-lock	8	cbf29ce484222325	dd30c3002e28b7fb	0	0	0	0	0	0	0	0
+repeater-lock	9	cbf29ce484222325	3dc6f5f9011911a3	0	0	0	0	0	0	0	0
+repeater-lock	10	cbf29ce484222325	85905ea40610f9bd	0	0	0	0	0	0	0	0
+repeater-lock	11	cbf29ce484222325	eecfa5b94f5a8767	0	0	0	0	0	0	0	0
+repeater-lock	12	7866035a43da0e91	4c7478c20b3e074e	18	6	0	0	0	1	2	0
+repeater-lock	13	cbf29ce484222325	b90c79955c870970	0	0	0	0	0	0	0	0
+repeater-lock	14	d791fba2791df4a2	ae0d0ff8d7922c12	12	12	0	1	0	0	1	0
+repeater-lock	15	cbf29ce484222325	4819aae13bccc7e4	0	0	0	0	0	0	0	0
+repeater-lock	16	a24a87efebc92083	1b06dbb36ad031cb	90	18	0	1	0	0	0	0
+repeater-lock	17	cbf29ce484222325	eab9447fcba531c9	0	0	0	0	0	0	0	0
+repeater-lock	18	cbf29ce484222325	f10b40d3796c4693	0	0	0	0	0	0	0	0
+repeater-lock	19	cbf29ce484222325	d4244517f46f40ed	0	0	0	0	0	0	0	0
+repeater-lock	20	cbf29ce484222325	f41359592c49484d	0	0	0	0	0	0	0	0
+repeater-lock-memory	0	cbf29ce484222325	37343c13d5a9ae9f	0	0	0	0	0	0	0	0
+repeater-lock-memory	1	cbf29ce484222325	701ac54b7f76fbb7	0	0	0	0	0	0	0	0
+repeater-lock-memory	2	a5e748009ab58f79	fa1689fbece3e9e3	60	12	0	0	0	1	1	0
+repeater-lock-memory	3	cbf29ce484222325	bbc3c2c5b6586a5b	0	0	0	0	0	0	0	0
+repeater-lock-memory	4	8978724875a0537f	7a2ec2b34b38f767	48	18	0	1	0	0	0	0
+repeater-lock-memory	5	cbf29ce484222325	896e5dcb9a0e3d8f	0	0	0	0	0	0	0	0
+repeater-lock-memory	6	bc57f329488f609d	c9dbc15263d4d20d	102	18	0	0	0	1	2	0
+repeater-lock-memory	7	cbf29ce484222325	6974ba697fb53b25	0	0	0	0	0	0	0	0
+repeater-lock-memory	8	38ce786171df144d	0058b4333d316035	12	12	0	1	0	0	0	0
+repeater-lock-memory	9	cbf29ce484222325	4f6e1abfe772104d	0	0	0	0	0	0	0	0
+repeater-lock-memory	10	9a61199bf3b8c5a5	339ee82bbce1eb3a	60	12	0	0	0	1	0	0
+repeater-lock-memory	11	cbf29ce484222325	32e644cad7a63368	0	0	0	0	0	0	0	0
+repeater-lock-memory	12	cbf29ce484222325	980ad4625af0f15e	0	0	0	0	0	0	0	0
+repeater-lock-memory	13	cbf29ce484222325	75d0a159f42c6520	0	0	0	0	0	0	0	0
+repeater-lock-memory	14	cbf29ce484222325	f8140f04146f319a	0	0	0	0	0	0	0	0
+repeater-lock-memory	15	cbf29ce484222325	acdd8f72640004c8	0	0	0	0	0	0	0	0
+repeater-lock-memory	16	cbf29ce484222325	be6b4adb11427536	0	0	0	0	0	0	0	0
+repeater-lock-memory	17	cbf29ce484222325	b22948e076cf98b0	0	0	0	0	0	0	0	0
+repeater-lock-memory	18	27cf5a36d745df2a	bb1eb64644fd725b	648	96	0	0	0	1	16	0
+repeater-lock-memory	19	cbf29ce484222325	60764c5f6def5245	0	0	0	0	0	0	0	0
+repeater-lock-memory	20	8119b1467d9e471c	9a7d79fc83ae7fb0	12	12	0	1	0	0	1	0
+repeater-lock-memory	21	cbf29ce484222325	c62c57c1581ebffa	0	0	0	0	0	0	0	0
+repeater-lock-memory	22	a9d0700d551a48df	871db0114d32e801	48	12	0	1	0	0	2	0
+repeater-lock-memory	23	cbf29ce484222325	1546f8e2838d3f1f	0	0	0	0	0	0	0	0
+repeater-lock-memory	24	cbf29ce484222325	538ce5401dab4019	0	0	0	0	0	0	0	0
+repeater-lock-memory	25	cbf29ce484222325	cf7a9c0bfc8352fb	0	0	0	0	0	0	0	0
+repeater-lock-memory	26	25512fc164ccd924	e1ca143a6618ff23	0	6	0	1	0	0	0	0
+repeater-lock-memory	27	cbf29ce484222325	62bf38ca299bf9f5	0	0	0	0	0	0	0	0
+repeater-lock-memory	28	cbf29ce484222325	784583170c796b7f	0	0	0	0	0	0	0	0
+repeater-nc-own-tick	0	cbf29ce484222325	58449693a0001d38	0	0	0	0	0	0	0	0
+repeater-nc-own-tick	1	cbf29ce484222325	64147ac0d4924360	0	0	0	0	0	0	0	0
+repeater-nc-own-tick	2	1ee2ef718f97a1d0	ebc0f4bd56f8bf4b	120	24	0	0	0	2	2	0
+repeater-nc-own-tick	3	cbf29ce484222325	ef2cda413bb03e93	0	0	0	0	0	0	0	0
+repeater-nc-own-tick	4	9eafc22e6e435dc8	71b0eea1da085e48	102	30	0	2	0	0	0	0
+repeater-nc-own-tick	5	325a18cd7fbc65fc	2f252145cc3f5578	60	12	0	0	0	1	1	0
+repeater-nc-own-tick	6	cbf29ce484222325	f9edefeedb20c36c	0	0	0	0	0	0	0	0
+repeater-nc-own-tick	7	2d77d473fe5d4172	7e1c181069cf850c	636	96	0	1	0	0	0	0
+repeater-nc-own-tick	8	cbf29ce484222325	0125d9b3428beed0	0	0	0	0	0	0	0	0
+repeater-nc-own-tick	9	cbf29ce484222325	2caa5f9ea797ca28	0	0	0	0	0	0	0	0
+repeater-nc-own-tick	10	cbf29ce484222325	53b6cc51183e4d0e	0	0	0	0	0	0	0	0
+repeater-nc-own-tick	11	cbf29ce484222325	9e8fecb55db9ce4c	0	0	0	0	0	0	0	0
+repeater-nc-own-tick	12	cbf29ce484222325	10600a3a55211c82	0	0	0	0	0	0	0	0
+repeater-pulse-train-101	0	cbf29ce484222325	788cefa787603a41	0	0	0	0	0	0	0	0
+repeater-pulse-train-101	1	cbf29ce484222325	0e777021b46840a9	0	0	0	0	0	0	0	0
+repeater-pulse-train-101	2	1b3edcb8fac3b04f	d7f403312f1cc0c1	36	12	0	0	0	2	4	0
+repeater-pulse-train-101	3	cbf29ce484222325	2ac5748d2baa5a49	0	0	0	0	0	0	0	0
+repeater-pulse-train-101	4	b251ae591113ccde	f88113c3fb68aca3	48	24	0	2	0	2	6	0
+repeater-pulse-train-101	5	cbf29ce484222325	0566657e98ea443b	0	0	0	0	0	0	0	0
+repeater-pulse-train-101	6	e113f6dd4b39cf03	0ce4eb6b40aef4f6	60	42	0	4	0	2	8	0
+repeater-pulse-train-101	7	cbf29ce484222325	c04d2633c81c4b9e	0	0	0	0	0	0	0	0
+repeater-pulse-train-101	8	0752c3dfbeb81f5c	879aa38704f5ea80	60	42	0	5	0	2	6	0
+repeater-pulse-train-101	9	cbf29ce484222325	2f3b2236fafff7a8	0	0	0	0	0	0	0	0
+repeater-pulse-train-101	10	2276cf7a3110f821	43f1df1a84c9253c	18	18	0	4	0	0	2	0
+repeater-pulse-train-101	11	cbf29ce484222325	b524579a55477c42	0	0	0	0	0	0	0	0
+repeater-pulse-train-101	12	0bd4b6e7543f18a9	3fd4df912531c047	12	12	0	2	0	0	2	0
+repeater-pulse-train-101	13	cbf29ce484222325	d071d5a23ece61d1	0	0	0	0	0	0	0	0
+repeater-pulse-train-101	14	5fb738fea4b12fbf	4cc7f768ca11437e	6	6	0	1	0	0	1	0
+repeater-pulse-train-101	15	cbf29ce484222325	2491e24246d082c0	0	0	0	0	0	0	0	0
+repeater-pulse-train-101	16	bce9776eb515c78e	81b50572bf14af59	0	6	0	1	0	0	0	0
+short-pulse-repeater	0	cbf29ce484222325	d0cfa17c2c285107	0	0	0	0	0	0	0	0
+short-pulse-repeater	1	cbf29ce484222325	016ae4a756b590ff	0	0	0	0	0	0	0	0
+short-pulse-repeater	2	aee0430471c97cd7	a8cdf4ce152ee9e5	60	12	0	0	0	1	1	0
+short-pulse-repeater	3	191928e96a750831	4b19882ea3e22a14	60	12	0	0	0	1	0	0
+short-pulse-repeater	4	32a3e269867e5f86	e610b98d4299abef	90	18	0	1	0	0	3	0
+short-pulse-repeater	5	cbf29ce484222325	d30e2bf71a189007	0	0	0	0	0	0	0	0
+short-pulse-repeater	6	c6678c3d60a1dc13	b606ab00b4cb203f	636	96	0	1	0	0	0	0
+short-pulse-repeater	7	cbf29ce484222325	b35ebb6e9b323e47	0	0	0	0	0	0	0	0
+short-pulse-repeater	8	cbf29ce484222325	7bb83c1612a483f3	0	0	0	0	0	0	0	0
+short-pulse-repeater	9	cbf29ce484222325	8e903981ed92e37b	0	0	0	0	0	0	0	0
+short-pulse-repeater	10	cbf29ce484222325	dc578c35de534bd5	0	0	0	0	0	0	0	0
+short-pulse-repeater	11	cbf29ce484222325	94d180050aa57ff7	0	0	0	0	0	0	0	0
+short-pulse-repeater	12	cbf29ce484222325	f27f05126a8038d9	0	0	0	0	0	0	0	0
+stone-button	0	cbf29ce484222325	fea7b1c19041851a	0	0	0	0	0	0	0	0
+stone-button	1	cbf29ce484222325	1b0e8a874ba5e252	0	0	0	0	0	0	0	0
+stone-button	2	0690016b44d9921a	7c4952f670477057	144	24	0	0	0	1	1	0
+stone-button	3	cbf29ce484222325	f6074c926730075f	0	0	0	0	0	0	0	0
+stone-button	4	cbf29ce484222325	bbd3ec7e4d2a6aab	0	0	0	0	0	0	0	0
+stone-button	5	cbf29ce484222325	8a43e7eeae39bba3	0	0	0	0	0	0	0	0
+stone-button	6	cbf29ce484222325	8d7b5e19dceefebf	0	0	0	0	0	0	0	0
+stone-button	7	cbf29ce484222325	501e4a060f7a5227	0	0	0	0	0	0	0	0
+stone-button	8	cbf29ce484222325	6dcba6643c14787b	0	0	0	0	0	0	0	0
+stone-button	9	cbf29ce484222325	e7c8a57cd717e283	0	0	0	0	0	0	0	0
+stone-button	10	cbf29ce484222325	34ec88d985bcea0d	0	0	0	0	0	0	0	0
+stone-button	11	cbf29ce484222325	0159aed9a4fc79cf	0	0	0	0	0	0	0	0
+stone-button	12	cbf29ce484222325	18ba041c49651485	0	0	0	0	0	0	0	0
+stone-button	13	cbf29ce484222325	9b43a08014110e03	0	0	0	0	0	0	0	0
+stone-button	14	cbf29ce484222325	dd57ff2f1a82b6ad	0	0	0	0	0	0	0	0
+stone-button	15	cbf29ce484222325	045ff84ff2c79bef	0	0	0	0	0	0	0	0
+stone-button	16	cbf29ce484222325	fbf22778c45814d5	0	0	0	0	0	0	0	0
+stone-button	17	cbf29ce484222325	9eb3a27104fd57db	0	0	0	0	0	0	0	0
+stone-button	18	cbf29ce484222325	e55912ab8098676d	0	0	0	0	0	0	0	0
+stone-button	19	cbf29ce484222325	7b95321dcf791e3f	0	0	0	0	0	0	0	0
+stone-button	20	cbf29ce484222325	b35ef0dd530b1bff	0	0	0	0	0	0	0	0
+stone-button	21	cbf29ce484222325	fb03ce07cacc6ca9	0	0	0	0	0	0	0	0
+stone-button	22	71edcc19f67379b7	6647c3a99d66ee19	942	138	0	1	0	0	0	0
+stone-button	23	cbf29ce484222325	6f6cbacf47752f1b	0	0	0	0	0	0	0	0
+stone-button	24	cbf29ce484222325	8eb19dcc2a1c03c1	0	0	0	0	0	0	0	0
