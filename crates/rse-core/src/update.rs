@@ -972,56 +972,62 @@ mod tests {
         }
     }
 
-    // 4 方向は「隣を読む → 積む」の繰り返しで、先に読み集めない (V04 §4.8 の手順 1)。
-    // - 最外: 1 件を積むたびに連鎖を回し切る (V04 §4.3 の手順 6・§4.4)。北の受け手の中で東の隣が替わると、東は替わった後の世界で決まる。
+    // 4 方向は「隣を読む → 積む」の繰り返しで、先に読み集めない (V04 §4.8 の手順 1)。導体の先も、その方向の番に読む (手順 4)。
+    // - 最外: 1 件を積むたびに連鎖を回し切る (V04 §4.3 の手順 6・§4.4)。ある方向の受け手の中で次の方向の隣か先が替わると、
+    //   次の方向は、替わった後の世界で決まる。
     // - 入れ子: 積むだけで走らないので、4 方向とも、替わる前の世界で決まる。
-    // コンパレーターを書くので、BE の席が UNIMPLEMENTED を立てる。状態コードは見ない。
+    // 続く 2 方向の 3 組で見る。コンパレーターを書くので、BE の席が UNIMPLEMENTED を立てる。状態コードは見ない。
     #[test]
     fn cu_finishes_each_side_before_reading_the_next() {
-        let other = StateId::parse("comparator[mode=subtract]").unwrap();
-        let (north, east) = (P.offset(North), P.offset(East));
-        let far = east.offset(East);
+        let (old, other) = (
+            comparator(),
+            StateId::parse("comparator[mode=subtract]").unwrap(),
+        );
         let start = Pos::new(0, 5, 0);
         let nc = |pos| Ev::Nc {
             pos,
             src: block::STONE,
         };
-        let old = Ev::NcState {
-            pos: east,
-            state: comparator(),
-        };
-        // (東の隣・その先・北の受け手が替える東の隣・最外で北の後に届く物・入れ子で北の後に届く物)
-        type Case = (StateId, StateId, StateId, Vec<Ev>, Vec<Ev>);
-        let cases: [Case; 5] = [
-            (comparator(), StateId::AIR, other, vec![nc(east)], vec![old]),
-            (comparator(), StateId::AIR, stone(), vec![], vec![old]),
-            (comparator(), StateId::AIR, StateId::AIR, vec![], vec![old]),
-            (StateId::AIR, comparator(), stone(), vec![nc(far)], vec![]),
-            (stone(), comparator(), StateId::AIR, vec![], vec![nc(far)]),
-        ];
-        for (before, beyond, after, outermost, nested) in cases {
-            for (inside, rest) in [(false, &outermost), (true, &nested)] {
-                let mut lv = level();
-                lv.set_state_raw(north, comparator());
-                lv.set_state_raw(east, before);
-                lv.set_state_raw(far, beyond);
-                let swap = Act::Set(east, after, UpdateFlags::SKIP_ALL_SIDEEFFECTS);
-                lv.rules.on_nc.insert(north, vec![swap]);
-                let mut expect = Vec::new();
-                if inside {
-                    expect.push(nc(start));
-                    lv.rules.on_nc.insert(start, vec![Act::Cu(P, block::STONE)]);
-                    lv.neighbor_changed(start, block::STONE, None);
-                } else {
-                    lv.update_neighbour_for_output_signal(P, block::STONE);
+        let was = |pos| Ev::NcState { pos, state: old };
+        for (first, second) in [(North, East), (East, South), (South, West)] {
+            let (by, near) = (P.offset(first), P.offset(second));
+            let far = near.offset(second);
+            // (隣・先・先に届いた受け手が替える位置と状態・最外で次に届く物・入れ子で次に届く物)
+            let air = StateId::AIR;
+            let cases = [
+                (old, air, near, other, vec![nc(near)], vec![was(near)]),
+                (old, air, near, stone(), vec![], vec![was(near)]),
+                (old, air, near, air, vec![], vec![was(near)]),
+                (air, old, near, stone(), vec![nc(far)], vec![]),
+                (stone(), old, near, air, vec![], vec![nc(far)]),
+                (stone(), old, far, other, vec![nc(far)], vec![was(far)]),
+                (stone(), old, far, air, vec![], vec![was(far)]),
+                (stone(), air, far, old, vec![nc(far)], vec![]),
+            ];
+            for (beside, beyond, at, after, outermost, nested) in cases {
+                for (inside, rest) in [(false, &outermost), (true, &nested)] {
+                    let mut lv = level();
+                    lv.set_state_raw(by, old);
+                    lv.set_state_raw(near, beside);
+                    lv.set_state_raw(far, beyond);
+                    let swap = Act::Set(at, after, UpdateFlags::SKIP_ALL_SIDEEFFECTS);
+                    lv.rules.on_nc.insert(by, vec![swap]);
+                    let mut expect = Vec::new();
+                    if inside {
+                        expect.push(nc(start));
+                        lv.rules.on_nc.insert(start, vec![Act::Cu(P, block::STONE)]);
+                        lv.neighbor_changed(start, block::STONE, None);
+                    } else {
+                        lv.update_neighbour_for_output_signal(P, block::STONE);
+                    }
+                    expect.push(nc(by));
+                    expect.extend(rest);
+                    assert_eq!(
+                        lv.rules.log, expect,
+                        "{first:?} → {second:?} 隣 {beside} 先 {beyond}・{at:?} を {after} に・入れ子 {inside}"
+                    );
+                    assert_eq!(lv.get_state(at), after);
                 }
-                expect.push(nc(north));
-                expect.extend(rest);
-                assert_eq!(
-                    lv.rules.log, expect,
-                    "東 {before} → {after}・先 {beyond}・入れ子 {inside}"
-                );
-                assert_eq!(lv.get_state(east), after);
             }
         }
     }

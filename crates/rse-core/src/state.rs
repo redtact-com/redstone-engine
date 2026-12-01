@@ -142,7 +142,7 @@ pub mod wire_connect {
 
 /// 振る舞いの種類。素子の関数は、これを match して振り分ける (19 §2.4・docs/architecture.md §3)。
 ///
-/// 種類は全部ここに席として置く。族の crate が無い種類は、rse-engine が UNIMPLEMENTED を返す。
+/// 種類は全部ここに席として置く。腕の無い種類は、rse-engine が UNIMPLEMENTED を返す。
 /// 並びは 19 §2.4 のモジュールの表 (メモの番号) に合わせた。素子の族を足す PR で、足りない種類を足す。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]

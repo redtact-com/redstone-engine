@@ -964,6 +964,7 @@ fn abi_matches_the_engine_with_place_and_break() {
 // 状態表に行があって腕の無い種類 (コンパレーター。#47) は、窓口からも UNIMPLEMENTED が返る。
 // 読み込みは状態コード 0 (更新を出さずに置くだけ)。置くと使うは何も書かない。壊すは空気にしてから立つ。
 // 置けない所 (空気でない) は規則より前に 0 で断り、高さの外は窓口が OUT_OF_WORLD で断る。
+// 要求は点いた状態にする。点いた物の読み込みの断り (PR 9) を can_set_all_raw に混ぜると、ここが OUT_OF_WORLD になって落ちる。
 #[test]
 fn a_row_without_an_arm_is_unimplemented_through_the_window() {
     let h = rse_world_new();
@@ -974,7 +975,7 @@ fn a_row_without_an_arm_is_unimplemented_through_the_window() {
     ];
     assert_eq!(load(h, &cells, load_mode::SETTLED), 0);
     assert_eq!(changes(h).unwrap().len(), 3);
-    let asked = resolve("comparator[facing=east]").unwrap();
+    let asked = resolve("comparator[facing=east,powered=true]").unwrap();
     let place = |x: i32, y: i32| rse_input(h, input_kind::PLACE, 2, x, y, 0, asked);
     assert_eq!(place(0, 1), Status::UNIMPLEMENTED.0);
     assert_eq!(place(0, 0), 0);

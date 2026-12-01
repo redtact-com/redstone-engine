@@ -300,8 +300,8 @@ mod tests {
     }
 
     // 優先の条件は、自分の facing と、前のダイオードの facing の関係だけで決まる (V07 §4.7 の表): 同じ (後ろに入る) と直角
-    // (左右から横に入る) は真、逆 (向かい合わせ) は偽。自分の向き 4 × 相手の向き 4 × 相手 6 種 (コンパレーターの 2 モード × 点灯 2 と、
-    // リピーター 2 つ)。相手の種類・モード・点灯・locked は見ない。
+    // (左右から横に入る) は真、逆 (向かい合わせ) は偽。自分の向き 4 × 相手の全部の状態 (リピーター 64・コンパレーター 16)。
+    // 相手の facing のほか (種類・遅延・locked・モード・点灯) は見ない。facing は、確かめる関数でなく、名前で読む。
     #[test]
     fn should_prioritize_by_the_relation_of_facings() {
         // 北から時計回り。番号の差が 0 なら同じ向き、2 なら逆、1 と 3 なら直角。前は、自分の facing の逆の隣。
@@ -311,31 +311,24 @@ mod tests {
             ("south", Dir::South, Pos::new(0, 1, -1)),
             ("west", Dir::West, Pos::new(1, 1, 0)),
         ];
-        let others = [
-            "comparator[mode=compare,powered=false",
-            "comparator[mode=compare,powered=true",
-            "comparator[mode=subtract,powered=false",
-            "comparator[mode=subtract,powered=true",
-            "repeater[locked=false,powered=false",
-            "repeater[locked=true,powered=true",
-        ];
         let mut seen = [0, 0];
         for (i, (own, facing, front)) in around.into_iter().enumerate() {
-            for (j, (ahead, ..)) in around.into_iter().enumerate() {
-                for other in others {
-                    let mut lv = floored();
-                    put(&mut lv, front, parse(&format!("{other},facing={ahead}]")));
+            for diode in [block::REPEATER, block::COMPARATOR] {
+                let prop = diode.prop("facing").unwrap();
+                for k in 0..diode.state_count() {
+                    let other = StateId(diode.first_state().0 + k);
+                    let name = other.value_name(prop);
+                    let j = around.iter().position(|(n, ..)| *n == name).unwrap();
                     let expect = (j + 4 - i) % 4 != 2;
-                    assert_eq!(
-                        should_prioritize(&lv, P, facing),
-                        expect,
-                        "自分 {own} 前 {other},facing={ahead}]"
-                    );
+                    let mut lv = floored();
+                    put(&mut lv, front, other);
+                    let got = should_prioritize(&lv, P, facing);
+                    assert_eq!(got, expect, "自分 {own} 前 {other}");
                     seen[usize::from(expect)] += 1;
                 }
             }
         }
-        assert_eq!(seen, [4 * 6, 4 * 3 * 6]);
+        assert_eq!(seen, [4 * 20, 4 * 60]);
     }
 
     // 前がコンパレーターの時の、リピーターの予約の優先度 (V07 §4.7)。前がリピーターの時と同じで、後ろか横に入るなら ON でも OFF でも
