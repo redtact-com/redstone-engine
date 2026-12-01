@@ -259,6 +259,46 @@ impl World {
     pub fn pending_changes(&self) -> usize {
         self.touched.len()
     }
+
+    /// 空気でないマス ([`StateId::AIR`] と違うマス) の全部を、y・z・x の順に `f` へ渡す。`f` が失敗を返せば、そこで止めて
+    /// それを返す。読むだけで、変化の記録 (19 §3.8) も動かない。
+    pub fn try_for_each_block<E>(
+        &self,
+        mut f: impl FnMut(Pos, StateId) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if self.sections.is_empty() {
+            return Ok(());
+        }
+        let (nx, _, nz) = self.size;
+        // 段 (同じ高さのセクション) ごとに、ある物だけを (z, x) の順に集める。
+        let mut layer: Vec<(i32, i32, &Section)> = Vec::new();
+        for (sy, slots) in self.sections.chunks(nx * nz).enumerate() {
+            layer.clear();
+            layer.extend(slots.iter().enumerate().filter_map(|(i, slot)| {
+                let section = slot.as_deref()?;
+                let base_z = (self.origin.2 + (i / nx) as i32) * 16;
+                let base_x = (self.origin.0 + (i % nx) as i32) * 16;
+                Some((base_z, base_x, section))
+            }));
+            let base_y = (self.origin.1 + sy as i32) * 16;
+            // 段の中の 1 つの y は、同じ z のセクションの並び (row) をまたいで回る。
+            for y in 0..16 {
+                for row in layer.chunk_by(|a, b| a.0 == b.0) {
+                    for z in 0..16 {
+                        for (base_z, base_x, section) in row {
+                            let from = cell_index(Pos::new(0, y, z));
+                            for (x, state) in (0..).zip(&section.cells[from..from + 16]) {
+                                if *state != StateId::AIR {
+                                    f(Pos::new(base_x + x, base_y + y, base_z + z), *state)?;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -411,6 +451,61 @@ mod tests {
                 state: lamp
             }]
         );
+    }
+
+    // 空気でないマスの全部を、y・z・x の順に 1 回ずつ回る。セクションをまたいでも、負の座標でも、マスの無い段・
+    // 格子の中に無いセクション・空になったセクションがあっても同じ。読んでも何も動かない。
+    #[test]
+    fn for_each_block_visits_every_block_in_yzx_order() {
+        let mut w = world();
+        let all = |w: &World| {
+            let mut out: Vec<(i32, i32, i32, StateId)> = Vec::new();
+            w.try_for_each_block(|p, s| -> Result<(), ()> {
+                out.push((p.y, p.z, p.x, s));
+                Ok(())
+            })
+            .unwrap();
+            out
+        };
+        // 何も無い世界。
+        assert_eq!(all(&w), []);
+        let (stone, lamp) = (
+            block::STONE.default_state(),
+            block::REDSTONE_LAMP.default_state(),
+        );
+        // 読む順に並んだ期待。5 つに 1 つは空気のまま。y の 40 と 100 の間に、マスの無い段がある。
+        let mut expect = Vec::new();
+        let mut i = 0;
+        for y in [-64, -33, -17, -1, 0, 5, 15, 16, 40, 100, 319] {
+            for z in [-33, -16, -1, 0, 7, 15, 16, 47] {
+                for x in [-48, -17, -1, 0, 3, 15, 16, 31, 64] {
+                    i += 1;
+                    if i % 5 != 0 {
+                        expect.push((y, z, x, if i % 2 == 0 { stone } else { lamp }));
+                    }
+                }
+            }
+        }
+        // 書く順には依らない (逆の順に書く)。
+        for (y, z, x, state) in expect.iter().rev() {
+            assert!(w.set(Pos::new(*x, *y, *z), *state).is_some());
+        }
+        // 書いて消したマスは出ない (同じ段の、マスのあるセクションの間に、空になったセクションが残る)。
+        // 段の全部・同じ z の並びの全部が、空になったセクションの所もある。
+        for gone in [Pos::new(40, 5, 7), Pos::new(0, 60, 0), Pos::new(0, 5, -20)] {
+            w.set(gone, stone);
+            w.set(gone, StateId::AIR);
+        }
+        let pending = w.pending_changes();
+        assert_eq!(all(&w), expect);
+        assert_eq!(w.pending_changes(), pending);
+        // 失敗を返せば、そこで止まる。
+        let mut seen = 0;
+        let result = w.try_for_each_block(|_, _| {
+            seen += 1;
+            if seen == 3 { Err("止める") } else { Ok(()) }
+        });
+        assert_eq!((result, seen), (Err("止める"), 3));
     }
 
     #[test]

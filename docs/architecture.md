@@ -8,7 +8,7 @@
 | 置き場 | 役 | 依存してよい物 |
 |---|---|---|
 | crates/rse-java | Java の意味論の写し (方向の表・位置の詰め方とハッシュ値・HashSet の順・乱数) | なし |
-| crates/rse-core | 骨格 (状態表・世界・書き込みと近隣更新・予約 tick・ブロックイベント・相・入力・信号の問い合わせ・変化の記録・状態コード) | rse-java |
+| crates/rse-core | 骨格 (状態表・世界・書き込みと近隣更新・予約 tick・ブロックイベント・相・入力・信号の問い合わせ・変化の記録・状態コード・状態の要約) | rse-java |
 | crates/rse-blocks-* | 素子の族。1 つ目は rse-blocks-redstone (レバー・ボタン・ダスト・ランプ)、2 つ目は rse-blocks-diode (リピーター。後でコンパレーターも入る) | rse-core |
 | crates/rse-engine | 組み立て。族を feature で選び、振る舞いの振り分けを持つ | rse-core・rse-blocks-* |
 | crates/rse-wasm | wasm の窓口 (C ABI)。unsafe はここだけ | rse-engine |
@@ -134,6 +134,7 @@ rse-java → rse-core → rse-blocks-*  ┐
 |---|---|---|---|
 | チャンクの中 | 発火 tick → 優先度 → 予約順 | V02 §2.4 | `same_tick_runs_by_priority_then_schedule_order`・`overdue_goes_first_within_a_chunk` |
 | チャンクの間 (各チャンクの先頭どうし) | 優先度 → 予約順 (発火 tick は見ない) | V02 §2.4・§4.3・§5.4 | `merges_across_chunks`・`overdue_head_blocks_its_chunk` |
+| 上限で持ち越した予約 | 発火 tick・優先度・予約順は変わらない。次の tick に、チャンクの中では期限切れとして優先度に関係なく先に、チャンクの間では (優先度, 予約順) だけで比べる (先にも後にも回さない) | V02 §4.3・§5.4 | `carried_over_tick_goes_before_a_higher_priority_in_the_same_chunk`・`carried_over_ticks_keep_their_own_trigger`・`carried_over_chunk_competes_by_priority_then_schedule_order`・`carry_over_matches_a_naive_model` |
 | 同じ位置と種類の予約 | 先勝ち (後の予約の優先度と発火 tick では上書きしない) | V02 §4.2・§5.3 | `duplicate_is_dropped_first_wins`。素子では rse-blocks-diode の `v07_7_3_7_delay_and_priority_are_fixed_when_scheduled`・`placed_schedule_loses_to_one_from_the_chain` |
 
 ## 5. 典拠と書き方
@@ -181,10 +182,17 @@ rse-java → rse-core → rse-blocks-*  ┐
   ルートと apps/web の devDependencies の両方に同じ版を書くので、上げる時は一緒に上げる。分かれても `npm ls --all` は通り、tools/browser-typecheck.test.ts の (a) が落とす。
 - fixture は毎 tick、領域の全ブロックの blockstate の文字列を期待と比べる。fixture の expect をエンジンに合わせて書き換えない。
 - golden (conformance/golden.tsv) は、全 fixture の毎 tick の順序の指紋 (事象の列のハッシュと種類ごとの件数) と状態の要約 (全状態。マス・時刻と予約順のカウンター・
-  設定・予約 tick の中身・ブロックイベントの列。中身と並びは crates/rse-cli/src/golden.rs の冒頭) を、1 つのファイルに持つ
+  設定・予約 tick の中身・ブロックイベントの列。中身と並びは crates/rse-core/src/summary.rs の冒頭) を、1 つのファイルに持つ
   (fixture ごとに分けない。1 本 30 ファイルの決まりのため)。事象の選び方・区間の印・ハッシュの作り方は crates/rse-core/src/trace.rs の冒頭にある。
   - **golden を変える PR は挙動の変更として扱い、典拠のメモの節を本文に書く** (19 §4.4)。最適化の PR は golden を変えない。
   - golden は自分の実装の記録で、正しさは保証しない。正しさは fixture の expect で決める。fixture を足した時は、golden も書き直す。
+  - 事象の列には、積んだ予約 (`sched`。重複で捨てた物も) が、積んだ瞬間の位置に並ぶ。`be` は BE の tick の席で、出す所はまだ無い (いつも 0)。
+  - sched・order の列は自分の記録で、26.3 とは比べない。予約で 26.3 と比べるのは、queue と orderTotal を持つ fixture の、tick の境目の
+    予約の列 (残り遅延・優先度・番号の差) と、番号の合計 (エンジンでは、fixture 1 本の sched の合計と同じ) だけである (redstone-sim#461)。
+    2 つの欄を読むのは段 3 (#45) の PR 8 の実行器からで、それより前の実行器は断る。A1 は、queue つきの写しに替わった物から。
+    連鎖のどこで積んだか (order) は、どちらにも出ない。
+  - 状態の要約の書き手は rse-core の summary (`Level::state_summary`) で、trace の feature に依らない。世界の空気でないマスの全部を
+    y・z・x の順に回る。世界を読むだけで、変化の列も動かさない。
   - trace あり・なしの組み立てが同じ golden の状態の列と合うことで、2 つの組み立ての全 fixture の毎 tick の状態の要約が同じだと確かめる (19 §4.4)。
 - e2e は手元の外への取得を起動の引数 (`--host-resolver-rules`) で全部塞ぎ、いつも簡易表示で描く
   (3D の当たりの 1 本だけ、描く側の JSON の取得に試験用の形を答えて、形のある絵で描く)。盤面の状態はテスト用の窓口から読み、
