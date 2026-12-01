@@ -6,7 +6,8 @@ import { GENERATED_DIR, loadEngineFromFiles } from '@redstone-engine/engine-js/n
 import { FLOOR_STATE, FLOOR_Y, applyChanges, cellKey, createBoard, isAllOff, type Board, type CellChange, type Facing, type Orientation, type Tool } from '@redstone-engine/board'
 import { PICK_PASS_THROUGH, type IsometricViewHandle } from '@redstone-engine/view-3d'
 import { pickRoleOf } from './App'
-import { PRELOAD_NAMES, type EngineSource } from './bridge'
+import { PRELOAD_NAMES, readChanges, type EngineSource } from './bridge'
+import type { CellDiff, Design, Move } from './design'
 import { Editor } from './editor'
 import { PLAY_INTERVAL_MS, Player, type Timers } from './player'
 import { attachTestHook, type RseTest } from './testHook'
@@ -96,7 +97,7 @@ const blockOn = (f: FixtureJson, { pos, block }: { pos: P3; block: string }): st
  * fixture の y=1 のブロックを編集の流れで置いた設計図。どの手も設計図を変える。
  * リピーターは facing を向きで選び、置いてから同じ道具で押して、遅延を fixture の値まで回す
  */
-async function designOf(f: FixtureJson): Promise<Board> {
+async function designOf(f: FixtureJson): Promise<Design> {
   const editor = new Editor(fileSource())
   await editor.ready()
   for (const { pos, block } of f.blocks.filter(b => b.pos[1] === 1)) {
@@ -106,10 +107,13 @@ async function designOf(f: FixtureJson): Promise<Board> {
     const uses = tool === 'repeater' ? Number(prop(block, 'delay')) - 1 : 0
     for (let i = 0; i <= uses; i++) expect(editor.edit(tool, ...onBoard(f, pos), o), `${block} ${i}`).toBe('changed')
   }
-  const board = editor.board
+  const design = editor.design
   editor.dispose()
-  return board
+  return design
 }
+
+/** 何も置いていない設計図 (床だけ・手は無い) */
+const emptyDesign = (): Design => ({ board: createBoard(), moves: [] })
 
 /** region の全マスの文字列 (何も無いマスは air。鍵は盤面の座標 = fixture の座標をずらした物) */
 function regionOf(board: Board, f: FixtureJson): Map<string, string> {
@@ -156,7 +160,7 @@ function manualTimers(): Timers & { active: Map<number, () => void>; fire: () =>
   }
 }
 
-const started = async (player: Player, design: Board) => {
+const started = async (player: Player, design: Design) => {
   expect(await player.start(design)).toBe(true)
   return player
 }
@@ -207,7 +211,7 @@ describe('再生器 (player.ts)', () => {
   }
 
   it('開始の文は、押せる物 (レバー・ボタン・リピーター) の全部に合う', async () => {
-    const player = await started(new Player({ engine: async () => engine }), createBoard())
+    const player = await started(new Player({ engine: async () => engine }), emptyDesign())
     expect(player.getSnapshot().message).toBe('開始した (tick 0)。レバー・ボタン・リピーターを押す・+1 tick・連続')
     player.stop()
   })
@@ -253,7 +257,7 @@ describe('再生器 (player.ts)', () => {
     let resolve!: (e: Engine) => void
     const editor = new Editor(fileSource(new Promise<Engine>(ok => (resolve = ok))))
     const player = new Player({ engine: () => editor.ready() })
-    const starting = player.start(editor.board)
+    const starting = player.start(editor.design)
     expect(player.getSnapshot().phase).toBe('starting')
     expect(player.getSnapshot().tick).toBeNull()
     player.notifyBusy()
@@ -271,7 +275,7 @@ describe('再生器 (player.ts)', () => {
   it('準備を待つ間に編集に戻ったら、始めない', async () => {
     let resolve!: (e: Engine) => void
     const player = new Player({ engine: () => new Promise<Engine>(ok => (resolve = ok)) })
-    const starting = player.start(createBoard())
+    const starting = player.start(emptyDesign())
     player.stop()
     resolve(engine)
     expect(await starting).toBe(false)
@@ -285,9 +289,9 @@ describe('再生器 (player.ts)', () => {
     const createWorld = vi.spyOn(Engine.prototype, 'createWorld')
     const player = await started(new Player({ engine: async () => engine }), design)
     const opened = player.getSnapshot().opened as Board
-    expect(opened).not.toBe(design)
-    expect(opened.blocks).not.toBe(design.blocks)
-    expect([...opened.blocks].sort()).toEqual([...design.blocks].sort())
+    expect(opened).not.toBe(design.board)
+    expect(opened.blocks).not.toBe(design.board.blocks)
+    expect([...opened.blocks].sort()).toEqual([...design.board.blocks].sort())
     expect(createWorld).toHaveBeenCalledTimes(1)
 
     player.use(0, 1, 0)
@@ -302,7 +306,7 @@ describe('再生器 (player.ts)', () => {
     // もう一度始めると、設計図から (点いていない盤面で、tick 0 から)
     await started(player, design)
     expect(player.getSnapshot().tick).toBe(0)
-    expect([...(player.getSnapshot().board as Board).blocks].sort()).toEqual([...design.blocks].sort())
+    expect([...(player.getSnapshot().board as Board).blocks].sort()).toEqual([...design.board.blocks].sort())
     expect(createWorld).toHaveBeenCalledTimes(2)
     player.stop()
   })
@@ -320,9 +324,9 @@ describe('再生器 (player.ts)', () => {
         expect(editor.edit(tool, ...pos)).toBe('changed')
       }
       expect(editor.edit('lever', 5, 1, 4, wall)).toBe('changed')
-      const design = editor.board
+      const design = editor.design
       editor.dispose()
-      expect(design.blocks.get(cellKey(5, 1, 4))).toBe(`lever[face=wall,facing=${facing},powered=false]`)
+      expect(design.board.blocks.get(cellKey(5, 1, 4))).toBe(`lever[face=wall,facing=${facing},powered=false]`)
 
       const player = await started(new Player({ engine: async () => engine }), design)
       player.use(5, 1, 4)
@@ -374,31 +378,174 @@ describe('再生器 (player.ts)', () => {
     player.stop()
   })
 
-  it('状態表で引けない名前があれば、一覧を出して始めない', async () => {
-    const design = createBoard()
-    const blocks = new Map(design.blocks)
-    blocks.set(cellKey(1, 1, 1), 'glass')
-    blocks.set(cellKey(2, 1, 1), 'redstone_lamp[lit=maybe]')
-    blocks.set(cellKey(3, 1, 1), 'glass')
+  it('状態表で引けない名前の手があれば、世界を作らずに、一覧を出して始めない', async () => {
+    const moves: Move[] = [
+      { kind: 'place', pos: [1, 1, 1], state: 'glass' },
+      { kind: 'place', pos: [2, 1, 1], state: 'redstone_lamp[lit=maybe]' },
+      { kind: 'break', pos: [1, 1, 1] },
+      { kind: 'place', pos: [3, 1, 1], state: 'glass' },
+    ]
     const createWorld = vi.spyOn(Engine.prototype, 'createWorld')
     const player = new Player({ engine: async () => engine })
-    expect(await player.start({ bounds: design.bounds, blocks })).toBe(false)
+    expect(await player.start({ board: createBoard(), moves })).toBe(false)
     expect(player.getSnapshot().phase).toBe('idle')
-    expect(player.getSnapshot().message).toContain('glass, redstone_lamp[lit=maybe]')
+    expect(player.getSnapshot().message).toBe('状態表に無いブロックがあるので始めない: glass, redstone_lamp[lit=maybe]')
     expect(createWorld).not.toHaveBeenCalled()
   })
 
-  it('設計図が崩れていたら (鍵の形・範囲の外)、starting に残さず理由を出して始めない', async () => {
+  it('設計図の盤面が崩れていたら (鍵の形・範囲の外)、世界を作らずに、starting に残さず理由を出して始めない', async () => {
     const design = createBoard()
+    const createWorld = vi.spyOn(Engine.prototype, 'createWorld')
     const player = new Player({ engine: async () => engine })
     for (const [key, why] of [['1,1', '形でない'], ['99,1,0', '範囲の外']] as const) {
       const blocks = new Map(design.blocks)
       blocks.set(key, 'stone')
-      expect(await player.start({ bounds: design.bounds, blocks }), key).toBe(false)
+      expect(await player.start({ board: { bounds: design.bounds, blocks }, moves: [] }), key).toBe(false)
       expect(player.getSnapshot().phase).toBe('idle')
       expect(player.getSnapshot().message).toContain(why)
       expect(player.world).toBeNull()
     }
+    expect(createWorld).not.toHaveBeenCalled()
+  })
+
+  // P2: 開始は、編集の世界で溜まった予約まで運ぶ (手を入れ直すので)。設計図を settled で読む形に戻すと、予約が無くなって落ちる
+  it('開始は同じ手を入れ直す: レバーを使う手のある設計図で、毎 tick の盤面が、1 手ずつ直に入れた世界と同じ (リピーターは予約どおりに点く)', async () => {
+    // レバー → ダスト → リピーター (置いた後に 1 回使って遅延 2) → ダスト → ランプ。最後にレバーを入れる
+    const moves: Move[] = [
+      { kind: 'place', pos: [0, 1, 0], state: 'lever[face=floor,facing=north,powered=false]' },
+      { kind: 'place', pos: [1, 1, 0], state: 'redstone_wire[east=none,north=none,power=0,south=none,west=none]' },
+      { kind: 'place', pos: [2, 1, 0], state: 'repeater[delay=1,facing=west,locked=false,powered=false]' },
+      { kind: 'use', pos: [2, 1, 0] },
+      { kind: 'place', pos: [3, 1, 0], state: 'redstone_wire[east=none,north=none,power=0,south=none,west=none]' },
+      { kind: 'place', pos: [4, 1, 0], state: 'redstone_lamp[lit=false]' },
+      { kind: 'use', pos: [0, 1, 0] },
+    ]
+    // 1 手ずつ直に入れた世界 (design.ts を通さない)
+    const direct = engine.createWorld()
+    const floor = [...createBoard().blocks.keys()].map(k => k.split(',').map(Number) as P3)
+    direct.load(floor.map(([x, y, z]) => ({ x, y, z, state: engine.states.id('stone') as number })), 'settled')
+    let board = applyChanges({ bounds: createBoard().bounds, blocks: new Map() }, readChanges(direct, engine.states))
+    for (const m of moves) {
+      if (m.kind === 'place') direct.place(...m.pos, engine.states.id(m.state) as number)
+      else if (m.kind === 'use') direct.use(...m.pos)
+      else direct.breakBlock(...m.pos)
+      board = applyChanges(board, readChanges(direct, engine.states))
+    }
+    expect(board.blocks.get(cellKey(0, 1, 0))).toBe('lever[face=floor,facing=north,powered=true]')
+    expect(board.blocks.get(cellKey(2, 1, 0))).toBe('repeater[delay=2,facing=west,locked=false,powered=false]')
+
+    const onDiffers = vi.fn()
+    const player = await started(new Player({ engine: async () => engine, onDiffers }), { board, moves })
+    expect(onDiffers).not.toHaveBeenCalled()
+    expect(player.getSnapshot().message).toBe('開始した (tick 0)。レバー・ボタン・リピーターを押す・+1 tick・連続')
+    const lit: number[] = []
+    for (let t = 0; t <= 12; t++) {
+      if (t > 0) {
+        player.step()
+        expect(direct.step(1)).toBe(0)
+        board = applyChanges(board, readChanges(direct, engine.states))
+      }
+      expect([...(player.getSnapshot().board as Board).blocks].sort(), `t=${t}`).toEqual([...board.blocks].sort())
+      if (board.blocks.get(cellKey(4, 1, 0)) === 'redstone_lamp[lit=true]') lit.push(t)
+    }
+    // 遅延 2 のリピーターは、入力の 4 gt 後に点く (予約は編集の間に積まれ、開始の後に発火する。V01 §2.4・V07 §4.7)
+    expect(lit[0]).toBe(4)
+    direct.dispose()
+    player.stop()
+  })
+
+  // P3: 中身の字が違う時だけ、知らせて始める。知らせは 1 回 (編集の流れが、手の列から設計図を作り直す)
+  it('入れ直した盤面が設計図と違ったら、入れ直した盤面で始めて知らせる。編集の流れが設計図を直すので、2 回目の開始は知らせない', async () => {
+    // 編集の間だけ「ランプを置く」を「石を置く」に替える疑似の Engine: 編集の世界と設計図は石、手の列はランプ
+    let swap = true
+    const lamp = engine.states.id('redstone_lamp[lit=false]') as number
+    const stone = engine.states.id('stone') as number
+    const odd = patchedEngine(real => ({
+      rse_input: (h, kind, section, x, y, z, arg) => real.rse_input(h, kind, section, x, y, z, swap && kind === 2 && arg === lamp ? stone : arg),
+    }))
+    const editor = new Editor(fileSource(Promise.resolve(odd)))
+    await editor.ready()
+    expect(editor.edit('dust', 2, 1, 2)).toBe('changed')
+    expect(editor.edit('lamp', 3, 1, 2)).toBe('changed')
+    expect(editor.board.blocks.get(cellKey(3, 1, 2))).toBe('stone')
+    swap = false
+
+    const seen: (readonly CellDiff[])[] = []
+    const player = new Player({
+      engine: () => editor.ready(),
+      onDiffers: d => {
+        seen.push(d)
+        editor.resync()
+      },
+    })
+    const before = editor.design
+    expect(await player.start(before)).toBe(true)
+    expect(seen).toEqual([[{ x: 3, y: 1, z: 2, design: 'stone', built: 'redstone_lamp[lit=false]' }]])
+    expect(player.getSnapshot().message).toBe(
+      '開始した (tick 0)。レバー・ボタン・リピーターを押す・+1 tick・連続。手順を入れ直した盤面が、設計図と 1 マス違った (最初は (3, 1, 2))。入れ直した盤面で始めた',
+    )
+    // 開始の盤面は、入れ直した盤面 (動く物と見える物が合う)
+    expect(player.getSnapshot().opened?.blocks.get(cellKey(3, 1, 2))).toBe('redstone_lamp[lit=false]')
+    // 編集の設計図も揃った (手の列は同じで、盤面が直った)。状態の行で知らせる
+    expect(editor.design.moves).toBe(before.moves)
+    expect(editor.board.blocks.get(cellKey(3, 1, 2))).toBe('redstone_lamp[lit=false]')
+    expect(editor.getSnapshot().message).toBe('手順から編集の世界を作り直した。入れ直した盤面が、設計図と 1 マス違った (最初は (3, 1, 2))ので、設計図を直した')
+    player.stop()
+
+    // 2 回目は知らせない
+    expect(await player.start(editor.design)).toBe(true)
+    expect(seen).toHaveLength(1)
+    expect(player.getSnapshot().message).toBe('開始した (tick 0)。レバー・ボタン・リピーターを押す・+1 tick・連続')
+    player.stop()
+    // 続きの手は、直した設計図の上で通る (離れたマスの手で、関係の無いマスが変わらない)
+    expect(editor.edit('lever', 9, 1, 9)).toBe('changed')
+    expect(editor.board.blocks.get(cellKey(3, 1, 2))).toBe('redstone_lamp[lit=false]')
+    editor.dispose()
+  })
+
+  it('開始の入れ直しで状態コードが立ち、盤面も設計図と違ったら、状態コードの名前と違いの両方を出し、onDiffers で知らせる', async () => {
+    const odd = patchedEngine(real => ({
+      rse_input: (...args: Parameters<RseExports['rse_input']>) => real.rse_input(...args) | ENGINE_STATUS.CHAIN_LIMIT,
+    }))
+    const onDiffers = vi.fn()
+    const player = await started(new Player({ engine: async () => odd, onDiffers }), {
+      board: createBoard(), moves: [{ kind: 'place', pos: [3, 1, 2], state: 'stone' }],
+    })
+    expect(player.getSnapshot()).toMatchObject({
+      status: ENGINE_STATUS.CHAIN_LIMIT,
+      message: '読み込みで状態コード: CHAIN_LIMIT (近隣更新の連鎖が上限に達し、新しい分を捨てた)。手順を入れ直した盤面が、設計図と 1 マス違った (最初は (3, 1, 2))。入れ直した盤面で始めた',
+    })
+    expect(onDiffers).toHaveBeenCalledTimes(1)
+    player.stop()
+  })
+
+  // P5: 開始の入れ直しの途中の trap
+  it('開始の入れ直しで trap が起きたら、idle に戻り、世界を持たず、onTrap が 1 回', async () => {
+    const design = await designOf(readFixture('lever-wire-lamp'))
+    const broken = patchedEngine(() => ({
+      rse_input: () => {
+        throw new WebAssembly.RuntimeError('unreachable')
+      },
+    }))
+    const onTrap = vi.fn()
+    const player = new Player({ engine: async () => broken, onTrap })
+    expect(await player.start(design)).toBe(false)
+    expect(onTrap).toHaveBeenCalledTimes(1)
+    expect(player.world).toBeNull()
+    expect(player.getSnapshot()).toMatchObject({ phase: 'idle', tick: null, opened: null, board: null })
+    expect(player.getSnapshot().message).toContain('trap')
+  })
+
+  it('開始の入れ直しの手で状態コードが立ったら、始めたうえで名前を出す (床の読み込みと全部の手の OR)', async () => {
+    const design = await designOf(readFixture('lever-wire-lamp'))
+    let n = 0
+    const odd = patchedEngine(real => ({
+      rse_input: (...args: Parameters<RseExports['rse_input']>) => real.rse_input(...args) | (++n === 2 ? ENGINE_STATUS.CHAIN_LIMIT : 0),
+    }))
+    const player = await started(new Player({ engine: async () => odd }), design)
+    expect(player.getSnapshot()).toMatchObject({ phase: 'paused', tick: 0, status: ENGINE_STATUS.CHAIN_LIMIT })
+    expect(player.getSnapshot().message).toContain('読み込みで状態コード: CHAIN_LIMIT')
+    player.stop()
   })
 
   it('連続の timer は 1 つだけ (偽の timer)。止めた後と編集に戻った後は進まない', async () => {
@@ -429,7 +576,7 @@ describe('再生器 (player.ts)', () => {
 
   it('裏のタブで timer が間引かれても追い付かない: 時計が大きく進んでから呼ばれても 1 回に 1 tick', async () => {
     const timers = manualTimers()
-    const player = await started(new Player({ engine: async () => engine, timers }), createBoard())
+    const player = await started(new Player({ engine: async () => engine, timers }), emptyDesign())
     // Date と performance を偽にし、呼ぶ間に時計を進める (経った時間から tick の数を決める形なら、ここで追い付いてしまう)
     vi.useFakeTimers({ toFake: ['Date', 'performance'] })
     player.play()
@@ -457,7 +604,7 @@ describe('再生器 (player.ts)', () => {
       },
     }))
     const onTrap = vi.fn()
-    const player = await started(new Player({ engine: async () => broken, onTrap }), createBoard())
+    const player = await started(new Player({ engine: async () => broken, onTrap }), emptyDesign())
     vi.useFakeTimers()
     player.play()
     vi.advanceTimersByTime(PLAY_INTERVAL_MS)
@@ -475,7 +622,7 @@ describe('再生器 (player.ts)', () => {
     let refuse = false
     const odd = patchedEngine(real => ({ rse_step: (h: number, n: number) => (refuse ? ABI_STATUS.ARGUMENT : real.rse_step(h, n)) }))
     const onTrap = vi.fn()
-    const player = await started(new Player({ engine: async () => odd, onTrap }), createBoard())
+    const player = await started(new Player({ engine: async () => odd, onTrap }), emptyDesign())
     vi.useFakeTimers()
     player.play()
     vi.advanceTimersByTime(PLAY_INTERVAL_MS)
@@ -492,7 +639,7 @@ describe('再生器 (player.ts)', () => {
   it('エンジンの状態コードが立ったら、名前を出して連続を止める (step)', async () => {
     let extra = 0
     const odd = patchedEngine(real => ({ rse_step: (h: number, n: number) => real.rse_step(h, n) | extra }))
-    const player = await started(new Player({ engine: async () => odd }), createBoard())
+    const player = await started(new Player({ engine: async () => odd }), emptyDesign())
     vi.useFakeTimers()
     player.play()
     vi.advanceTimersByTime(PLAY_INTERVAL_MS * 2)
@@ -527,7 +674,7 @@ describe('再生器 (player.ts)', () => {
     const odd = patchedEngine(real => ({
       rse_load: (...args: Parameters<RseExports['rse_load']>) => real.rse_load(...args) | ENGINE_STATUS.SAFETY,
     }))
-    const player = await started(new Player({ engine: async () => odd }), createBoard())
+    const player = await started(new Player({ engine: async () => odd }), emptyDesign())
     expect(player.playing).toBe(false)
     expect(player.getSnapshot()).toMatchObject({ phase: 'paused', tick: 0, status: ENGINE_STATUS.SAFETY })
     expect(player.getSnapshot().message).toContain('SAFETY')
@@ -536,11 +683,11 @@ describe('再生器 (player.ts)', () => {
 
   it('残した理由は、編集の間に dismiss で消す (動かしている間は消さない)', async () => {
     const player = new Player({ engine: async () => Promise.reject(new Error('wasm を取れない')) })
-    expect(await player.start(createBoard())).toBe(false)
+    expect(await player.start(emptyDesign())).toBe(false)
     expect(player.getSnapshot().message).toContain('始められない')
     player.dismiss()
     expect(player.getSnapshot().message).toBe('')
-    const running = await started(new Player({ engine: async () => engine }), createBoard())
+    const running = await started(new Player({ engine: async () => engine }), emptyDesign())
     const message = running.getSnapshot().message
     running.dismiss()
     expect(running.getSnapshot().message).toBe(message)
@@ -588,7 +735,7 @@ describe('再生器 (player.ts)', () => {
     expect(player.getSnapshot()).toBe(idle)
     expect(listener).not.toHaveBeenCalled()
 
-    void player.start(createBoard())
+    void player.start(emptyDesign())
     expect(player.getSnapshot().phase).toBe('starting')
     const afterStart = listener.mock.calls.length
     player.notifyBusy()
@@ -601,7 +748,7 @@ describe('再生器 (player.ts)', () => {
   })
 
   it('捨てた後の操作: 再生器は何もせず、捨てた世界は HANDLE で断る', async () => {
-    const player = await started(new Player({ engine: async () => engine }), createBoard())
+    const player = await started(new Player({ engine: async () => engine }), emptyDesign())
     const world = player.world as RustWorld
     player.stop()
     player.step()
@@ -614,10 +761,10 @@ describe('再生器 (player.ts)', () => {
     }
   })
 
-  it('押せる物: 全部の状態で Lever・Button・Repeater は target・Wire は pass・Lamp と石は block。素通りの一覧と重なる押せる名前は repeater だけ', () => {
+  it('押せる物: 全部の状態で Lever・Button・Repeater は target・Wire と Comparator は pass・Lamp と石は block。素通りの一覧と重なる押せる名前は repeater だけ', () => {
     const states = engine.states
     const role = pickRoleOf(states)
-    const BY_BEHAVIOR: Record<string, string> = { Lever: 'target', Button: 'target', Wire: 'pass', Lamp: 'block', Inert: 'block', Repeater: 'target' }
+    const BY_BEHAVIOR: Record<string, string> = { Lever: 'target', Button: 'target', Wire: 'pass', Lamp: 'block', Inert: 'block', Repeater: 'target', Comparator: 'pass' }
     const targets = new Set<string>()
     for (let id = 0; id < states.size; id++) {
       const block = states.block(id)
@@ -658,6 +805,26 @@ describe('再生器 (player.ts)', () => {
     expect(calls('x.tsx', "// w.gameTime()\nconst s = 'w.gameTime()'")).toBe(0)
   })
 
+  // P3 は試験の中でつなぐので、本番のつなぎ (main.tsx の 1 行) はここで見る
+  it('main.tsx は、再生器の onDiffers を編集の流れの resync につなぐ', () => {
+    /** `onDiffers: …` の値の中の `editor.resync()` の呼び出しの数 (構文木で数える。注と文字列は数えない) */
+    const wired = (text: string) => {
+      const sf = ts.createSourceFile('main.tsx', text, ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX)
+      let n = 0
+      const walk = (node: ts.Node, inside: boolean): void => {
+        const here = inside || (ts.isPropertyAssignment(node) && node.name.getText(sf) === 'onDiffers')
+        if (here && ts.isCallExpression(node) && node.expression.getText(sf) === 'editor.resync') n++
+        ts.forEachChild(node, child => walk(child, here))
+      }
+      walk(sf, false)
+      return n
+    }
+    expect(wired(readFileSync(new URL('main.tsx', import.meta.url), 'utf-8'))).toBe(1)
+    // 見張りが効くこと
+    expect(wired('new Player({ onDiffers: () => editor.resync() })')).toBe(1)
+    expect(wired('// onDiffers: () => editor.resync()\nnew Player({ onTrap: () => editor.resync(), onDiffers: () => {} })')).toBe(0)
+  })
+
   it('e2e の窓口 (testHook.ts) は読む関数 4 つだけで、読むたびに今の設計図・動かす盤面の写し・描く側から引き、時計を読まない', async () => {
     const editor = new Editor(fileSource())
     await editor.ready()
@@ -681,7 +848,7 @@ describe('再生器 (player.ts)', () => {
     expect(hook.runAt(0, 1, 0)).toBeNull()
 
     // 動かす間は写しを読む。描く側は、付いた後の物を引く (覚えない)
-    expect(await player.start(editor.board)).toBe(true)
+    expect(await player.start(editor.design)).toBe(true)
     const calls = gameTime.mock.calls.length
     expect(hook.runAt(0, 1, 0)).toBe('redstone_lamp[lit=false]')
     expect(hook.runAt(1, 1, 0)).toBeNull()
@@ -702,9 +869,9 @@ describe('再生器 (player.ts)', () => {
     editor.dispose()
   })
 
-  it('編集の流れ・再生器・橋渡しは engine-js と board だけに依る (React・view-3d・deepslate を読まない)', () => {
-    const ALLOWED = new Set(['@redstone-engine/engine-js', '@redstone-engine/board', './bridge'])
-    for (const file of ['editor.ts', 'player.ts', 'bridge.ts']) {
+  it('設計図・編集の流れ・再生器・橋渡しは engine-js と board だけに依る (React・view-3d・deepslate を読まない)', () => {
+    const ALLOWED = new Set(['@redstone-engine/engine-js', '@redstone-engine/board', './bridge', './design'])
+    for (const file of ['design.ts', 'editor.ts', 'player.ts', 'bridge.ts']) {
       const text = readFileSync(new URL(file, import.meta.url), 'utf-8')
       const imports = ts.preProcessFile(text, true, true).importedFiles.map(f => f.fileName)
       expect(imports.length, file).toBeGreaterThan(0)

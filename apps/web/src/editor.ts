@@ -1,44 +1,47 @@
 /**
- * 編集の流れ (React を知らない)。置く・消すのたびにエンジンの編集の世界へ入力し、設計図 (Board) は返った変化の列だけで直す。
+ * 編集の流れ (React を知らない)。置く・消すのたびにエンジンの編集の世界へ手を入れ、設計図の盤面 (Board) は返った変化の列だけで直す。
  *
- * - 編集の世界は 1 つだけ持ち、作った時に床と設計図を settled で読み込む。step はしない。「使う」を入れるのはリピーターだけで、
- *   レバーとボタンには入れない (全部切れに保つ。前提は docs/architecture.md §1 の条件と、rse-engine の tests/placement.rs の性質の試験)
- * - 置く: 空のマスは `place`。違う置き方 (ブロックか向き) のマスは `breakBlock` → `place` の 2 件で替える (実機の操作と同じ)。
- *   同じ置き方 (board の `isSamePlacement`) なら呼ばない。消しゴムは `breakBlock`
- * - リピーターの道具で、同じ置き方のリピーターを押すと、`use` を 1 回入れて遅延を回す (1 → 2 → 3 → 4 → 1。V07 §4.14。#28 の決め事 4)。
- *   入れるのは、押し始め (呼び手の `start`) の時だけ。描く側 (view-3d) は、2D で押したまま動かすと pointermove のたびに、
- *   同じマスでも呼ぶので、そのままでは手ぶれだけで遅延が何回も回る。だから 1 回の押しで使うのは押し始めのマスの 1 回だけで、
- *   なぞって通ったマスと、同じ押しの中で置いたマスには使わない
- * - 向きだけ違う置き直し (同じブロック) は、全部成るか、全部戻るか。新しい向きに置けなければ、壊したブロックを元の状態で
- *   置き直し、その変化も読む (設計図は元に戻る)。描く側 (view-3d) は 2D で押したまま動かすと同じマスも押し直すので、
- *   置けない向きでなぞっても消さない。
- *   リピーターの遅延は、この戻し方では戻らない (置く入力は delay を読まず 1 にする) が、戻す所まで来ない: リピーターの
- *   足場は真下 (V07 §3.3) だけで、編集する段 (y=1) の真下はいつも床の石なので、どの向きでも置き直せる (試験が見る)
+ * - 設計図は「手の列 + そこから出た盤面」(design.ts の `Design`)。編集の世界は「床を読んだ世界へ、手を順に入れた世界」で、
+ *   step はしない (時計は 0 のまま)。置いた順が世界を決める (docs/architecture.md §1 の対応表)
+ * - 手をエンジンへ入れるのは design.ts の `applyMove` だけ。このファイルは、世界の place・breakBlock・use・input・load・step を
+ *   直に呼ばない (呼ぶのは dispose だけ。editor.test.ts がソースを読んで見張る)。書き漏らすと、編集の世界と、開始で入れ直す世界が
+ *   黙ってずれる
+ * - **通った手** (変化の列が空でなかった手) だけを列に足す。断られた place は足さない (何も変えていない)。1 回の `edit` は
+ *   1〜2 手の塊で、盤面と列は塊の最後に一緒に直す
+ * - 置く: 空のマスは place。違う置き方 (ブロックか向き) のマスは break → place の 2 手で替える (実機の操作と同じ)。
+ *   同じ置き方 (board の `isSamePlacement`) なら呼ばない。消しゴムは break
+ * - 「使う」を入れるのはリピーターだけで、レバーとボタンには入れない (#28 の決め事 4)。リピーターの道具で、同じ置き方のリピーターを
+ *   押すと、use を 1 回入れて遅延を回す (1 → 2 → 3 → 4 → 1。V07 §4.14)。入れるのは、押し始め (呼び手の `start`) の時だけ。
+ *   描く側 (view-3d) は、2D で押したまま動かすと pointermove のたびに、同じマスでも呼ぶので、そのままでは手ぶれだけで遅延が
+ *   何回も回る。だから 1 回の押しで使うのは押し始めのマスの 1 回だけで、なぞって通ったマスと、同じ押しの中で置いたマスには使わない
+ * - 向きだけ違う置き直し (同じブロック) は、断られたら全部戻る。新しい向きに置けなければ、塊の手を列に足さずに、
+ *   **列から編集の世界を作り直す** (design.ts の `buildWorld`。壊して置き直すのは、壊さなかったのと同じ世界にならない)。
+ *   設計図は同じ参照のまま。入力が投げた時と、変化を読めなかった時は、置き換えと同じ扱い (それまでに入った分が残る)
+ * - 失敗の覚え: 置けなかった (マス, 置きたい状態) を、結果・文・状態コードごと覚え、**手の列が変わるか、入れ直した盤面で設計図を
+ *   直すまで**、同じ組はエンジンへ入れずに同じ答えを返す (世界は手の列だけで決まるので、列が同じなら同じ理由で断られる)。描く側は 2D で押したまま動かすと
+ *   同じマスも押し直すので、覚えが無いと、置けない向きでなぞるだけで世界を何十回も作り直す
+ * - 手の列の上限 (design.ts の `MAX_MOVES`) は、塊の前で 1 回見る。達したら、列を伸ばす編集を受けない (開始はできる)
  * - 押したマスのほかで消えた物 (支えを消すか置き換えて落ちた壁付きのレバーとボタン) も、状態の行に出す
  * - 向きのある道具 (レバー・ボタン・リピーター) は、呼び手 (画面の棚) が選んだ向きを要求に書く。支えがあるかはエンジンが確かめ、
  *   支えの無い向きは置かれない (V09 §4.1)。その時は、選んだ向きの支えの側を状態の行に出す
  * - ダストの形と点灯、リピーターの遅延とロックを TS で書かない。置いた時の状態はエンジンの置く入力 (V04 §4.13・V06 §4.4・V07 §4.13)
  *   が、使った後の遅延はエンジンの使う入力 (V07 §4.14) が決める
  * - 範囲の外と準備の前は断り、状態の行 (`message`) に出す。盤面 (床) は準備を待たずに描ける (`board` はいつもある)
- * - trap の後は Engine を読み直し、床と設計図を settled で読んで編集の世界を作り直す。全部切れの盤面は不動点なので、
- *   置いて組んだ世界と同じになる (#13 の試験)
+ * - trap の後は Engine を読み直し、手の列から編集の世界を作り直す (`buildWorld`)。trap を起こした塊は列に入っていない。
+ *   読み直した Engine でも作れなければ、もう自分からは読み直さずに failed で止まる (「読み直す」で戻れる)
+ * - 入れ直した盤面が設計図と違った時 (書き漏らしか、決定的でない動き) は、設計図の盤面を入れ直した盤面に直し、状態の行で知らせる
+ *   (世界と設計図をずらさない)
  * - 19 §6.3 の「編集画面は wasm を待たない」から外れる (置く・消すは準備を待つ)。理由はダストの形をエンジンが決めるため (#13)。
  *   docs/architecture.md §1 に書いた
  * - React へは `subscribe` と `getSnapshot` で見せる (useSyncExternalStore)。中身が変わらなければ同じ snapshot のままで、知らせない
  */
 
-import {
-  EngineStoppedError,
-  type Engine,
-  type RustWorld,
-  type StateTable,
-} from '@redstone-engine/engine-js'
+import { EngineStoppedError, type Engine, type RustWorld, type StateTable } from '@redstone-engine/engine-js'
 import {
   ORIENTATIONS,
   TOOLS,
   applyChanges,
   cellKey,
-  cellsToLoad,
   createBoard,
   defaultOrientation,
   delayOf,
@@ -52,9 +55,11 @@ import {
   type CellChange,
   type Facing,
   type Orientation,
+  type Pos3,
   type Tool,
 } from '@redstone-engine/board'
-import { readChanges, statusMessage, toEngineCells, type EngineSource } from './bridge'
+import { statusMessage, type EngineSource } from './bridge'
+import { ChangesUnreadError, MAX_MOVES, applyMove, buildWorld, differsLabel, type Design, type Move } from './design'
 
 /** エンジンの準備 (状態の行と data 属性に出す) */
 export type EngineState = 'loading' | 'ready' | 'failed'
@@ -74,13 +79,14 @@ export interface EditorSnapshot {
 
 /**
  * 置く・消す・使う (リピーターの遅延を回す) の結果。
- * - changed: 設計図が変わった。途中で trap でない例外が出た時も、それまでに入った入力で変わったなら changed
- *   (世界は生きていて、入った分はもう世界にあるので、設計図にも当てる。理由は状態の行)
+ * - changed: 設計図が変わった。途中で入力が trap でない例外を投げた時も、それまでに通った手で変わったなら changed
+ *   (世界は生きていて、入った分はもう世界にあるので、設計図にも列にも入れる。理由は状態の行)
  *   違うブロックへの置き換えで、壊したが置けなかった (支えの無い向き) 時も changed (壊した分は世界にある。理由は状態の行)
  * - unchanged: 入力したが、何も変わらなかった (置けない所。支えの無い向きほか)。向きだけ違う置き直しが置けず、
- *   元の状態に置き直した時もこれ (設計図は同じ参照のまま)
+ *   列から編集の世界を作り直した時もこれ (設計図は同じ参照のまま)。失敗の覚えで、エンジンへ入れずに答えた時も同じ
  * - same: 同じ置き方 (ブロックと向き) なので、エンジンを呼ばずに済んだ (リピーターは、押し始めでない時だけ。押し始めなら使う)
- * - refused: 断った・入れられなかった。設計図は変わらない (範囲の外・準備の前・trap。trap では入れる前の設計図から作り直す)
+ * - refused: 断った・入れられなかった。設計図は変わらない (範囲の外・準備の前・手の列の上限・trap。trap では塊ごと捨てて、
+ *   列から作り直す)。変化を読めなかった後の作り直しが失敗した時も refused だが、その手は列に入っていて、読み直しの後に設計図へ出る
  */
 export type EditResult = 'changed' | 'unchanged' | 'same' | 'refused'
 
@@ -169,6 +175,13 @@ const NOT_READY: Readonly<Record<'loading' | 'load' | 'world', string>> = Object
   world: '編集の世界を作れなかったので',
 })
 
+/** 覚えた失敗 (同じ (マス, 置きたい状態) に、手の列が変わるまで返す答え) */
+interface Failure {
+  readonly result: EditResult
+  readonly message: string
+  readonly status: number
+}
+
 export class Editor {
   readonly #source: EngineSource
   #snapshot: EditorSnapshot
@@ -176,6 +189,10 @@ export class Editor {
   #engine: Engine | null = null
   #world: RustWorld | null = null
   #ready: Promise<Engine>
+  /** 手の列 (通った手だけ)。伸ばす時は新しい配列に替える (先に渡した設計図は変わらない) */
+  #moves: readonly Move[] = []
+  /** 失敗の覚え。鍵は「マスの鍵|置きたい状態」。手の列が変わったら全部忘れる */
+  readonly #failed = new Map<string, Failure>()
   /** 読み込みの番号。古い読み込みの結果は捨てる */
   #generation = 0
   /** failed の時、どこで失敗したか (読み込み・編集の世界を作る所)。置く・消すを断る文に使う */
@@ -196,9 +213,14 @@ export class Editor {
 
   getSnapshot = (): EditorSnapshot => this.#snapshot
 
-  /** 設計図 */
+  /** 設計図の盤面 */
   get board(): Board {
     return this.#snapshot.board
+  }
+
+  /** 設計図 (手の列と盤面の組)。開始はこれを受ける。後の手で、先に取った物は変わらない */
+  get design(): Design {
+    return { board: this.#snapshot.board, moves: this.#moves }
   }
 
   /** 準備ができた Engine。準備の前と失敗の時は null */
@@ -206,7 +228,7 @@ export class Editor {
     return this.#engine
   }
 
-  /** 編集の世界 (試験から、全部切れのままかと、捨てた後を見る) */
+  /** 編集の世界 (試験から見る)。作り直すと別の物になるので、持ち続けない */
   get world(): RustWorld | null {
     return this.#world
   }
@@ -222,10 +244,9 @@ export class Editor {
    * リピーターは東へ流す向き)。向きを持たない道具には渡さない
    * (board の `placeState` が RangeError にする。呼び手の誤りなので、結果にせず投げる)。消しゴムでは読まない。
    * `start` は押し始めか (描く側の `onBlockClick` の `start`)。同じ置き方のリピーターを使うのは、これが真の時だけ。
-   * 使う時の trap・状態コード・例外の扱いは、置く・消すと同じ (世界と設計図をずらさない)。
-   * 変化の列は入力の直後に読み切り、設計図はその列だけで直す。置けなかった時 (状態コード 0 で、置いたマスに道具のブロックが無い)
-   * は、選んだ向きの支えの側を状態の行に出す。向きだけ違う置き直しが置けなかった時は、壊したブロックを元の状態で置き直す
-   * (`turning`)。置き換え (壊す → 置く) の途中で投げた時の扱いは `EditResult` の注のとおり
+   * 手は `applyMove` で入れ、変化の列は入力の直後に読み切る。設計図の盤面はその列だけで直し、通った手を列に足す。
+   * 置けなかった時 (状態コード 0 で、置いたマスに道具のブロックが無い) は、選んだ向きの支えの側を状態の行に出す。
+   * 塊の途中の失敗の扱い (向き替えの失敗・trap・例外) は、ファイルの冒頭と `EditResult` の注のとおり
    */
   edit(tool: Tool, x: number, y: number, z: number, orientation?: Orientation | null, start = true): EditResult {
     if (this.#disposed) return 'refused'
@@ -247,45 +268,60 @@ export class Editor {
     const key = cellKey(x, y, z)
     const here = board.blocks.get(key)
     // 同じ置き方: リピーターを押し始めた時だけ、編集の世界へ「使う」を入れて遅延を回す。ほかは呼ばない
-    // (レバーとボタンを使うと、編集の世界が全部切れでなくなる。docs/architecture.md §1)
     const same = isSamePlacement(here, wanted)
     const cycling = same && tool === 'repeater' && start
     if (same && !cycling) return 'same'
-    // 向きだけ違う置き直し (同じブロック)。置けなければ元に戻す
+    // 手の列の上限: 塊の前で 1 回だけ見る (塊は途中で切らない)
+    if (this.#moves.length >= MAX_MOVES) {
+      this.#set({ message: `手順が上限 (${MAX_MOVES.toLocaleString('en-US')} 手) になったので、これより先の編集は受けない。開始はできる。ページを開き直すと最初から` })
+      return 'refused'
+    }
+    // 失敗の覚え: 手の列が変わらない間、同じ (マス, 置きたい状態) はエンジンへ入れずに、覚えた答えを返す
+    const memo = wanted === undefined || cycling ? null : `${key}|${wanted}`
+    const failed = memo === null ? undefined : this.#failed.get(memo)
+    if (failed !== undefined) {
+      this.#set({ status: failed.status, message: failed.message })
+      return failed.result
+    }
+    // 向きだけ違う置き直し (同じブロック)。置けなければ、塊ごと捨てて列から作り直す
     const turning = !cycling && here !== undefined && wanted !== undefined && isSameBlock(here, wanted)
 
+    const pos: Pos3 = [x, y, z]
+    /** この塊の、通った手 (変化の列が空でなかった手) */
+    const passed: Move[] = []
     const changes: CellChange[] = []
     let status = 0
-    let restored = false
-    const put = (state: string): void => {
-      const id = engine.states.id(state)
-      if (id === undefined) throw new Error(`状態表に無い: ${state}`)
-      status |= world.place(x, y, z, id)
-      changes.push(...readChanges(world, engine.states))
+    let entering: Move | null = null
+    const enter = (move: Move): void => {
+      entering = move
+      const r = applyMove(world, engine.states, move)
+      status |= r.status
+      if (r.changes.length === 0) return
+      passed.push(move)
+      changes.push(...r.changes)
     }
     try {
-      if (cycling) {
-        status |= world.use(x, y, z)
-        changes.push(...readChanges(world, engine.states))
-      } else if (here !== undefined) {
-        status |= world.breakBlock(x, y, z)
-        changes.push(...readChanges(world, engine.states))
-      }
-      if (wanted !== undefined && !cycling) {
-        put(wanted)
-        // 新しい向きに置けなかった: 壊したブロックを元の状態で置き直す (支えは壊していないので置ける。置けたかは下で見る)
-        if (turning && !isSameBlock(applyChanges(board, changes).blocks.get(key), wanted)) {
-          put(here)
-          restored = true
-        }
-      }
+      if (cycling) enter({ kind: 'use', pos })
+      else if (here !== undefined) enter({ kind: 'break', pos })
+      if (wanted !== undefined && !cycling) enter({ kind: 'place', pos, state: wanted })
     } catch (e) {
       if (e instanceof EngineStoppedError) {
-        // この Engine はもう使えない。入れる前の設計図のまま、新しい Engine の編集の世界を作り直す (途中の変化は当てない)
+        // この Engine はもう使えない。塊ごと捨て (列に足さない)、新しい Engine で列から作り直す
         this.#lost(e, `(${x}, ${y}, ${z}) の${label}で wasm の中の trap が起きた。入れる前の設計図に戻し、エンジンを読み直す`)
         return 'refused'
       }
-      // 世界は生きているので、それまでに入った分 (置き換えの壊した分ほか) は設計図にも当てる (世界とずらさない)
+      if (e instanceof ChangesUnreadError && entering !== null) {
+        // 入力は戻ったが、変化を読めなかった: 入ったか分からないので、その手も列に足し、列から世界と盤面を作り直す
+        // (断られていた手が混ざっても、入れ直しでまた断られるだけ)
+        this.#commit([...passed, entering])
+        const rebuilt = this.#rebuild()
+        if (!rebuilt.ok) return 'refused'
+        const now = this.#snapshot.board
+        this.#set({ message: `(${x}, ${y}, ${z}) の${label}の後で変化を読めなかったので、手順から編集の世界を作り直した: ${(e as Error).message}` })
+        return now === board ? 'unchanged' : 'changed'
+      }
+      // 入力が投げた (その手は入っていない)。世界は生きているので、それまでに通った手は列にも設計図にも入れる
+      this.#commit(passed)
       const next = applyChanges(board, changes)
       const kept = next === board ? '' : '。それまでに入った分は残した'
       const what = cycling ? `の${label}を使えなかった` : `に${label}を入れられなかった`
@@ -294,31 +330,55 @@ export class Editor {
     }
     const next = applyChanges(board, changes)
     const after = next.blocks.get(key)
-    const placed = !restored && wanted !== undefined && isSameBlock(after, wanted)
-    const delay = after === undefined ? undefined : delayOf(after)
+    const placed = wanted !== undefined && isSameBlock(after, wanted)
     // エンジンが置かなかった時の理由。空のマスへの、規則のある要求が状態コード 0 で断られるのは、支えが居させない時だけ
     // (rse-core の置く手順の 3。V04 §4.13 の手順 5)。向きのある道具なら、選んだ向きの支えの側を言う
     const support = o === null ? '' : supportHint(o, x, y, z)
+
+    if (turning && !placed) {
+      // 新しい向きに置けなかった: 塊の手 (壊した分) を列に足さずに、列から編集の世界を作り直す。設計図は同じ参照のまま
+      const rebuilt = this.#rebuild()
+      if (!rebuilt.ok) return 'refused'
+      const message = status !== 0
+        ? `(${x}, ${y}, ${z}) の${label}で状態コード: ${statusMessage(status)}`
+        : `(${x}, ${y}, ${z}) の${TOOL_LABELS[tool]}の向きを変えられなかった${support}。前の向きのまま`
+      // 状態コードは塊の物で上書きする (列の手で立つ状態コードは、その手を入れた時にもう出している)
+      this.#set({ status, message: message + rebuilt.note })
+      // 設計図を直した時は覚えない (断られたのは、ずれた世界での答え)
+      if (memo !== null && rebuilt.note === '') this.#failed.set(memo, { result: 'unchanged', message, status })
+      return this.#snapshot.board === board ? 'unchanged' : 'changed'
+    }
+
+    this.#commit(passed)
+    const delay = after === undefined ? undefined : delayOf(after)
     let message: string
     if (status !== 0) message = `(${x}, ${y}, ${z}) の${label}で状態コード: ${statusMessage(status)}`
     else if (wanted === undefined) message = `(${x}, ${y}, ${z}) を消した`
     else if (cycling) message = `(${x}, ${y}, ${z}) の${label}の遅延${next === board ? 'は変わらなかった' : `を ${delay} にした`}`
     else if (placed) message = `(${x}, ${y}, ${z}) に${label}を置いた${delay === undefined ? '' : ` (遅延 ${delay}。押すたびに回る)`}`
-    else if (restored && after === here) {
-      message = `(${x}, ${y}, ${z}) の${TOOL_LABELS[tool]}の向きを変えられなかった${support}。前の向きのまま`
-    } else if (restored) {
-      // 元の状態に戻せなかった (今の素子では起きない。起きたら、世界のとおりに設計図を直して言う)
-      message = `(${x}, ${y}, ${z}) は壊したが、${label}を置けなかった${support}。前の向きにも戻せなかった`
-    } else {
+    else {
       const broke = next === board ? `(${x}, ${y}, ${z}) には` : `(${x}, ${y}, ${z}) は壊したが、`
       message = `${broke}${label}を置けなかった${support}`
     }
     message += droppedNote(board, next, changes, key)
     this.#set({ board: next, status, message })
-    return next === board ? 'unchanged' : 'changed'
+    const result: EditResult = next === board ? 'unchanged' : 'changed'
+    // 空のマスへの断り (列は伸びていない): 同じ要求は、列が変わるまで入れ直さない
+    if (memo !== null && !placed && passed.length === 0) this.#failed.set(memo, { result, message, status })
+    return result
   }
 
-  /** 読み直す (読み込みの失敗の後の「読み直す」と、trap の後)。設計図はそのまま残し、編集の世界を作り直す */
+  /**
+   * 手の列から、編集の世界と設計図の盤面を作り直す (再生器が、開始で入れ直した盤面が設計図と違ったと知らせた時。main.tsx でつなぐ)。
+   * 置き直しの失敗の戻しと同じ関数で、投げた時の扱いも同じ。盤面が違っていれば直して、状態の行で知らせる
+   */
+  resync(): void {
+    if (this.#disposed || this.#engine === null) return
+    const rebuilt = this.#rebuild()
+    if (rebuilt.ok && rebuilt.note !== '') this.#set({ message: `手順から編集の世界を作り直した${rebuilt.note}` })
+  }
+
+  /** 読み直す (読み込みの失敗の後の「読み直す」と、trap の後)。設計図はそのまま残し、手の列から編集の世界を作り直す */
   recover(): Promise<Engine> {
     if (this.#disposed) return Promise.reject(new Error('捨てた編集の流れ'))
     this.#drop()
@@ -333,6 +393,51 @@ export class Editor {
     this.#disposed = true
     this.#generation++
     this.#drop()
+  }
+
+  /** 通った手を列に足す。列が変わったら、失敗の覚えを全部忘れる */
+  #commit(moves: readonly Move[]): void {
+    if (moves.length === 0) return
+    this.#moves = [...this.#moves, ...moves]
+    this.#failed.clear()
+  }
+
+  /**
+   * 今の Engine で、手の列から編集の世界を作り直す (古い世界は先に捨てる)。
+   * - 設計図と比べ、違えば入れ直した盤面に直して、知らせの文 (`note`) を返す (世界と設計図をずらさない。知らせるかは呼び手が決める)。
+   *   直した時は、失敗の覚えも全部忘れる (ずれた世界での断りなので)
+   * - trap: Engine を読み直し、新しい Engine で作り直す (`#lost` → `#attach`)。そこでも投げたら、`#attach` が failed で止める
+   *   (自分からは 2 回読み直さない)
+   * - trap でない例外: 編集の世界を捨てて failed。`ready()` も拒否に替える (failed の間の開始は断る)。「読み直す」で戻れる
+   */
+  #rebuild(): { ok: boolean; note: string } {
+    const engine = this.#engine
+    if (engine === null) return { ok: false, note: '' }
+    const old = this.#world
+    this.#world = null
+    try {
+      old?.dispose()
+      const built = buildWorld(engine, this.design)
+      this.#world = built.world
+      const differs = built.differs.length > 0
+      if (differs) this.#failed.clear()
+      this.#set({ board: differs ? built.board : this.#snapshot.board, status: built.status })
+      return { ok: true, note: differs ? `。入れ直した盤面が、${differsLabel(built.differs)}ので、設計図を直した` : '' }
+    } catch (e) {
+      if (e instanceof EngineStoppedError) {
+        this.#lost(e, '手順から編集の世界を作り直す途中で wasm の中の trap が起きた。エンジンを読み直す')
+        return { ok: false, note: '' }
+      }
+      this.#generation++
+      this.#drop()
+      this.#failure = 'world'
+      const rejected = Promise.reject<Engine>(e)
+      // 待つ人がいない時の reject を、取り残さない (失敗は状態の行に出している)
+      rejected.catch(() => {})
+      this.#ready = rejected
+      this.#set({ engine: 'failed', states: null, message: `編集の世界を作れない: ${(e as Error).message}` })
+      return { ok: false, note: '' }
+    }
   }
 
   /**
@@ -364,35 +469,34 @@ export class Editor {
   }
 
   /**
-   * 編集の世界を作り、床と設計図を settled で読み込む。読み込んだ変化は読み切って捨てる (設計図はもう同じ)。
-   * どこで投げても (引けない名前・盤面の崩れ・世界を作れない・読み込めない・trap)、作った世界は捨て、failed と理由を出して投げる
+   * 編集の世界を、手の列から作る (`buildWorld`。初めは列が空なので、床を読むだけ)。入れ直した盤面が設計図と違えば、設計図を直して知らせる。
+   * どこで投げても (引けない名前・盤面の崩れ・世界を作れない・読み込めない・trap)、作った世界は捨ててあり、failed と理由を出して投げる
+   * (ここでは読み直さない。trap の後の読み直しがまた trap しても、繰り返さない)
    */
   #attach(engine: Engine): void {
-    let world: RustWorld | null = null
-    let status: number
+    let built: ReturnType<typeof buildWorld>
     try {
-      const { cells, unknown } = toEngineCells(engine.states, cellsToLoad(this.#snapshot.board))
-      if (unknown.length > 0) throw new Error(`状態表に無いブロックがある: ${unknown.join(', ')}`)
-      world = engine.createWorld()
-      status = world.load(cells, 'settled')
-      readChanges(world, engine.states)
+      built = buildWorld(engine, this.design)
     } catch (e) {
-      world?.dispose()
       this.#failure = 'world'
       this.#set({ engine: 'failed', states: null, message: `編集の世界を作れない: ${(e as Error).message}` })
       throw e
     }
     this.#engine = engine
-    this.#world = world
+    this.#world = built.world
+    const differs = built.differs.length > 0
+    if (differs) this.#failed.clear()
+    const note = differs ? `。手順を入れ直した盤面が、${differsLabel(built.differs)}ので、設計図を直した` : ''
     this.#set({
       engine: 'ready',
       states: engine.states,
-      status,
-      message: status !== 0 ? `読み込みで状態コード: ${statusMessage(status)}` : '準備ができた。左クリックで置く・右クリックで消す',
+      board: differs ? built.board : this.#snapshot.board,
+      status: built.status,
+      message: (built.status !== 0 ? `読み込みで状態コード: ${statusMessage(built.status)}` : '準備ができた。左クリックで置く・右クリックで消す') + note,
     })
   }
 
-  /** trap を受けた: この Engine はもう使えない。読み直して、設計図から編集の世界を作り直す */
+  /** trap を受けた: この Engine はもう使えない。読み直して、手の列から編集の世界を作り直す */
   #lost(e: EngineStoppedError, message: string): void {
     this.recover().catch(() => {})
     this.#set({ message: `${message} (${e.message})` })

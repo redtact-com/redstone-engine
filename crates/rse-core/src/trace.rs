@@ -5,8 +5,8 @@
 //!
 //! # 記録する事象
 //!
-//! 19 §4.4 の 4 種のうち、今ある 3 種と、入力。どれも、**受け手の口を呼ぶ直前**に 1 件を記録する
-//! (積んだ時ではない)。受け手の口が中で積んだ物は、その後ろに並ぶ。だから列の順は、実行した順そのものになる。
+//! 19 §4.4 の 4 種のうち、今ある 3 種と、入力と、積んだ予約。積んだ予約 (`sched`) のほかは、**受け手の口を呼ぶ直前**に
+//! 1 件を記録する (積んだ時ではない)。受け手の口が中で積んだ物は、その後ろに並ぶ。だから列の順は、実行した順そのものになる。
 //!
 //! | 種類 | 記録する所 | 持つ物 |
 //! |---|---|---|
@@ -16,6 +16,8 @@
 //! | CU (`cu`) | 更新器が受け手 (コンパレーター) の近隣更新の口を呼ぶ直前 (V04 §4.8) | 受け手の位置と状態・送り元のブロック・ピストンで動いたか |
 //! | 予約 tick (`tick`) | L6 の配送で、種類が合って予約 tick の口を呼ぶ直前 (V02 §4.6) | 位置・状態 (ブロックはその種類)・優先度 |
 //! | ブロックイベント (`event`) | L10 の配送で、種類が合ってブロックイベントの口を呼ぶ直前 (V03 §4.3) | 位置・状態・A・B・処理の関数の戻り値 |
+//! | 積んだ予約 (`sched`) | 予約を積んだ時 ([`Level::schedule_tick`]。V02 §4.1) | 位置・種類 (ブロック)・遅延・優先度・入ったか (偽は重複で捨てた。V02 §4.2) |
+//! | BE の tick (`be`) | 出す所はまだ無い (席だけ) | 出す所と一緒に決める |
 //!
 //! - 状態は、受け手の口に渡す物である。NC と SU と予約 tick とブロックイベントは、呼ぶ時点の世界の状態。
 //!   CU は、積んだ時点の状態 (V04 §5.6)。SU の送り元の状態も、積んだ時点の物 (V04 §5.5)。
@@ -25,8 +27,18 @@
 //! - 受け手を呼ばない物は記録しない: フラグ 128 で捨てた SU (V04 §4.6 の 2)・種類が合わずに空振りした予約 tick と
 //!   ブロックイベント (V02 §4.6・V03 §4.3)・上限で捨てた更新 (V04 §4.3。状態コード CHAIN_LIMIT が立つ)。
 //! - 書き込みの中のフック (設置・撤去・間接の SU) と、信号の問い合わせは記録しない。19 §4.4 の列に無く、
-//!   どれも書き込みと受け手の口の中で決まった順に走る。書き込みの結果は、状態の要約 (rse-cli の golden) が見る。
-//! - BE の tick (L13) は、BE が入る段で足す (19 §4.4 の 4 種目。今の表に BE を持つブロックは無い)。
+//!   どれも書き込みと受け手の口の中で決まった順に走る。書き込みの結果は、状態の要約 ([`crate::summary`]) が見る。
+//! - 積んだ予約は、積んだ瞬間の位置に並ぶ。予約 tick の口の中 (いちばん外) で積むと、その前の書き込みの連鎖の NC と SU の後に、
+//!   NC や SU の受け手の口の中で積むと、その口の中で積んだ更新 (まだ走っていない。V04 §4.4) の前に並ぶ。
+//!   - 重複で捨てた予約も 1 件。捨てても予約順の番号を 1 つ使う (V02 §3.6)。素子が「入れ物にあるか」(hasScheduledTick。V02 §4.5) を
+//!     見てから積むかどうかの違いは、捨てた予約の有無と予約順のカウンターにしか出ない。どの位置・種類・優先度の予約が
+//!     列のどこで捨てられたかは、この事象にしか出ない。
+//!   - 発火 tick は持たない。その tick のゲーム時刻 + 遅延で出る。予約順の番号も持たない。その世界のそれまでの `sched` の件数で
+//!     出る (カウンターが 0 から始まる世界の話)。絶対の値は、状態の要約がもう見ている。
+//!   - 積んだ予約に入るのは scheduleTick の口 (V02 §4.1) で積んだ物だけ。読み込み (V02 §4.7) と /clone (V02 §4.8) の予約は、
+//!     番号をカウンターから取らないので入れない。流体の口 (カウンターを共有する。V02 §3.6) は、入る段で同じ種類に足す。
+//! - BE の tick (L13。19 §4.4 の 4 種目) は、ticker を持つ BE が入る段 (段 4) で出す。コンパレーターの BE は ticker を持たない (V07 §3.2)。
+//!   種類 ([`Kind::Be`]) だけを先に置いたのは、後で種類を足すと、golden の列が増えて全部の行が動くため。
 //! - Orientation (V04 §4.9) は持たない。既定の設定では、どの NC でも常に無しである。
 //! - 「ピストンで動いたか」は持つ。呼び元が渡す値 (V04 §3.4・§4.5) で、既定の設定でも真になりうる
 //!   (直線レールの設置フックが、真を運ぶ NC を出す。V04 §5.6・V15 §4.2 の手順 2)。今の表には真で出す素子が無いので、
@@ -54,6 +66,7 @@ use crate::input::{Input, InputSection};
 use crate::level::Level;
 use crate::rules::Rules;
 use crate::state::{BlockId, StateId};
+use crate::summary::{FNV_OFFSET, Fnv};
 use crate::ticks::TickPriority;
 use alloc::vec::Vec;
 use core::fmt;
@@ -103,6 +116,15 @@ pub enum Event {
         b: i32,
         handled: bool,
     },
+    /// 積んだ予約。`kind` は積んだ種類 (その位置の今のブロックとは限らない。V02 §3.1)、`delay` は呼び手が渡した遅延
+    /// (0 や負もそのまま。V02 §4.1)、`added` は入れ物に入ったか (偽は重複で捨てた。V02 §4.2)。
+    Sched {
+        pos: Pos,
+        kind: BlockId,
+        delay: i32,
+        priority: TickPriority,
+        added: bool,
+    },
 }
 
 /// 事象の種類。件数の並び ([`Fingerprint::counts`]) の添字は、この宣言の順。
@@ -115,16 +137,21 @@ pub enum Kind {
     Tick = 3,
     BlockEvent = 4,
     Input = 5,
+    Sched = 6,
+    /// BE の tick の席。この種類の事象はまだ無い (冒頭の注)。
+    Be = 7,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 8] = [
         Kind::Nc,
         Kind::Su,
         Kind::Cu,
         Kind::Tick,
         Kind::BlockEvent,
         Kind::Input,
+        Kind::Sched,
+        Kind::Be,
     ];
 
     /// 正規の文と、golden の列の名前。
@@ -136,6 +163,8 @@ impl Kind {
             Kind::Tick => "tick",
             Kind::BlockEvent => "event",
             Kind::Input => "input",
+            Kind::Sched => "sched",
+            Kind::Be => "be",
         }
     }
 }
@@ -149,6 +178,7 @@ impl Event {
             Event::Cu { .. } => Kind::Cu,
             Event::Tick { .. } => Kind::Tick,
             Event::BlockEvent { .. } => Kind::BlockEvent,
+            Event::Sched { .. } => Kind::Sched,
         }
     }
 }
@@ -206,7 +236,7 @@ impl fmt::Display for At {
 /// 欄の並びは [`Event`] の欄の並び。状態は blockstate の文字列、ブロックは名前で書く。
 ///
 /// 例: `A input use 0,1,0`・`A nc 1,1,0 air lever false`・`- su 1,0,0 stone up 1,1,0 air`・
-/// `- tick 3,1,0 redstone_lamp[lit=true] 0`。
+/// `- tick 3,1,0 redstone_lamp[lit=true] 0`・`A sched 4,1,0 redstone_lamp 4 0 false`。
 impl fmt::Display for Record {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let section = self.section.map_or("-", section_name);
@@ -259,23 +289,20 @@ impl fmt::Display for Record {
                 b,
                 handled,
             } => write!(f, " {} {state} {a} {b} {handled}", At(pos)),
+            Event::Sched {
+                pos,
+                kind,
+                delay,
+                priority,
+                added,
+            } => write!(
+                f,
+                " {} {} {delay} {} {added}",
+                At(pos),
+                kind.name(),
+                priority as i8
+            ),
         }
-    }
-}
-
-/// FNV-1a (64 ビット) の初めの値と掛ける数。
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
-/// 書いた字を 1 バイトずつ畳む FNV-1a。
-struct Fnv(u64);
-
-impl fmt::Write for Fnv {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        for byte in s.bytes() {
-            self.0 = (self.0 ^ byte as u64).wrapping_mul(FNV_PRIME);
-        }
-        Ok(())
     }
 }
 
@@ -411,6 +438,16 @@ mod tests {
         }
     }
 
+    fn sched(pos: Pos, kind: BlockId, delay: i32, priority: TickPriority, added: bool) -> Event {
+        Event::Sched {
+            pos,
+            kind,
+            delay,
+            priority,
+            added,
+        }
+    }
+
     fn events(lv: &Level<Probe>) -> Vec<Event> {
         lv.trace().iter().map(|r| r.event).collect()
     }
@@ -443,7 +480,7 @@ mod tests {
                 Event::Su { pos, .. } => Some(('s', pos)),
                 Event::Tick { pos, .. } => Some(('t', pos)),
                 Event::BlockEvent { pos, .. } => Some(('e', pos)),
-                Event::Input(_) => None,
+                Event::Input(_) | Event::Sched { .. } => None,
             })
             .collect()
     }
@@ -484,6 +521,7 @@ mod tests {
 
     // 受け手の口の中で積んだ NC (受け手 1 つ・状態を持たせた物)・CU は、積んだ時ではなく、実行の時に記録する。
     // 先に積んだ 6 方向の NC が全部走ってから、積んだ順に並ぶ (V04 §4.4。同じ層は先入れ先出し)。
+    // CU の状態は、積んだ時点の物 (走る時には、もうランプに替わっている)。
     #[test]
     fn queued_single_nc_and_cu_are_recorded_when_they_run() {
         let mut lv = level();
@@ -493,16 +531,19 @@ mod tests {
             Pos::new(30, 0, 0),
             Pos::new(40, 0, 0),
         );
-        for pos in [a, b, d] {
+        for pos in [a, b] {
             lv.set_state_raw(pos, lamp());
         }
+        let queued = StateId::parse("comparator[mode=subtract]").unwrap();
+        lv.set_state_raw(d, queued);
         lv.rules.on_nc.insert(
             P,
             vec![
                 Act::UpdateNeighbors(c, LAMP),
                 Act::NcWithState(lit_lamp(), a),
                 Act::Nc(b, LAMP),
-                Act::Cu(lit_lamp(), d),
+                Act::Cu(d.offset(Dir::South), STONE),
+                Act::Set(d, lamp(), UpdateFlags::SKIP_ALL_SIDEEFFECTS),
             ],
         );
         lv.neighbor_changed(P, STONE, None);
@@ -511,7 +552,7 @@ mod tests {
         expect.extend([
             nc(a, lit_lamp(), STONE),
             nc(b, lamp(), LAMP),
-            cu(d, lit_lamp(), STONE),
+            cu(d, queued, STONE),
         ]);
         assert_eq!(events(&lv), expect);
         assert_eq!(probe_receivers(&lv), trace_receivers(&lv));
@@ -596,23 +637,64 @@ mod tests {
         );
     }
 
-    // CU: 表にコンパレーターが無いので、届け先の判定 (V04 §4.8) は通せない。届ける所を、試験用の Rules (Probe) が
-    // 受け手になる位置へ向けて呼び、CU として記録することを見る。受け手の口 (NC の口) は、積んだ時の状態で呼ばれる。
+    // CU: 届け先の判定 (V04 §4.8) を通して、受け手 1 つにつき 1 件を、届いた順に記録する。直接 (北) と、導体越し (東の先) の
+    // コンパレーターに届き、南のランプと上のコンパレーターには届かない。受け手の口 (NC の口) の呼び出しと、1 対 1 で並ぶ。
     #[test]
     fn cu_records_the_receiver_and_the_source_block() {
-        let mut lv = level();
-        let target = Pos::new(5, 0, 0);
-        lv.set_state_raw(target, lamp());
-        lv.output_signal_changed(lit_lamp(), target, STONE);
-        assert_eq!(events(&lv), [cu(target, lit_lamp(), STONE)]);
-        assert_eq!(
-            lv.rules.log,
-            [Ev::NcState {
-                pos: target,
-                state: lit_lamp()
-            }]
+        let parse = |text| StateId::parse(text).unwrap();
+        let (near, beyond) = (
+            parse("comparator[facing=south]"),
+            parse("comparator[mode=subtract,powered=true]"),
         );
-        // 届け先が無ければ、何も記録しない (update.rs の試験と同じ盤面)。
+        let (north, east) = (P.offset(Dir::North), P.offset(Dir::East));
+        let mut lv = level();
+        lv.set_state_raw(north, near);
+        lv.set_state_raw(east, stone());
+        lv.set_state_raw(east.offset(Dir::East), beyond);
+        lv.set_state_raw(P.offset(Dir::South), lamp());
+        lv.set_state_raw(P.offset(Dir::Up), near);
+        lv.update_neighbour_for_output_signal(P, LAMP);
+        assert_eq!(
+            events(&lv),
+            [
+                cu(north, near, LAMP),
+                cu(east.offset(Dir::East), beyond, LAMP)
+            ]
+        );
+        assert_eq!(probe_receivers(&lv), trace_receivers(&lv));
+        // 記録は、受け手の口を呼ぶ直前。口の中で積んだ予約は、CU の後ろに並ぶ。最外でも、入れ子 (NC の中で積む) でも。
+        for nested in [false, true] {
+            let mut lv = level();
+            let start = Pos::new(0, 5, 0);
+            lv.set_state_raw(north, near);
+            lv.rules.on_nc.insert(
+                north,
+                vec![Act::Schedule(
+                    north,
+                    block::COMPARATOR,
+                    2,
+                    TickPriority::Normal,
+                )],
+            );
+            let mut expect = Vec::new();
+            if nested {
+                lv.rules.on_nc.insert(start, vec![Act::Cu(P, LAMP)]);
+                lv.neighbor_changed(start, STONE, None);
+                expect.push(nc(start, AIR, STONE));
+            } else {
+                lv.update_neighbour_for_output_signal(P, LAMP);
+            }
+            expect.push(cu(north, near, LAMP));
+            expect.push(sched(
+                north,
+                block::COMPARATOR,
+                2,
+                TickPriority::Normal,
+                true,
+            ));
+            assert_eq!(events(&lv), expect, "入れ子 {nested}");
+        }
+        // 届け先が無ければ、何も記録しない。
         let mut lv = level();
         for d in Dir::HORIZONTAL {
             lv.set_state_raw(P.offset(d), stone());
@@ -631,6 +713,8 @@ mod tests {
         lv.schedule_tick(a, LAMP, 1, TickPriority::High);
         // b にはランプがあるが、予約した種類はレバー。
         lv.schedule_tick(b, block::LEVER, 1, TickPriority::Normal);
+        // 積んだ予約の 2 件は、ここでは見ない。
+        assert_eq!(lv.take_trace().len(), 2);
         lv.tick();
         assert_eq!(
             lv.trace(),
@@ -644,6 +728,74 @@ mod tests {
             }]
         );
         assert_eq!(probe_receivers(&lv), trace_receivers(&lv));
+    }
+
+    // 積んだ予約: 積んだ瞬間の位置に並ぶ。
+    // 予約 tick の口の中 (いちばん外) では、書き込みの連鎖が終わってから次の行が走るので、NC の間に並ぶ。
+    // NC の受け手の口の中では、更新は積まれるだけなので (V04 §4.4)、先に頼んだ更新より前に並ぶ。
+    #[test]
+    fn sched_is_recorded_at_the_moment_it_is_scheduled() {
+        let (a, b) = (Pos::new(20, 0, 0), Pos::new(40, 0, 0));
+        let around = |pos: Pos| Dir::NC_ORDER.map(|d| nc(pos.offset(d), AIR, LAMP));
+        let mut lv = level();
+        lv.set_state_raw(a, lamp());
+        lv.schedule_tick(a, LAMP, 1, TickPriority::Normal);
+        lv.take_trace();
+        lv.rules.on_tick.insert(
+            a,
+            vec![
+                Act::UpdateNeighbors(a, LAMP),
+                Act::Schedule(b, LAMP, 4, TickPriority::VeryHigh),
+                Act::UpdateNeighbors(b, LAMP),
+            ],
+        );
+        lv.tick();
+        let mut expect = vec![Event::Tick {
+            pos: a,
+            state: lamp(),
+            priority: TickPriority::Normal,
+        }];
+        expect.extend(around(a));
+        expect.push(sched(b, LAMP, 4, TickPriority::VeryHigh, true));
+        expect.extend(around(b));
+        assert_eq!(events(&lv), expect);
+
+        let mut lv = level();
+        lv.rules.on_nc.insert(
+            P,
+            vec![
+                Act::UpdateNeighbors(a, LAMP),
+                Act::Schedule(b, LAMP, 4, TickPriority::Normal),
+            ],
+        );
+        lv.neighbor_changed(P, STONE, None);
+        let mut expect = vec![
+            nc(P, AIR, STONE),
+            sched(b, LAMP, 4, TickPriority::Normal, true),
+        ];
+        expect.extend(around(a));
+        assert_eq!(events(&lv), expect);
+    }
+
+    // 積んだ予約: 重複で捨てた物も 1 件で、予約順のカウンターを 1 つ進める (V02 §3.6)。欄は呼び手が渡した物
+    // (遅延は 0 や負もそのまま。種類は、その位置の今のブロックでなくてよい)。
+    #[test]
+    fn sched_records_dropped_duplicates_too() {
+        let mut lv = level();
+        // 発火 tick (ゲーム時刻 + 遅延) と遅延が違う値になるように、1 tick 進めておく。
+        lv.tick();
+        assert!(lv.schedule_tick(P, LAMP, 3, TickPriority::Normal));
+        assert!(!lv.schedule_tick(P, LAMP, -1, TickPriority::ExtremelyHigh));
+        assert!(lv.schedule_tick(P, block::LEVER, 0, TickPriority::Low));
+        assert_eq!(
+            events(&lv),
+            [
+                sched(P, LAMP, 3, TickPriority::Normal, true),
+                sched(P, LAMP, -1, TickPriority::ExtremelyHigh, false),
+                sched(P, block::LEVER, 0, TickPriority::Low, true),
+            ]
+        );
+        assert_eq!(lv.sub_tick(), 3);
     }
 
     // ブロックイベント: 配った物を、位置・状態・A・B と、処理の関数の戻り値で記録する。空振りは記録しない。
@@ -699,7 +851,7 @@ mod tests {
         lv.input(C, setblock);
         lv.input(B5, Input::Use { pos: lever });
         let records = lv.take_trace();
-        assert_eq!(records.len(), 1 + 6 + 1 + 1);
+        assert_eq!(records.len(), 1 + 6 + 1 + 1 + 1);
         assert_eq!(
             records[0],
             Record {
@@ -707,9 +859,13 @@ mod tests {
                 event: Event::Input(Input::Use { pos: lever })
             }
         );
-        assert!(records[1..7].iter().all(|r| r.section == Some(A)));
+        assert!(records[1..8].iter().all(|r| r.section == Some(A)));
         assert_eq!(
-            records[7],
+            records[7].event,
+            sched(lever, block::LEVER, 1, TickPriority::Normal, true)
+        );
+        assert_eq!(
+            records[8],
             Record {
                 section: Some(C),
                 event: Event::Input(setblock)
@@ -717,7 +873,7 @@ mod tests {
         );
         // 2 回目の「使う」は、仕込みを使い切ったので何もしない。それでも入力の事象は残る。
         assert_eq!(
-            records[8],
+            records[9],
             Record {
                 section: Some(B5),
                 event: Event::Input(Input::Use { pos: lever })
@@ -832,6 +988,7 @@ mod tests {
                 b: 7,
                 handled: false,
             }),
+            none(sched(at, LAMP, -4, TickPriority::High, false)),
         ];
         assert_eq!(
             lines(&records),
@@ -844,6 +1001,7 @@ mod tests {
                 "- cu 1,-2,3 redstone_lamp[lit=true] stone false",
                 "- tick 1,-2,3 redstone_lamp[lit=false] -2",
                 "- event 1,-2,3 redstone_lamp[lit=false] -1 7 false",
+                "- sched 1,-2,3 redstone_lamp -4 -1 false",
             ]
         );
     }
@@ -859,7 +1017,7 @@ mod tests {
             Fingerprint::of(&[]),
             Fingerprint {
                 hash: FNV_OFFSET,
-                counts: [0; 6]
+                counts: [0; 8]
             }
         );
     }
@@ -870,15 +1028,17 @@ mod tests {
         let mut lv = level();
         let target = Pos::new(9, 0, 0);
         lv.set_state_raw(target, lamp());
+        lv.set_state_raw(target.offset(Dir::East), block::COMPARATOR.default_state());
         lv.input(A, Input::Use { pos: P });
         lv.update_neighbors_at(P, STONE, None);
         lv.set_block(P, stone(), UpdateFlags::CLIENTS);
-        lv.output_signal_changed(lit_lamp(), target, STONE);
+        lv.update_neighbour_for_output_signal(target, LAMP);
         lv.schedule_tick(target, LAMP, 1, TickPriority::Normal);
         lv.block_event(target, LAMP, 0, 0);
         lv.tick();
         let print = Fingerprint::of(lv.trace());
-        assert_eq!(print.counts, [6, 6, 1, 1, 1, 1]);
+        // 予約を 1 件積んだので sched が 1。be を出す所はまだ無い。
+        assert_eq!(print.counts, [6, 6, 1, 1, 1, 1, 1, 0]);
         for kind in Kind::ALL {
             let n = lv.trace().iter().filter(|r| r.event.kind() == kind).count();
             assert_eq!(print.count(kind) as usize, n, "{}", kind.name());

@@ -142,7 +142,7 @@ pub mod wire_connect {
 
 /// 振る舞いの種類。素子の関数は、これを match して振り分ける (19 §2.4・docs/architecture.md §3)。
 ///
-/// 種類は全部ここに席として置く。族の crate が無い種類は、rse-engine が UNIMPLEMENTED を返す。
+/// 種類は全部ここに席として置く。腕の無い種類は、rse-engine が UNIMPLEMENTED を返す。
 /// 並びは 19 §2.4 のモジュールの表 (メモの番号) に合わせた。素子の族を足す PR で、足りない種類を足す。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -423,7 +423,7 @@ pub struct BlockId(pub u16);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct StateId(pub u16);
 
-/// 表のブロックの BlockId (縦切りの 5 種と、リピーター・ボタン 2 種)。
+/// 表のブロックの BlockId (縦切りの 5 種と、リピーター・ボタン 2 種・コンパレーター)。
 pub mod block {
     use super::BlockId;
     pub const AIR: BlockId = BlockId(0);
@@ -434,6 +434,7 @@ pub mod block {
     pub const REPEATER: BlockId = BlockId(5);
     pub const STONE_BUTTON: BlockId = BlockId(6);
     pub const OAK_BUTTON: BlockId = BlockId(7);
+    pub const COMPARATOR: BlockId = BlockId(8);
 }
 
 impl BlockId {
@@ -672,7 +673,8 @@ mod tests {
                 "redstone_lamp",
                 "repeater",
                 "stone_button",
-                "oak_button"
+                "oak_button",
+                "comparator"
             ]
         );
         assert_eq!(block::AIR.name(), "air");
@@ -683,6 +685,7 @@ mod tests {
         assert_eq!(block::REPEATER.name(), "repeater");
         assert_eq!(block::STONE_BUTTON.name(), "stone_button");
         assert_eq!(block::OAK_BUTTON.name(), "oak_button");
+        assert_eq!(block::COMPARATOR.name(), "comparator");
         assert_eq!(StateId::AIR, block::AIR.default_state());
     }
 
@@ -697,7 +700,29 @@ mod tests {
         assert_eq!(block::REPEATER.state_count(), 64);
         assert_eq!(block::STONE_BUTTON.state_count(), 24);
         assert_eq!(block::OAK_BUTTON.state_count(), 24);
-        assert_eq!(STATE_COUNT, 1 + 1 + 24 + 1296 + 2 + 64 + 24 + 24);
+        assert_eq!(block::COMPARATOR.state_count(), 16);
+        assert_eq!(STATE_COUNT, 1 + 1 + 24 + 1296 + 2 + 64 + 24 + 24 + 16);
+    }
+
+    // 番号は表の並びで決まる。行は末尾に足すので、前の行の番号は動かない (19 §3.1)。
+    #[test]
+    fn earlier_rows_keep_their_numbers() {
+        let first = |b: BlockId| b.first_state().0;
+        assert_eq!(
+            [
+                block::AIR,
+                block::STONE,
+                block::LEVER,
+                block::REDSTONE_WIRE,
+                block::REDSTONE_LAMP,
+                block::REPEATER,
+                block::STONE_BUTTON,
+                block::OAK_BUTTON,
+                block::COMPARATOR
+            ]
+            .map(first),
+            [0, 1, 2, 26, 1322, 1324, 1388, 1412, 1436]
+        );
     }
 
     // 表の書き方の決まり: プロパティは名前の辞書順で、既定の値は範囲の内 (V05 §3.3 の 1)。
@@ -825,6 +850,45 @@ mod tests {
         assert_eq!(repeater.behavior(), Behavior::Repeater);
     }
 
+    // コンパレーターの行 (V07 §3.1・V05 §3.4): プロパティは名前順に facing・mode・powered で 16 状態。
+    // 既定は north・compare・false。添字は 0×4 + 0×2 + 1 = 1。
+    #[test]
+    fn comparator_row_matches_notes() {
+        let comparator = block::COMPARATOR;
+        let props: Vec<&str> = comparator.def().props.iter().map(|p| p.name).collect();
+        assert_eq!(props, ["facing", "mode", "powered"]);
+        assert_eq!(
+            comparator.default_state().to_string(),
+            "comparator[facing=north,mode=compare,powered=false]"
+        );
+        assert_eq!(comparator.default_state().index_in_block(), 1);
+        // 16 状態の並び。名前が最後の powered が一番速く回る。水平の向きの値の並びは 北・南・西・東、真偽は true が先 (V05 §3.2)。
+        let mut expect = Vec::new();
+        for facing in ["north", "south", "west", "east"] {
+            for mode in ["compare", "subtract"] {
+                for powered in ["true", "false"] {
+                    expect.push(format!(
+                        "comparator[facing={facing},mode={mode},powered={powered}]"
+                    ));
+                }
+            }
+        }
+        let names: Vec<String> = (0..comparator.state_count())
+            .map(|i| StateId(comparator.first_state().0 + i).to_string())
+            .collect();
+        assert_eq!(names, expect);
+        // モードの切り替えは 比較 → 減算 → 比較 (V05 §3.2 の cycle)。
+        let mode = comparator.prop("mode").unwrap();
+        let mut state = comparator.default_state();
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            seen.push(state.value_name(mode));
+            state = state.cycle(mode);
+        }
+        assert_eq!(seen, ["compare", "subtract", "compare"]);
+        assert_eq!(comparator.behavior(), Behavior::Comparator);
+    }
+
     // 全状態で、値を読む → 同じ値で作り直す、が元に戻る。差し替えはその桁だけを変える。
     #[test]
     fn digits_round_trip_for_every_state() {
@@ -876,7 +940,11 @@ mod tests {
 
     #[test]
     fn parse_rejects_unknown() {
-        assert_eq!(StateId::parse("comparator"), Err(ParseError::UnknownBlock));
+        // 実機に無い名前。素子や材料の行が増えても、表に入らない。
+        assert_eq!(
+            StateId::parse("no_such_block"),
+            Err(ParseError::UnknownBlock)
+        );
         assert_eq!(
             StateId::parse("redstone_lamp[power=1]"),
             Err(ParseError::UnknownProperty)
@@ -945,6 +1013,24 @@ mod tests {
         }
     }
 
+    // コンパレーターの 16 状態の性質は、信号源 (powered によらない。V07 §4.1) と BE (V07 §3.2) だけ。当たり判定は薄い板なので
+    // 非導体で、legacy solid も偽 (V05 §4.4.1・§4.7.2)。置き換えられず、アナログ出力も持たない。
+    // 今の表で BE を持つのはコンパレーターだけ。
+    #[test]
+    fn comparator_flags_match_notes() {
+        let mut seen = 0;
+        for s in 0..STATE_COUNT as u16 {
+            let state = StateId(s);
+            let hit = state.block() == block::COMPARATOR;
+            assert_eq!(state.has(flag::HAS_BE), hit, "{state}");
+            if hit {
+                assert_eq!(state.flags(), flag::SIGNAL_SOURCE | flag::HAS_BE, "{state}");
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 16);
+    }
+
     // 一覧は 1 ビットずつで、番号の順に隙間なく並ぶ。表のどの状態の性質も、一覧のビットだけでできている。
     #[test]
     fn flag_list_covers_every_bit() {
@@ -959,7 +1045,7 @@ mod tests {
     // 面の支え (V05 §4.7.5 の「縦切りの 5 種の値」)。
     // 石とランプは 6 面 × 3 種とも真。空気・レバー (24 状態)・ダスト (1296 状態)・ボタン (24 状態 × 2 種) は 18 個とも偽
     // (ボタンは当たり判定が無い。V09 §3.6)。
-    // リピーター (64 状態) は、どの状態でも、下面の 3 種だけが真 (V07 §3.4)。
+    // リピーター (64 状態) とコンパレーター (16 状態) は、どの状態でも、下面の 3 種だけが真 (V07 §3.4)。
     #[test]
     fn face_support_of_blocks() {
         for s in 0..STATE_COUNT as u16 {
@@ -968,7 +1054,7 @@ mod tests {
             for dir in Dir::ALL {
                 let expect = match block {
                     block::STONE | block::REDSTONE_LAMP => true,
-                    block::REPEATER => dir == Dir::Down,
+                    block::REPEATER | block::COMPARATOR => dir == Dir::Down,
                     _ => false,
                 };
                 for kind in [SupportType::Full, SupportType::Center, SupportType::Rigid] {
@@ -1067,8 +1153,9 @@ mod tests {
         assert!(FacingDigit::of(block::REDSTONE_WIRE.def()).is_none());
     }
 
-    // 規則が既定か「いつも」の行 (縦切りの 5 種とボタン 2 種) の接続先は、列にする前の式のまま (V06 §4.1): ダストはいつも真。
-    // ほかは、信号源の印を持ち、向きがある時だけ真。レバーとボタンは 6 方向とも真で (V09 §3.6)、空気・石・ランプはどれも偽。
+    // 規則が既定か「いつも」の行 (縦切りの 5 種・ボタン 2 種・コンパレーター) の接続先は、列にする前の式のまま (V06 §4.1):
+    // ダストはいつも真。ほかは、信号源の印を持ち、向きがある時だけ真。レバーとボタンとコンパレーターは 6 方向とも真で
+    // (V09 §3.6・V07 §4.16)、空気・石・ランプはどれも偽。
     // 向きを見る規則の行 (リピーター・オブザーバー) は、この式に当たらないので外す。
     #[test]
     fn source_and_always_rules_keep_the_plain_formula() {
@@ -1101,7 +1188,8 @@ mod tests {
                 block::REDSTONE_WIRE,
                 block::REDSTONE_LAMP,
                 block::STONE_BUTTON,
-                block::OAK_BUTTON
+                block::OAK_BUTTON,
+                block::COMPARATOR
             ]
         );
         assert!(!block::LEVER.default_state().connects_to_wire(None));
@@ -1141,6 +1229,21 @@ mod tests {
             seen += 1;
         }
         assert_eq!(seen, 64);
+    }
+
+    // コンパレーターの 16 状態のどれでも、向きがあれば接続し (ダストが問う水平 4 面とも)、向き無し (斜めの相手) には接続しない
+    // (V06 §4.1・V07 §4.16)。facing・mode・powered は効かない。
+    #[test]
+    fn comparator_connects_to_wire_on_every_side() {
+        let comparator = block::COMPARATOR;
+        for i in 0..comparator.state_count() {
+            let state = StateId(comparator.first_state().0 + i);
+            for dir in Dir::HORIZONTAL {
+                assert!(state.connects_to_wire(Some(dir)), "{state} {dir:?}");
+            }
+            assert!(!state.connects_to_wire(None), "{state}");
+        }
+        assert_eq!(comparator.state_count(), 16);
     }
 
     #[test]

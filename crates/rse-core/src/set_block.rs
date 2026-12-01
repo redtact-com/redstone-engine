@@ -101,6 +101,9 @@ impl<R: Rules> Level<R> {
             return true;
         }
         // 手順 8: NC。送り元は古いブロック (V04 §5.4)。続けて CU。送り元は新しいブロック。
+        // 最外では、NC の連鎖を回し切ってから CU を積む。その間に `pos` が別のブロックになっていても、CU を出すかと
+        // 送り元は、書いた状態で決め、世界を読み直さない (V04 §4.8 の CU の送り元)。読み直すのは、NC の前の 1 回
+        // (手順 5) だけである。
         if flags.has(UpdateFlags::NEIGHBORS) {
             self.update_neighbors_at(pos, old.block(), None);
             if state.has(flag::ANALOG_OUTPUT) {
@@ -140,7 +143,9 @@ impl<R: Rules> Level<R> {
         }
         let block_changed = old.block() != state.block();
         let moved = flags.has(UpdateFlags::MOVE_BY_PISTON);
-        // 手順 6・10: BlockEntity の撤去と作成。表はまだ無い (席)。
+        // 手順 6・10: BlockEntity の撤去と作成。BE の表はまだ無いので、席だけを置く。古い状態か新しい状態が BE を持つなら、
+        // フラグにも、素子の腕があるかにも依らずに立てる。今の状態表で当たるのはコンパレーターだけ。
+        // 段 3 の PR 9 (#45) が、BE の表を入れて、ここを実物に替える。
         if old.has(flag::HAS_BE) || state.has(flag::HAS_BE) {
             self.raise(Status::UNIMPLEMENTED);
         }
@@ -315,6 +320,14 @@ mod tests {
     fn count_nc(log: &[Ev]) -> usize {
         log.iter().filter(|e| matches!(e, Ev::Nc { .. })).count()
     }
+    /// 近隣更新の口に届いた物 (NC と CU) のうち、受け手が `at` の物。
+    fn received(log: &[Ev], at: Pos) -> Vec<Ev> {
+        let here = |e: &&Ev| match e {
+            Ev::Nc { pos, .. } | Ev::NcState { pos, .. } => *pos == at,
+            _ => false,
+        };
+        log.iter().filter(here).copied().collect()
+    }
     fn count_su(log: &[Ev]) -> usize {
         log.iter().filter(|e| matches!(e, Ev::Su { .. })).count()
     }
@@ -463,6 +476,118 @@ mod tests {
         assert!(lv.destroy_block(P, true, 512));
         assert_eq!(lv.get_state(P), StateId::AIR);
         assert_eq!(hooks(&lv.rules.log), ["remove", "place"]);
+    }
+
+    // BE の席 (手順 6・10): 古い状態か新しい状態が BE を持つ、変わった書き込みだけが UNIMPLEMENTED を立てる。フラグには依らない
+    // (816 はフックも SU も飛ばすので、立てるのは席だけ)。試験用の Rules は状態コードを立てない。
+    #[test]
+    fn be_seat_raises_unimplemented_for_any_flags() {
+        let comparator = block::COMPARATOR.default_state();
+        let powered = StateId::parse("comparator[powered=true]").unwrap();
+        let stone = block::STONE.default_state();
+        let lamp = block::REDSTONE_LAMP.default_state();
+        for flags in [
+            UpdateFlags::ALL,
+            UpdateFlags::ALL | UpdateFlags::MOVE_BY_PISTON,
+            UpdateFlags::CLIENTS,
+            UpdateFlags::SKIP_ALL_SIDEEFFECTS,
+        ] {
+            let mut lv = level();
+            let mut raised = |state: StateId| {
+                lv.set_block(P, state, flags);
+                assert_eq!(lv.get_state(P), state);
+                lv.take_status()
+            };
+            for (state, expect) in [
+                (comparator, Status::UNIMPLEMENTED),
+                // 同じ種類で、プロパティだけ。
+                (powered, Status::UNIMPLEMENTED),
+                // 同じ状態 (書かない)。
+                (powered, Status::OK),
+                (stone, Status::UNIMPLEMENTED),
+                (lamp, Status::OK),
+                (comparator, Status::UNIMPLEMENTED),
+                (StateId::AIR, Status::UNIMPLEMENTED),
+                (stone, Status::OK),
+            ] {
+                assert_eq!(raised(state), expect, "{state} フラグ {}", flags.0);
+            }
+        }
+    }
+
+    // 手順 8 の CU を出すのは、新しい状態がアナログ出力を持つ時だけ (V04 §4.1)。持たない状態の書き込みでは、隣のコンパレーターに
+    // 届くのは書き込みの NC の 1 件 (送り元は古いブロック) だけで、石越しのコンパレーターには 1 件も届かない。
+    // アナログ出力を持つ状態の書き込みは、その行が表に入る時に足す (段 3 の PR 20)。
+    #[test]
+    fn a_write_without_analog_output_sends_no_cu() {
+        let comparator = block::COMPARATOR.default_state();
+        let (east, behind) = (P.offset(East), P.offset(North).offset(North));
+        let (mut conductors, mut sources, mut with_be) = (0, 0, 0);
+        for s in 0..crate::state::STATE_COUNT as u16 {
+            let state = StateId(s);
+            if state.is_air() || state.has(flag::ANALOG_OUTPUT) {
+                continue;
+            }
+            let mut lv = level();
+            lv.set_state_raw(east, comparator);
+            lv.set_state_raw(P.offset(North), block::STONE.default_state());
+            lv.set_state_raw(behind, comparator);
+            assert!(lv.set_block(P, state, UpdateFlags::ALL), "{state}");
+            let log = &lv.rules.log;
+            assert_eq!(received(log, east), [nc(east, block::AIR)], "{state}");
+            assert_eq!(received(log, behind), [], "{state}");
+            conductors += usize::from(state.is_conductor());
+            sources += usize::from(state.has(flag::SIGNAL_SOURCE));
+            with_be += usize::from(state.has(flag::HAS_BE));
+        }
+        // 印で出し分ける誤りを見分けられる状態が、どれも 1 つはあった。
+        assert!(conductors > 0 && sources > 0 && with_be > 0);
+    }
+
+    // 上と同じことを、古い状態とフラグを替えて見る。手順 8 の CU は、新しい状態だけで決まる (V04 §4.1)。古い状態が何でも
+    // (同じ種類のプロパティだけの書き込み・空気を書く破壊も)、フラグが何でも、アナログ出力を持たない状態の書き込みでは出ない。
+    // 消した時の CU は撤去フックが出す物で、手順 8 からは出ない。東の隣に届くのは、フラグ 1 がある時の書き込みの NC の 1 件だけ。
+    #[test]
+    fn a_rewrite_without_analog_output_sends_no_cu() {
+        let states = [
+            "air",
+            "stone",
+            "redstone_lamp",
+            "redstone_lamp[lit=true]",
+            "lever",
+            "redstone_wire",
+            "redstone_wire[power=15]",
+            "repeater",
+            "comparator",
+            "comparator[powered=true]",
+        ]
+        .map(|text| StateId::parse(text).unwrap());
+        let comparator = block::COMPARATOR.default_state();
+        let (east, behind) = (P.offset(East), P.offset(North).offset(North));
+        for old in states {
+            for state in states.into_iter().filter(|state| *state != old) {
+                for flags in [
+                    UpdateFlags::ALL,
+                    UpdateFlags::ALL | UpdateFlags::MOVE_BY_PISTON,
+                    UpdateFlags::CLIENTS,
+                    UpdateFlags::SKIP_ALL_SIDEEFFECTS,
+                ] {
+                    let case = format!("{old} → {state} フラグ {}", flags.0);
+                    let mut lv = level();
+                    lv.set_state_raw(P, old);
+                    lv.set_state_raw(east, comparator);
+                    lv.set_state_raw(P.offset(North), block::STONE.default_state());
+                    lv.set_state_raw(behind, comparator);
+                    assert!(lv.set_block(P, state, flags), "{case}");
+                    let mut expect = Vec::new();
+                    if flags.has(UpdateFlags::NEIGHBORS) {
+                        expect.push(nc(east, old.block()));
+                    }
+                    assert_eq!(received(&lv.rules.log, east), expect, "{case}");
+                    assert_eq!(received(&lv.rules.log, behind), [], "{case}");
+                }
+            }
+        }
     }
 
     // 正味の変化が書き出しに出る (19 §3.8)。

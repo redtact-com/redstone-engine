@@ -1,5 +1,5 @@
 /**
- * エンジン (engine-js) と盤面 (board) の橋渡し。編集の流れ (editor.ts) と再生器 (player.ts) が使う。React を知らない。
+ * エンジン (engine-js) と盤面 (board) の橋渡し。設計図 (design.ts)・編集の流れ (editor.ts)・再生器 (player.ts) が使う。React を知らない。
  *
  * - 依存は engine-js と board だけ (view-3d・React・deepslate を読まない。試験が見張る)。押せる物の判定 (`pickRoleOf`) は
  *   描く側の `pickRoleFrom` を使うので、画面 (App.tsx) に置いた
@@ -24,7 +24,7 @@ export interface EngineSource {
  * 盤面に出るブロックの名前 (描く側の資源を、エンジンを待たずに先に作る。view-3d の `preloadNames`)。
  * 状態表の blocks から air を除いた物と同じ (試験が見る)。状態表に行を足したら、ここも足す
  */
-export const PRELOAD_NAMES: readonly string[] = Object.freeze(['lever', 'oak_button', 'redstone_lamp', 'redstone_wire', 'repeater', 'stone', 'stone_button'])
+export const PRELOAD_NAMES: readonly string[] = Object.freeze(['comparator', 'lever', 'oak_button', 'redstone_lamp', 'redstone_wire', 'repeater', 'stone', 'stone_button'])
 
 /** 変化の窓を読み切る。窓口をほかに呼ぶ前に、ここで全部を文字列のマスにする */
 export function readChanges(world: RustWorld, states: StateTable): CellChange[] {

@@ -95,6 +95,8 @@ impl<R: Rules> Level<R> {
     }
 
     /// 凍結中の 1 tick (V01 §4.8)。ゲーム時刻は進まず、予約 tick もブロックイベントも走らない。
+    /// UNVERIFIED(V03-§4.2): 溜まったブロックイベントが、動いた最初の tick に、積んだ順で全部回ることは、読みどおりにした
+    /// (プローブ P6。台帳は conformance/pending-probes.json)。
     pub fn tick_frozen(&mut self) -> Status {
         for phase in PHASES {
             match phase.when_frozen() {

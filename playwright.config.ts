@@ -6,7 +6,8 @@ import { defineConfig, devices } from '@playwright/test'
  *
  * - WebGL は SwiftShader で描く (起動の引数の 5 つ。redstone-sim と同じ)
  * - **手元の外への取得を全部塞ぐ** (`--host-resolver-rules`。127.0.0.1 のほかの名前は引けない)。全部の test に効く。
- *   テクスチャの取得先に左右されず、いつも簡易表示 (単色) で描く。盤面の状態はテスト用の窓口 (apps/web/src/testHook.ts) から読み、
+ *   テクスチャの取得先に左右されず、簡易表示 (単色) で描く (3D の当たりの 1 本だけは、描く側の JSON の取得に試験用の形を答えて、
+ *   形のある絵で描く)。盤面の状態はテスト用の窓口 (apps/web/src/testHook.ts) から読み、
  *   画面の確かめは描けたかどうかだけにする (PR #2 の「3D に伴う決まり」)
  * - baseURL も 127.0.0.1 にする (塞ぐ規則が除くのは 127.0.0.1 だけ)。ポートは E2E_PORT (既定 4330。redstone-sim の e2e の 4320 と別)
  * - 前に立てたサーバは使わない (reuseExistingServer は常に false)。手元の古い束で回さないため

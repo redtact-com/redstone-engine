@@ -1,4 +1,4 @@
-//! 手で書いた状態表 (縦切りの 5 種と、リピーター・ボタン 2 種)。
+//! 手で書いた状態表 (縦切りの 5 種と、リピーター・ボタン 2 種・コンパレーター)。
 //!
 //! 後の PR で、生成器 (19 §3.1 の「生成の手順」) の出力に置き換える。表の形 ([`BlockDef`]) は、欄を足す時の
 //! ほかは変えない。足した欄は 1 つで、ダストの接続先の規則 (`wire`。#32) である。
@@ -11,7 +11,7 @@
 //! - 面の支えは、縦切りの 5 種は V05 §4.7.5 の表のとおり (石とランプは 6 面 × 3 種とも支え、空気・レバー・ダストは支えない)。
 //!   ボタンは、その表に無い。当たり判定が無い (V09 §3.6) ので、同じ節の求め方 (支えの形は当たり判定の形で、空なら
 //!   どの面も空) で、18 個とも偽になる。
-//!   リピーターの値は V07 §3.4 の表のとおり (下の `REPEATER_SUPPORT`)。
+//!   リピーターとコンパレーターの値は V07 §3.4 の表のとおり (下の `DIODE_SUPPORT`)。
 //! - ダストの接続先の規則は V06 §4.1 の表のとおり。上書きを持つのはダスト・リピーター・オブザーバーだけで、
 //!   ほかは既定 (信号源なら、向きのある問い合わせに真)。
 
@@ -28,6 +28,8 @@ const ATTACH_FACE: &[&str] = &["floor", "wall", "ceiling"];
 const HORIZONTAL_FACING: &[&str] = &["north", "south", "west", "east"];
 /// リピーターの遅延 (V07 §3.1)。
 const DELAY: &[&str] = &["1", "2", "3", "4"];
+/// コンパレーターのモード (V07 §3.1)。
+const MODE: &[&str] = &["compare", "subtract"];
 
 /// 面に付く入力の素子 (レバーとボタン) のプロパティ。名前順に face・facing・powered (V09 §3.1)。
 /// 2 つの素子で添字が同じことを、族の共通の関数 (rse-blocks-redstone の attached) が前提にする。
@@ -49,8 +51,8 @@ const ATTACHED_SWITCH: &[PropDef] = &[
 /// 当たり判定がちょうど 1 ブロックの、ふつうの立方体。既定の導体の判定で導体になる (V05 §4.4.1)。
 const FULL_CUBE: u16 = flag::CONDUCTOR | flag::FULL_COLLISION | flag::SOLID;
 
-/// リピーターの面の支え (V07 §3.4・V05 §4.7.5): 下面だけが 3 種とも支え、上面と側面の 4 つは支えない。
-/// facing・delay・locked・powered のどれでも変わらない (64 状態とも同じ。V07 §3.4)。
+/// ダイオード (リピーターとコンパレーター) の面の支え (V07 §3.4・V05 §4.7.5): 下面だけが 3 種とも支え、上面と側面の 4 つは
+/// 支えない。2 つとも同じ値で、どの状態でも変わらない (リピーターの 64 状態・コンパレーターの 16 状態。V07 §3.4)。
 ///
 /// 値の出どころは、状態によらず 1 つの当たり判定の形 (16 × 2 × 16 の板。V07 §3.3) である。支えの形は、それと同じ板になる。
 /// - 下面: 板が底の境界に全面で接するので、面の形は全面。FULL・CENTER・RIGID とも真。
@@ -58,15 +60,15 @@ const FULL_CUBE: u16 = flag::CONDUCTOR | flag::FULL_COLLISION | flag::SOLID;
 /// - 側面: 面の形は、下から高さ 2 の帯。全面でない (FULL と RIGID が偽) し、y = 10 に届かない (CENTER が偽)。V05 §4.7.5 の手順 3。
 ///
 /// 今の表でこの値を読むのは、ダストの足元と上り (上面と側面の FULL)・レバーとボタンの取り付け (素子に向いた面の FULL)・
-/// リピーターの足場 (上面の RIGID。V07 §5.10) である。真になるのは下面だけなので、面の支えを求める物は、リピーターの上にも
-/// 横にも付かない (V07 §3.4)。真の下面が結果に効くのは、リピーターの真下に天井付けのレバーかボタンを付ける時だけで、リピーターの
+/// リピーターの足場 (上面の RIGID。V07 §5.10) である。真になるのは下面だけなので、面の支えを求める物は、ダイオードの上にも
+/// 横にも付かない (V07 §3.4)。真の下面が結果に効くのは、ダイオードの真下に天井付けのレバーかボタンを付ける時だけで、ダイオードの
 /// 真下には足場のブロックがあるので、ふつうの盤面では起きない。
-const REPEATER_SUPPORT: u32 = support::bit(Dir::Down, SupportType::Full)
+const DIODE_SUPPORT: u32 = support::bit(Dir::Down, SupportType::Full)
     | support::bit(Dir::Down, SupportType::Center)
     | support::bit(Dir::Down, SupportType::Rigid);
 
 /// ブロックの一覧。添字が BlockId になる。番号はエンジンの内部だけの物で、実機の ID とは合わせない (19 §3.1)。
-pub const BLOCKS: [BlockDef; 8] = [
+pub const BLOCKS: [BlockDef; 9] = [
     // 空気。置き換えられる (V05 §4.7.1)。
     BlockDef {
         name: "air",
@@ -171,7 +173,7 @@ pub const BLOCKS: [BlockDef; 8] = [
         default: &[0, 0, 1, 1],
         behavior: Behavior::Repeater,
         flags: flag::SIGNAL_SOURCE,
-        support: REPEATER_SUPPORT,
+        support: DIODE_SUPPORT,
         wire: WireConnect::FacingAxis,
     },
     // 石のボタン。24 状態。プロパティと既定 (wall・north・false) はレバーと同じ (V09 §3.1・V05 §3.4)。
@@ -194,6 +196,33 @@ pub const BLOCKS: [BlockDef; 8] = [
         behavior: Behavior::Button,
         flags: flag::SIGNAL_SOURCE,
         support: support::NONE,
+        wire: WireConnect::Source,
+    },
+    // コンパレーター。16 状態。既定は north・compare・false (V07 §3.1・V05 §3.4)。facing は入力の側 (V07 §2.1)。
+    // 信号源 (powered によらない。V07 §4.1・V05 §4.3)。当たり判定が薄い板なので非導体で、legacy solid も偽
+    // (V05 §4.4.1・§4.7.2)。BE を持ち、出力値はそちらに入る (V07 §3.2)。アナログ出力は持たない (V14 §4.10 の表に無い)。
+    // ダストは既定の規則で接続する (水平 4 面とも。V06 §4.1・V07 §4.16)。
+    // 振る舞いの腕はまだ無い (rse-engine の冒頭の注)。
+    BlockDef {
+        name: "comparator",
+        props: &[
+            PropDef {
+                name: "facing",
+                values: HORIZONTAL_FACING,
+            },
+            PropDef {
+                name: "mode",
+                values: MODE,
+            },
+            PropDef {
+                name: "powered",
+                values: BOOL,
+            },
+        ],
+        default: &[0, 0, 1],
+        behavior: Behavior::Comparator,
+        flags: flag::SIGNAL_SOURCE | flag::HAS_BE,
+        support: DIODE_SUPPORT,
         wire: WireConnect::Source,
     },
 ];
