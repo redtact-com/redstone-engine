@@ -8,7 +8,10 @@
 //!   2 つの腕を 1 つにまとめ、族の attached の関数へ渡す。違うのは「使う」と予約 tick だけ。
 //! - フックを呼ぶ条件と順は骨格が持つ。ここは「どの素子の関数へ渡すか」だけを決める。
 //! - 族の腕には feature の条件を付ける。feature を外すと、その腕は末尾の「未実装」の腕に落ちる。
-//!   まだ族の crate が無い種類 (コンパレーター・ピストンほか) も、同じ腕に落ちる。
+//!   まだ腕の無い種類 (コンパレーター・ピストンほか) も、同じ腕に落ちる。
+//! - コンパレーターは、状態表に行があるが腕がまだ無い。読み込み (更新を出さずに置く) では状態コード 0 で入り、点いていても信号の口は
+//!   0 を返し、NC か SU が届かない限り状態コードが立たない (点いた物の読み込みは段 3 の PR 9 が断り、腕は PR 11。#45)。
+//!   ダストの接続とリピーターの優先は行だけで決まるので、もう効く (V07 §4.16・§4.7)。
 //! - 信号の問い合わせは世界を書き換えられないので、未実装の種類は 0 を返すだけになる。
 //!   状態コードは、その素子が NC・SU・設置・撤去・予約 tick・入力のどれかを受けた時に立つ。
 //! - 置く入力の 2 つの口 (置いた時の状態・支え) も世界を書き換えられない。未実装の種類は、置いた時の状態の口が
@@ -738,6 +741,155 @@ mod tests {
         assert_eq!(world.get_state(floor), block::STONE.default_state());
         assert!(!Engine::can_survive(&world, spot, repeater));
         assert!(world.take_status().is_ok());
+    }
+
+    // コンパレーターは状態表に行があるが、振る舞いの腕がまだ無い (どの feature の組み立てでも)。置く・使う・NC・CU・SU・予約 tick・
+    // 壊すは UNIMPLEMENTED を返す。置く時は何も書かず、変化も予約も無い (予約順の番号も進まない)。信号は 0 で、信号源の印は真。
+    #[test]
+    fn comparator_is_unimplemented_until_its_family_arm_lands() {
+        let mut world = new_world(Config::default());
+        let unimplemented = InputOutcome {
+            accepted: false,
+            status: Status::UNIMPLEMENTED,
+        };
+        let floor = Pos::new(0, 0, 0);
+        let spot = Pos::new(0, 1, 0);
+        world.set_state_raw(floor, block::STONE.default_state());
+        world.drain_changes();
+        // 置く。
+        for text in [
+            "comparator",
+            "comparator[facing=west,mode=subtract,powered=true]",
+        ] {
+            let place = Input::Place {
+                pos: spot,
+                state: parse(text),
+            };
+            assert_eq!(world.input(InputSection::A, place), unimplemented, "{text}");
+            assert_eq!(world.get_state(spot), StateId::AIR, "{text}");
+            assert!(world.drain_changes().is_empty(), "{text}");
+        }
+        // 読み込み (更新を出さずに置く) では、状態コードが立たない (冒頭の注)。使うと立ち、状態は変わらない。
+        let comparator = block::COMPARATOR.default_state();
+        world.set_state_raw(spot, comparator);
+        world.drain_changes();
+        assert!(world.take_status().is_ok());
+        let used = world.input(InputSection::A, Input::Use { pos: spot });
+        assert_eq!(used, unimplemented);
+        // NC と CU (V04 §4.8)。CU は、東の隣のブロックが変わった形で送る。
+        world.neighbor_changed(spot, block::STONE, None);
+        assert_eq!(world.take_status(), Status::UNIMPLEMENTED, "NC");
+        world.update_neighbour_for_output_signal(spot.offset(Dir::East), block::STONE);
+        assert_eq!(world.take_status(), Status::UNIMPLEMENTED, "CU");
+        // SU。足場が無くなっても、壊れずに残る。
+        let (none, flags) = (StateId::AIR, UpdateFlags::CLIENTS);
+        world.neighbor_shape_changed(Dir::Down, none, spot, floor, flags, 8);
+        assert_eq!(world.take_status(), Status::UNIMPLEMENTED, "SU");
+        // ここまで、状態は変わらず、予約も積まれていない。
+        assert_eq!(world.get_state(spot), comparator);
+        assert!(world.drain_changes().is_empty());
+        assert_eq!((world.scheduled_tick_count(), world.sub_tick()), (0, 0));
+        // 信号の問い合わせは世界を書き換えられないので、0 を返すだけ (冒頭の注)。点いた状態でも 0。
+        world.set_state_raw(spot, parse("comparator[powered=true]"));
+        for dir in Dir::ALL {
+            assert_eq!(world.signal(spot, dir), 0);
+            assert_eq!(world.direct_signal(spot, dir), 0);
+            for diodes_only in [true, false] {
+                assert_eq!(world.control_input_signal(spot, dir, diodes_only), 0);
+            }
+        }
+        assert!(world.is_signal_source(world.get_state(spot)));
+        assert!(world.take_status().is_ok());
+        world.set_state_raw(spot, comparator);
+        // 予約 tick。
+        let priority = rse_core::TickPriority::High;
+        world.schedule_tick(spot, block::COMPARATOR, 1, priority);
+        assert_eq!(world.tick(), Status::UNIMPLEMENTED);
+        assert_eq!(world.get_state(spot), comparator);
+        // 書き込みは、腕が黙っていても BE の席が UNIMPLEMENTED を立てる (rse-core の set_block)。だから、どれか 1 つの腕が黙って何も
+        // しない形になっても見分けられるように、腕を 1 つずつ直に呼ぶ。
+        let mut raised = |what: &str, call: &dyn Fn(&mut World)| {
+            call(&mut world);
+            assert_eq!(world.take_status(), Status::UNIMPLEMENTED, "{what}");
+        };
+        raised("NC の腕", &|w| {
+            Engine::neighbor_changed(w, spot, comparator, block::STONE, None, false);
+        });
+        raised("SU の腕", &|w| {
+            let next = Engine::update_shape(w, spot, comparator, Dir::Down, floor, none);
+            assert_eq!(next, comparator);
+        });
+        raised("間接の腕", &|w| {
+            Engine::update_indirect_shapes(w, spot, comparator, flags, 8);
+        });
+        raised("設置の腕", &|w| {
+            Engine::on_place(w, spot, comparator, none, false);
+        });
+        raised("撤去の腕", &|w| {
+            Engine::on_remove(w, spot, comparator, false);
+        });
+        raised("予約 tick の腕", &|w| {
+            Engine::scheduled_tick(w, spot, comparator);
+        });
+        raised("イベントの腕", &|w| {
+            assert!(!Engine::block_event(w, spot, comparator, 0, 0));
+        });
+        raised("使うの腕", &|w| {
+            assert!(!Engine::use_block(w, spot, comparator));
+        });
+        // 置いた後のフック。置く手順からは届かない (置いた時の状態の口が先に止める)。
+        raised("置いた後の腕", &|w| {
+            Engine::set_placed_by(w, spot, comparator);
+        });
+        // 読むだけの口は状態コードを立てられない。置いた時の状態は「規則が無い」、支えは置かない側に倒す。
+        let placed = Engine::placement_state(&world, spot, comparator);
+        assert_eq!(placed, Placement::Unimplemented);
+        assert!(!Engine::can_survive(&world, spot, comparator));
+        assert!(world.take_status().is_ok());
+        // 壊す: 空気になり、書き込みの中 (撤去の腕・間接の腕・BE の席) で立つ。
+        let broke = world.input(InputSection::A, Input::Break { pos: spot });
+        assert!(broke.accepted);
+        assert_eq!(broke.status, Status::UNIMPLEMENTED);
+        assert_eq!(world.get_state(spot), StateId::AIR);
+    }
+
+    // ダストは、コンパレーターに状態表の列で接続する (V06 §4.1・V07 §4.16)。16 状態のどれでも、水平 4 面とも。
+    // 置く入力でダストを置くと、置いた時の状態は、コンパレーターの方へ伸びた直線になる (接続 1 本。V06 §4.3)。
+    // 斜め (1 段上) のダストは接続しない。状態コードは見ない (腕が無い間は、ダストの NC が届いて UNIMPLEMENTED が立つ)。
+    #[cfg(feature = "redstone")]
+    #[test]
+    fn wire_connects_to_a_comparator_on_all_four_sides() {
+        use rse_blocks_redstone::wire::{Shape, connection_state};
+        for i in 0..block::COMPARATOR.state_count() {
+            let state = StateId(block::COMPARATOR.first_state().0 + i);
+            let mut world = new_world(Config::default());
+            for x in 0..=4 {
+                for z in 0..=4 {
+                    world.set_state_raw(Pos::new(x, 0, z), block::STONE.default_state());
+                }
+            }
+            let comparator = Pos::new(2, 1, 2);
+            world.set_state_raw(comparator, state);
+            for dir in Dir::HORIZONTAL {
+                let wire = comparator.offset(dir);
+                let place = Input::Place {
+                    pos: wire,
+                    state: block::REDSTONE_WIRE.default_state(),
+                };
+                assert!(world.input(InputSection::A, place).accepted, "{state}");
+                let expect = if matches!(dir, Dir::North | Dir::South) {
+                    "redstone_wire[east=none,north=side,power=0,south=side,west=none]"
+                } else {
+                    "redstone_wire[east=side,north=none,power=0,south=none,west=side]"
+                };
+                assert_eq!(world.get_state(wire).to_string(), expect, "{state} {dir:?}");
+                world.set_state_raw(wire, StateId::AIR);
+                // 1 段上のダストから見ると、横は空気で、その真下がコンパレーター。
+                let above = wire.offset(Dir::Up);
+                let shape = connection_state(&world, above, Shape::DOT);
+                assert_eq!(shape, Shape::DOT, "{state} {dir:?} 斜め");
+            }
+        }
     }
 
     // ダストは、リピーターに状態表の列で接続する (V06 §4.1・V07 §4.16)。前後の軸の 2 方向だけ。ダイオードの族の腕が
