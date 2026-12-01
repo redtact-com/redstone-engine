@@ -1693,6 +1693,24 @@ mod tests {
             assert_eq!((status, wrong), (want, None), "break {limit}");
             assert!(world.get_state(pos).is_air());
         }
+        // 回す所も、入力が立てた分を、その tick の状態コードとして報告に出す (読んだ写しの入力を、いつも UNIMPLEMENTED を
+        // 立てる setblock に替えて見る)。
+        let json = board(&[
+            ("TICKS", "2"),
+            ("INPUTS", &list_of(&[act(1, "1,1,0", "break")])),
+        ]);
+        let mut fixture = Fixture::parse(&json).unwrap();
+        fixture.inputs[0].1.input = Input::SetBlock {
+            pos,
+            state: block::STONE.default_state(),
+            strict: false,
+        };
+        let report = fixture.run().unwrap();
+        assert_eq!(report.statuses, [(1, Status::UNIMPLEMENTED)]);
+        assert_eq!(
+            report.to_string(),
+            "x: 不一致 0 マス・状態コード 1 件\n  tick 1: 状態コード UNIMPLEMENTED"
+        );
     }
 
     // 「マスが変わったか」は、孤立した所 (周りに落ちる物が無い所) では、エンジンの答え (accepted) と同じ。
