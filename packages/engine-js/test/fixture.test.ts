@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,7 +6,18 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Engine } from '../src/engine'
 import { loadEngineFromFiles } from '../src/node'
-import { type Build, formatReport, parseFixture, passed, runFixture, runFixtureJson } from './fixture'
+import { RustWorld } from '../src/world'
+import {
+  type Build,
+  type Fixture,
+  type Report,
+  formatReport,
+  parseFixture,
+  passed,
+  requestOf,
+  runFixture,
+  runFixtureJson,
+} from './fixture'
 
 /**
  * conformance/fixtures の全部を wasm で回す (#9)。native の実行器 (rse-cli) と同じく、毎 tick・領域の全マスで比べる。
@@ -165,7 +176,8 @@ describe('fixture を wasm で回す', () => {
   })
 
   // 合わない時も、報告の全文 (不一致の見出しと不一致の行) が native と同じになる。
-  // 状態コードの行は、今の fixture では立たないので比べていない (状態コードを立てる fixture が入ったら足す)。
+  // 状態コードの行は、今の fixture では立たないので、ここでは比べない (行の字と、place・break の状態コードを捨てないことは、
+  // 下の「入力の place・break と startGameTime」で見る)。
   it('合わない fixture でも native と同じ報告になる', () => {
     const text = withoutT14()
     const run = nativeJson('no-t14', text)
@@ -456,8 +468,8 @@ describe('wasm の実行器の数え方 (native と同じ)', () => {
     expect(() =>
       runFixtureJson(base('[{"pos":[0,0,0],"block":"comparator"},{"pos":[0,1,0],"block":"piston"}]', '[]'), engine),
     ).toThrow('状態表に無いブロック: comparator, piston')
-    expect(() => runFixtureJson(base('[]', '[{"tick":0,"pos":[0,0,0],"action":"place"}]'), engine)).toThrow(
-      '対応していない入力: place',
+    expect(() => runFixtureJson(base('[]', '[{"tick":0,"pos":[0,0,0],"action":"setblock"}]'), engine)).toThrow(
+      '対応していない入力: setblock',
     )
     expect(passed(runFixtureJson(base('[]', '[]'), engine))).toBe(true)
     expect(() => runFixtureJson('{', engine)).toThrow('JSON が読めない')
@@ -471,7 +483,7 @@ describe('wasm の実行器の数え方 (native と同じ)', () => {
 // - どの順でも、置く入力は 0 を返し、組んだ後の時計は 0 のまま。
 // - そこから fixture の入力で回すと、expect と毎 tick 全マスが一致する。tick 0 の比べは初めの盤面そのもの
 //   (2 本とも、tick 0 の入力と期待は無い)。時計は毎 tick fixture の t と同じ。
-// fixture のファイルは変えない。入力の action に置くを足さない (実機のハーネスに無い。断る試験はそのまま)。
+// fixture のファイルは変えない。
 describe('初めの盤面を置く入力で組む', () => {
   for (const name of ['lever-wire-lamp', 'lamp-off-delay']) {
     it(`${name}: 上の 5 個を 120 通りの順で置いて組み、そこから毎 tick 一致する`, () => {
@@ -512,5 +524,560 @@ describe('初めの盤面を置く入力で組む', () => {
       }
     })
     expect(report.mismatches.filter(m => m.tick === 0).map(m => m.pos.x)).toEqual([1, 2, 3])
+  })
+})
+
+// ---- 入力の place・break と startGameTime (#51)。native の試験と同じ盤面・同じ文 ----
+//
+// 期待は自分で書いた物で、「実行器が崩れを見つけるか」だけに使う。26.3 の記録の fixture は conformance に入れる (#45 の PR 13 から)。
+// 1 つの組は [名前, JSON, 報告の全文か断りの文]。名前は fixture の name にもする。wasm で 1 つずつ見て、最後に全部を native へ
+// 1 回で渡し、同じ文になることを見る (どの組も、その文であることを見る。2 つが同じように間違っていても通らない)。
+
+type Case = [name: string, json: string, text: string]
+type Item = Record<string, unknown>
+type Cells = Record<string, string>
+
+const posOf = (pos: string) => pos.split(',').map(Number)
+const cellsOf = (cells: Cells) => Object.entries(cells).map(([pos, block]) => ({ pos: posOf(pos), block }))
+const place = (tick: number, pos: string, block: string): Item => ({ tick, pos: posOf(pos), action: 'place', block })
+/** place 以外の入力 (use・break ほか) */
+const act = (tick: number, pos: string, action: string): Item => ({ tick, pos: posOf(pos), action })
+const changes = (tick: number, cells: Cells): Item => ({ tick, changes: cellsOf(cells) })
+const wire = (east: string, north: string, power: number, south: string, west: string) =>
+  `redstone_wire[east=${east},north=${north},power=${power},south=${south},west=${west}]`
+
+const LIT = 'redstone_lamp[lit=true]'
+const UNLIT = 'redstone_lamp[lit=false]'
+const LEVER_OFF = 'lever[face=floor,facing=east,powered=false]'
+const REPEATER = 'repeater[delay=1,facing=west,locked=false,powered=false]'
+const CEILING_LEVER = 'lever[face=ceiling,facing=north,powered=false]'
+const FLOOR: Cells = { '0,0,0': 'stone', '0,0,1': 'stone', '1,0,0': 'stone', '1,0,1': 'stone', '2,0,0': 'stone', '2,0,1': 'stone' }
+const ON_FLOOR: Cells = { ...FLOOR, '0,1,0': 'lever[face=floor,facing=east,powered=true]' }
+
+interface Board {
+  version?: string
+  ticks?: number
+  /** 領域の to。from は (0,0,0) か、`from` */
+  to?: string
+  from?: string
+  blocks?: Cells
+  inputs?: Item[]
+  expect?: Item[]
+  /** 最上位に足す欄 (skipReason ほか) */
+  extra?: Item
+}
+/** 石の床 (x 0〜2・y 0・z 0〜1) の (0, 1, 0) に入った床置きのレバー。領域は (0,0,0)〜(2,1,1)、ticks は 0 (native の board と同じ) */
+function board(name: string, b: Board = {}): string {
+  return JSON.stringify({
+    ...b.extra,
+    name,
+    mcVersion: b.version ?? '26.3',
+    ticks: b.ticks ?? 0,
+    region: { from: posOf(b.from ?? '0,0,0'), to: posOf(b.to ?? '2,1,1') },
+    blocks: cellsOf(b.blocks ?? ON_FLOOR),
+    inputs: b.inputs ?? [],
+    expect: b.expect ?? [],
+  })
+}
+const passes = (name: string, b: Board, what = 'tick 0〜0・12 マス'): Case => [name, board(name, b), `${name}: 一致 (${what})`]
+const refuses = (name: string, b: Board, text: string): Case => [name, board(name, b), text]
+/** 盤面は合っていて、place だけが記録と違う */
+const misplaces = (name: string, b: Board, ...lines: string[]): Case => [
+  name,
+  board(name, b),
+  [`${name}: 不一致 0 マス・状態コード 0 件・記録と違う place ${lines.length} 件`, ...lines.map(l => `  ${l}`)].join('\n'),
+]
+const unchanged = (tick: number, pos: string, expect: string, actual: string) =>
+  `tick ${tick} の place (${posOf(pos).join(', ')}) (マスが変わらない): 期待 ${expect} / 実際 ${actual}`
+const readBack = (tick: number, pos: string, expect: string, actual: string) =>
+  `tick ${tick} の place (${posOf(pos).join(', ')}): 期待 ${expect} / 実際 ${actual}`
+
+// 同じ tick の入力は、書いてある順に当たる (順を替えると結果が変わる盤面。native の inputs_run_in_written_order と同じ)。
+// ダスト (1,1,0) は入ったレバーの東。ランプ (2,1,0) はその東で、ダスト (1,1,1) が無い間は直線の延長に指される。
+// ダスト (1,1,1) を置くと、1 本目の形が西と南になり、ランプを指さなくなる (V06 §2.1・§4.3)。
+// 置く状態は、置く前の盤面で決まる (V04 §4.13 の手順 4・V11 §4.1)。点いて置かれたランプは 4 gt 後に消える (V11 §4.1)。
+function orderCases(): Case[] {
+  const bent = wire('none', 'none', 15, 'side', 'side')
+  const second = wire('none', 'side', 14, 'side', 'none')
+  const first = place(0, '1,1,0', wire('side', 'none', 15, 'none', 'side'))
+  const last = place(0, '1,1,1', second)
+  const lamp = (block: string) => place(0, '2,1,0', block)
+  const dust = (at0: string, inputs: Item[]): Board => ({
+    ticks: 4,
+    inputs,
+    expect: [changes(0, { '1,1,0': bent, '1,1,1': second, '2,1,0': at0 }), changes(4, { '2,1,0': UNLIT })],
+  })
+  const [lever, broken] = [act(0, '0,1,0', 'use'), act(0, '0,1,0', 'break')]
+  const beside = (block: string) => place(0, '1,1,0', block)
+  const after = (inputs: Item[], leverAfter: string, lampAfter: string): Board => ({
+    inputs,
+    expect: [changes(0, { '0,1,0': leverAfter, '1,1,0': lampAfter })],
+  })
+  const repeater = (block: string): Board => ({
+    ticks: 1,
+    inputs: [place(0, '1,1,0', block)],
+    expect: [changes(0, { '1,1,0': REPEATER }), changes(1, { '1,1,0': REPEATER.replace('powered=false', 'powered=true') })],
+  })
+  const [wall, ceiling] = ['lever[face=wall,facing=south,powered=false]', 'stone_button[face=ceiling,facing=east,powered=false]']
+  const swapped = [0, 1, 2, 3].map(t => `  tick ${t} (2, 1, 0): 期待 ${LIT} / 実際 ${UNLIT}`)
+  return [
+    passes('order-lamp-second', dust(LIT, [first, lamp(LIT), last]), 'tick 0〜4・60 マス'),
+    passes('order-lamp-last', dust(UNLIT, [first, last, lamp(UNLIT)]), 'tick 0〜4・60 マス'),
+    [
+      'order-swapped',
+      board('order-swapped', dust(LIT, [first, last, lamp(LIT)])),
+      ['order-swapped: 不一致 4 マス・状態コード 0 件・記録と違う place 1 件', ...swapped, `  ${readBack(0, '2,1,0', LIT, UNLIT)}`].join('\n'),
+    ],
+    passes('use-place', after([lever, beside(UNLIT)], LEVER_OFF, UNLIT)),
+    passes('place-use', after([beside(LIT), lever], LEVER_OFF, LIT)),
+    passes('break-place', after([broken, beside(UNLIT)], 'air', UNLIT)),
+    passes('place-break', after([beside(LIT), broken], 'air', LIT)),
+    passes(
+      'late-place',
+      {
+        ticks: 6,
+        inputs: [place(1, '1,1,0', LIT), act(2, '0,1,0', 'use')],
+        expect: [changes(1, { '1,1,0': LIT }), changes(2, { '0,1,0': LEVER_OFF }), changes(6, { '1,1,0': UNLIT })],
+      },
+      'tick 0〜6・84 マス',
+    ),
+    passes('repeater', repeater(REPEATER), 'tick 0〜1・24 マス'),
+    // 1.21.1 の fixture でも place を読む。block は minecraft: つきで、値を省いてもよい (blocks と同じ読み方。省いた値は既定)。
+    passes('repeater-1.21.1', { ...repeater(REPEATER), version: '1.21.1' }, 'tick 0〜1・24 マス'),
+    passes('repeater-short', repeater('minecraft:repeater[facing=west]'), 'tick 0〜1・24 マス'),
+    // 既定でない face と facing の物 (壁付きのレバー・天井付きのボタン)。
+    passes(
+      'wall-and-ceiling',
+      {
+        to: '2,2,1',
+        blocks: { ...ON_FLOOR, '1,1,0': 'stone', '2,2,0': 'stone' },
+        inputs: [place(0, '1,1,1', wall), place(0, '2,1,0', ceiling)],
+        expect: [changes(0, { '1,1,1': wall, '2,1,0': ceiling })],
+      },
+      'tick 0〜0・18 マス',
+    ),
+  ]
+}
+
+// 置いた後のマスを記録と全部の値で比べる (native の place_result_is_compared_with_the_record と同じ)。
+function recordCases(): Case[] {
+  const cross = wire('side', 'side', 0, 'side', 'side')
+  const straight = wire('side', 'none', 15, 'none', 'side')
+  const bare = wire('none', 'none', 15, 'none', 'side')
+  /** (1, 1, 0) に置いた記録と、エンジンの答え。盤面の期待は、エンジンの答えに合わせてある */
+  const value = (name: string, record: string, actual: string): Case =>
+    misplaces(
+      name,
+      { inputs: [place(0, '1,1,0', record)], expect: [changes(0, { '1,1,0': actual })] },
+      readBack(0, '1,1,0', record, actual),
+    )
+  return [
+    // マスが変わらない: 支えが無い・ほかのブロックがある・同じブロックがある・受けた物がその入力の連鎖で消える。
+    misplaces('no-support', { blocks: {}, inputs: [place(0, '1,1,0', cross)] }, unchanged(0, '1,1,0', cross, 'air')),
+    misplaces('occupied', { inputs: [place(0, '0,0,0', UNLIT)] }, unchanged(0, '0,0,0', UNLIT, 'stone')),
+    misplaces('occupied-by-the-same', { inputs: [place(0, '0,0,0', 'stone')] }, unchanged(0, '0,0,0', 'stone', 'stone')),
+    // 支えの無いリピーター (1, 2, 0) の真下に、天井付きのレバー。エンジンは受けるが、連鎖でリピーターが落ち、レバーも消える (V04 §4.13)。
+    misplaces(
+      'vanishing',
+      {
+        to: '2,2,1',
+        blocks: { ...ON_FLOOR, '1,2,0': REPEATER },
+        inputs: [place(0, '1,1,0', CEILING_LEVER)],
+        expect: [changes(0, { '1,2,0': 'air' })],
+      },
+      unchanged(0, '1,1,0', CEILING_LEVER, 'air'),
+    ),
+    // 値が違う: ランプの lit・ダストの形・リピーターの delay・locked。種類は同じ。
+    value('wrong-lit', UNLIT, LIT),
+    value('wrong-shape', bare, straight),
+    value('wrong-delay', REPEATER.replace('delay=1', 'delay=4'), REPEATER),
+    value('wrong-locked', REPEATER.replace('locked=false', 'locked=true'), REPEATER),
+    // 行には、その入力の tick と座標が出る。2 件あれば 2 行で、当てた順。盤面の不一致があれば、その後に出る。
+    [
+      'two-places',
+      board('two-places', {
+        ticks: 3,
+        inputs: [place(3, '2,0,1', 'stone'), place(1, '1,0,0', UNLIT)],
+        expect: [changes(3, { '2,1,1': 'stone' })],
+      }),
+      [
+        'two-places: 不一致 1 マス・状態コード 0 件・記録と違う place 2 件',
+        '  tick 3 (2, 1, 1): 期待 stone / 実際 air',
+        `  ${unchanged(1, '1,0,0', UNLIT, 'stone')}`,
+        `  ${unchanged(3, '2,0,1', 'stone', 'stone')}`,
+      ].join('\n'),
+    ],
+    // 変わらない place の後も続けて回す (同じ tick の次の入力も、次の tick も)。
+    misplaces(
+      'goes-on',
+      {
+        ticks: 1,
+        inputs: [place(0, '1,0,0', 'stone'), place(0, '1,1,0', 'stone'), place(1, '2,1,0', 'stone')],
+        expect: [changes(0, { '1,1,0': 'stone' }), changes(1, { '2,1,0': 'stone' })],
+      },
+      unchanged(0, '1,0,0', 'stone', 'stone'),
+    ),
+  ]
+}
+
+// 空気を壊す break は、受けて何もしない (V04 §4.14)。高さの外でも、領域の中なら同じ。壊して同じ物を置くのは、置けた手である。
+function breakCases(): Case[] {
+  return [
+    passes('break-air', { inputs: [act(0, '1,1,0', 'break')] }),
+    passes(
+      'break-outside-the-height',
+      { from: '0,-70,0', to: '0,400,0', blocks: {}, inputs: [act(0, '0,320,0', 'break'), act(0, '0,-65,0', 'break')] },
+      'tick 0〜0・471 マス',
+    ),
+    passes('break-and-place-the-same', { inputs: [act(0, '1,0,1', 'break'), place(0, '1,0,1', 'stone')] }),
+    passes('break-lever', { inputs: [act(0, '0,1,0', 'break')], expect: [changes(0, { '0,1,0': 'air' })] }),
+  ]
+}
+
+const outside = (action: string, pos: string) => `inputs の ${action} (${posOf(pos).join(', ')}) が領域の外にある`
+const noRoom = (pos: string) => `inputs の place (${posOf(pos).join(', ')}) に置けない (高さか格子の枠の外)`
+
+// 領域の外の place と break は断る (6 面とも)。領域の外の use と blocks は、今のまま通る。
+function regionCases(): Case[] {
+  const faces = ['-1,0,0', '3,0,0', '0,-1,0', '0,2,0', '0,0,-1', '0,0,2']
+  const [far, near] = [place(0, '8,0,0', 'stone'), act(0, '0,9,0', 'break')]
+  return [
+    ...faces.flatMap((pos, i): Case[] => [
+      refuses(`place-outside-${i}`, { inputs: [place(0, pos, 'stone')] }, outside('place', pos)),
+      refuses(`break-outside-${i}`, { inputs: [act(0, pos, 'break')] }, outside('break', pos)),
+      passes(`use-outside-${i}`, { inputs: [act(0, pos, 'use')] }),
+    ]),
+    ...['0,0,0', '2,1,1'].map((pos, i) =>
+      passes(`place-at-corner-${i}`, { blocks: {}, inputs: [place(0, pos, 'stone')], expect: [changes(0, { [pos]: 'stone' })] }),
+    ),
+    passes('block-outside', { blocks: { ...ON_FLOOR, '9,9,9': 'stone' } }),
+    // 2 つとも外なら、書いてある先の方 (種類にも tick にも依らない)。
+    refuses('outside-break-place', { inputs: [near, far] }, outside('break', '0,9,0')),
+    refuses('outside-place-break', { inputs: [far, near] }, outside('place', '8,0,0')),
+    refuses('outside-by-tick', { ticks: 2, inputs: [place(2, '8,0,0', 'stone'), place(0, '7,0,0', 'stone')] }, outside('place', '8,0,0')),
+  ]
+}
+
+// 高さの外・格子の枠 (1 辺 256 セクション) の外の place は断る。枠は、初めの盤面と、書いてある順に足した place のマスの箱で見る。
+function roomCases(): Case[] {
+  const tall: Board = { from: '0,-70,0', to: '0,400,0', blocks: {} }
+  const wide: Board = { to: '4096,0,0', blocks: {} }
+  const edge = (name: string, pos: string): Case =>
+    passes(name, { ...tall, inputs: [place(0, pos, 'stone')], expect: [changes(0, { [pos]: 'stone' })] }, 'tick 0〜0・471 マス')
+  const pair = (a: Item, b: Item): Board => ({ ...wide, ticks: 1, inputs: [a, b] })
+  return [
+    refuses('too-high', { ...tall, inputs: [place(0, '0,320,0', 'stone')] }, noRoom('0,320,0')),
+    refuses('too-low', { ...tall, inputs: [place(0, '0,-65,0', 'stone')] }, noRoom('0,-65,0')),
+    edge('highest', '0,319,0'),
+    edge('lowest', '0,-64,0'),
+    refuses('far-from-blocks', { ...wide, blocks: { '4096,0,0': 'stone' }, inputs: [place(0, '1,0,0', 'stone')] }, noRoom('1,0,0')),
+    // 初めの盤面の空気は、枠に数えない。
+    passes(
+      'far-from-air',
+      { ...wide, blocks: { '4096,0,0': 'air' }, inputs: [place(0, '1,0,0', 'stone')], expect: [changes(0, { '1,0,0': 'stone' })] },
+      'tick 0〜0・4097 マス',
+    ),
+    passes(
+      'just-fits',
+      {
+        ...wide,
+        inputs: [place(0, '4095,0,0', 'stone'), place(0, '0,0,0', 'stone')],
+        expect: [changes(0, { '0,0,0': 'stone', '4095,0,0': 'stone' })],
+      },
+      'tick 0〜0・4097 マス',
+    ),
+    // place どうしで超える。書いてある先から足して、初めて超えた物を言う (tick の順に足さない)。
+    refuses('far-apart', pair(place(0, '4096,0,0', 'stone'), place(0, '0,0,0', 'stone')), noRoom('0,0,0')),
+    refuses('far-apart-by-tick', pair(place(1, '0,0,0', 'stone'), place(0, '4096,0,0', 'stone')), noRoom('4096,0,0')),
+    refuses('two-too-high', { ...tall, ticks: 1, inputs: [place(1, '0,320,0', 'stone'), place(0, '0,-65,0', 'stone')] }, noRoom('0,320,0')),
+  ]
+}
+
+// 項目の検査。1 項目の中は pos → action → 読まない欄 → block → 空気 → tick の順に見る。
+function itemCases(): Case[] {
+  const item = (name: string, fields: Item, text: string): Case => refuses(name, { inputs: [fields] }, text)
+  const of = (action: string, rest: Item = {}): Item => ({ ...act(0, '1,1,0', action), ...rest })
+  const unread = (action: string, keys: string) => `inputs の項目 (${action}) に読まない欄がある: ${keys}`
+  const hand = { hand: { on: [1, 0, 0], face: 'up', item: 'stone' } }
+  const block = { block: 'stone' }
+  const unknown = 'inputs の place に状態表に無いブロック: '
+  const named = (names: string[]): Board => ({ inputs: names.map(n => place(0, '1,1,0', n)) })
+  return [
+    // 読まない欄。撮る側の欄 (hand)・ばらの撮る側の欄・断られた印・strict。
+    item('place-hand', of('place', { ...block, ...hand }), unread('place', 'hand')),
+    item('break-hand', of('break', { hand: { mode: 'creative' } }), unread('break', 'hand')),
+    item('place-loose', of('place', { ...block, yaw: 0, on: [1, 0, 0], item: 'stone', face: 'up' }), unread('place', 'face, item, on, yaw')),
+    item('break-loose', of('break', { mode: 'creative' }), unread('break', 'mode')),
+    item('place-refused', of('place', { ...block, refused: true }), unread('place', 'refused')),
+    item('place-strict', of('place', { ...block, strict: true }), unread('place', 'strict')),
+    item('break-block', of('break', block), unread('break', 'block')),
+    item('use-block', of('use', block), unread('use', 'block')),
+    // block。
+    item('no-block', of('place'), '欄 block が無い'),
+    item('block-number', of('place', { block: 1 }), '欄 block が文字列でない'),
+    item('air', of('place', { block: 'air' }), 'inputs の place の block が空気'),
+    item('minecraft-air', of('place', { block: 'minecraft:air' }), 'inputs の place の block が空気'),
+    // tick と pos。
+    item('break-tick', of('break', { tick: -1 }), '欄 tick が 0 以上の整数でない'),
+    ['place-tick', board('place-tick', { inputs: [of('place', block)] }).replace('"tick":0', '"tick":1.0'), '欄 tick が 0 以上の整数でない'],
+    item('no-pos', { tick: 0, action: 'place', ...block }, '欄 pos が無い'),
+    item('no-action', { tick: 0, pos: [1, 1, 0] }, '欄 action が無い'),
+    // 知らない名前・プロパティ・値・形は、全部の入力を読んでから、出た順に 1 回ずつ。
+    refuses('unknown', named(['no_such_block', 'another_unknown', 'no_such_block']), `${unknown}no_such_block, another_unknown`),
+    refuses(
+      'unknown-values',
+      named(['stone[x=1]', 'redstone_lamp[lit=maybe]', 'lever[']),
+      `${unknown}stone[x=1], redstone_lamp[lit=maybe], lever[`,
+    ),
+    // 読む入力は use・place・break だけ。
+    ...['setblock', 'item', 'lectern', 'summon', 'kill', 'step', 'tp', 'fill', 'Place', ''].map((action, i) =>
+      refuses(`action-${i}`, { inputs: [act(0, '1,1,0', action)] }, `対応していない入力: ${action}`),
+    ),
+  ]
+}
+
+// 2 か所が崩れた写しは、読む順で先に当たる方の文を出す (native の place_and_break_report_the_first_broken_spot と同じ写し)。
+// 1 項目の中は pos → action → 読まない欄 → block → 空気 → tick。入力を読み終えた直後に知らない名前。その後に expect。
+// 一番後が skipUntil → skipReason → startGameTime。回す前は ticks → 領域 → 初めの盤面 → 高さと枠。回してから領域の外の期待。
+function twoBrokenCases(): Case[] {
+  const one = (name: string, fields: Item, text: string): Case => refuses(name, { inputs: [fields] }, text)
+  const unknown = place(0, '1,1,0', 'no_such_block')
+  const stone = (pos: string) => place(0, pos, 'stone')
+  const high: Cells = { '0,400,0': 'stone' }
+  return [
+    one('pos-action', { tick: 0, pos: [1, 1], action: 'setblock' }, '欄 pos が整数 3 つの配列でない'),
+    one('action-hand', { ...act(0, '1,1,0', 'setblock'), hand: {} }, '対応していない入力: setblock'),
+    one('hand-block', { ...act(0, '1,1,0', 'place'), hand: {} }, 'inputs の項目 (place) に読まない欄がある: hand'),
+    one('hand-tick', { ...place(-1, '1,1,0', 'stone'), hand: {} }, 'inputs の項目 (place) に読まない欄がある: hand'),
+    one('break-hand-tick', { ...act(-1, '1,1,0', 'break'), hand: {} }, 'inputs の項目 (break) に読まない欄がある: hand'),
+    one('block-tick', act(-1, '1,1,0', 'place'), '欄 block が無い'),
+    one('air-tick', place(-1, '1,1,0', 'air'), 'inputs の place の block が空気'),
+    one('unknown-tick', place(-1, '1,1,0', 'no_such_block'), '欄 tick が 0 以上の整数でない'),
+    refuses('unknown-air', { inputs: [unknown, place(0, '1,1,0', 'air')] }, 'inputs の place の block が空気'),
+    refuses('unknown-setblock', { inputs: [unknown, act(0, '1,1,0', 'setblock')] }, '対応していない入力: setblock'),
+    refuses(
+      'unknown-expect',
+      { inputs: [unknown], expect: [changes(-1, {})] },
+      'inputs の place に状態表に無いブロック: no_such_block',
+    ),
+    refuses('blocks-unknown', { blocks: { '0,0,0': 'another_unknown' }, inputs: [unknown] }, '状態表に無いブロック: another_unknown'),
+    refuses('ticks-region', { inputs: [stone('9,9,9'), place(1, '1,1,0', 'stone')] }, 'inputs の tick 1 が ticks (0) を超える'),
+    refuses('expect-ticks-region', { inputs: [stone('9,9,9')], expect: [changes(1, {})] }, 'expect の tick 1 が ticks (0) を超える'),
+    refuses('region-blocks', { to: '2,400,1', blocks: high, inputs: [stone('9,0,0')] }, outside('place', '9,0,0')),
+    refuses('blocks-room', { to: '2,400,1', blocks: high, inputs: [stone('0,320,0')] }, '(0, 400, 0) に置けない (高さか格子の枠の外)'),
+    refuses('room-region', { to: '2,400,1', inputs: [stone('0,320,0'), stone('9,0,0')] }, outside('place', '9,0,0')),
+    refuses(
+      'room-expect',
+      { to: '2,400,1', inputs: [stone('0,320,0')], expect: [changes(0, { '9,9,9': 'stone' })] },
+      noRoom('0,320,0'),
+    ),
+    refuses('skip-reason-time', { extra: { skipReason: 1, startGameTime: -1 } }, '欄 skipReason が文字列でない'),
+  ]
+}
+
+/** startGameTime の値の字面 (JSON.stringify では書けない物もあるので、字で足す) */
+const withTime = (name: string, value: string) => board(name).replace('{', `{"startGameTime": ${value}, `)
+const GOOD_TIMES: [string, number][] = [
+  ['0', 0],
+  ['100', 100],
+  ['4294967296', 2 ** 32],
+  ['9007199254740991', Number.MAX_SAFE_INTEGER],
+]
+const BAD_TIMES = [
+  '-1', '-0', '100.0', '1e2', 'null', '"100"', '[100]', 'true',
+  '9007199254740992', '9007199254740993', '18446744073709551616',
+]
+/** 26.3 の fixture の形 (版・startGameTime・採取系の欄。redstone-sim#449) にした写し */
+function shaped26(json: string): string {
+  const generated = { at: '2026-12-01T00:00:00Z', mc: '26.3', carpet: 'none', oracle: { name: 'gt-oracle', commit: '0000000' } }
+  return JSON.stringify({ ...JSON.parse(json), mcVersion: '26.3', startGameTime: 123, generated })
+}
+
+// startGameTime は読むが、持つだけ。
+function timeCases(): Case[] {
+  return [
+    ...GOOD_TIMES.map(([value], i): Case => [`time-${i}`, withTime(`time-${i}`, value), `time-${i}: 一致 (tick 0〜0・12 マス)`]),
+    ...BAD_TIMES.map((value, i): Case => [`bad-time-${i}`, withTime(`bad-time-${i}`, value), '欄 startGameTime が 0 以上の整数でない']),
+  ]
+}
+
+// 読まない欄は、名前の UTF-8 のバイト順に並べて出す。BMP の外の字 (😀) は、UTF-16 の順では ～ (U+FF5E) より前になる。
+function keyCases(): Case[] {
+  return [
+    refuses('keys', { extra: { '😀': 1, '～': 2, z: 3, 9: 4, 10: 5 } }, 'fixture に読まない欄がある: 10, 9, z, ～, 😀'),
+    refuses(
+      'item-keys',
+      { inputs: [{ ...act(0, '1,1,0', 'break'), '😀': 1, '～': 2 }] },
+      'inputs の項目 (break) に読まない欄がある: ～, 😀',
+    ),
+  ]
+}
+
+describe('入力の place・break と startGameTime', () => {
+  /** 回した報告の全文か、断りの文 */
+  const textOf = (json: string) => {
+    try {
+      return formatReport(runFixtureJson(json, engine))
+    } catch (e) {
+      return (e as Error).message
+    }
+  }
+  afterEach(() => vi.restoreAllMocks())
+
+  const groups: [string, Case[]][] = [
+    ['同じ tick の入力は、書いてある順に当たる', orderCases()],
+    ['置いた後のマスを、記録と全部の値で比べる', recordCases()],
+    ['空気を壊す break は、受けて何もしない', breakCases()],
+    ['領域の外の place と break を断る', regionCases()],
+    ['高さの外・格子の枠の外の place を断る', roomCases()],
+    ['place・break の項目を検査する', itemCases()],
+    ['2 か所が崩れた写しは、先に当たる方の文を出す', twoBrokenCases()],
+    ['startGameTime は 0 以上の整数の字面だけを読む', timeCases()],
+    ['読まない欄を UTF-8 の順に並べる', keyCases()],
+  ]
+  const all = groups.flatMap(([, cases]) => cases)
+  for (const [title, cases] of groups) {
+    it(title, () => {
+      for (const [name, json, text] of cases) expect(textOf(json), name).toBe(text)
+    })
+  }
+
+  // 上の全部を native へ 1 回で渡す。報告は標準出力に順に並び、断りは標準エラーにファイルごとに出る。
+  it('native の実行器と、報告も断りも同じ文になる', () => {
+    expect(new Set(all.map(([name]) => name)).size).toBe(all.length)
+    const isReport = ([name, , text]: Case) => text.startsWith(`${name}: `)
+    const run = native(writeCases(all.map(([name, json]) => [name, json] as const)))
+    expect(run.status).toBe(1)
+    expect(run.stdout.trimEnd()).toBe(all.filter(isReport).map(([, , text]) => text).join('\n'))
+    const refused = run.stderr.split('\n').filter(line => line.startsWith(work)).map(line => line.slice(work.length + 1))
+    expect(refused).toEqual(all.filter(c => !isReport(c)).map(([name, , text]) => `${name}.json: ${text}`))
+    expect([all.filter(isReport).length, refused.length].every(n => n > 20)).toBe(true)
+  })
+
+  // エンジンに渡す要求は、ブロックと face・facing だけが記録のとおりで、ほかは既定の値 (native の request_keeps_only_… と同じ)。
+  it('要求は、ブロックと face・facing だけを記録から取る', () => {
+    const { states } = engine
+    for (let id = 0; id < states.size; id++) {
+      const block = states.block(id)
+      const value = (state: number, prop: string) => new RegExp(`[[,]${prop}=([^,\\]]*)`).exec(states.name(state))?.[1]
+      const request = requestOf(id, engine)
+      expect(states.block(request).name).toBe(block.name)
+      for (const { name } of block.props) {
+        const from = name === 'face' || name === 'facing' ? id : block.defaultState
+        if (value(request, name) !== value(from, name)) throw new Error(`${states.name(id)} の ${name}: ${states.name(request)}`)
+      }
+    }
+    for (const [record, request] of [
+      [LIT, UNLIT],
+      [wire('side', 'up', 15, 'side', 'side'), wire('none', 'none', 0, 'none', 'none')],
+      ['repeater[delay=4,facing=east,locked=true,powered=true]', 'repeater[delay=1,facing=east,locked=false,powered=false]'],
+      ['lever[face=ceiling,facing=south,powered=true]', 'lever[face=ceiling,facing=south,powered=false]'],
+      ['stone', 'stone'],
+    ]) {
+      expect(states.name(requestOf(engine.resolve(record), engine))).toBe(request)
+    }
+  })
+
+  // 実際に世界へ渡した物も、削った要求である。区間はどれも A。
+  it('世界に渡す place は、削った要求である', () => {
+    const spy = vi.spyOn(RustWorld.prototype, 'place')
+    const records = [wire('side', 'none', 15, 'none', 'side'), LIT, 'repeater[delay=1,facing=south,locked=false,powered=false]']
+    const inputs = ['1,1,0', '2,1,0', '2,1,1'].map((pos, i) => place(0, pos, records[i]))
+    runFixtureJson(board('given', { inputs }), engine)
+    expect(spy.mock.calls.map(([x, y, z, state, section]) => [x, y, z, engine.states.name(state), section])).toEqual([
+      [1, 1, 0, wire('none', 'none', 0, 'none', 'none'), 'A'],
+      [2, 1, 0, UNLIT, 'A'],
+      [2, 1, 1, 'repeater[delay=1,facing=south,locked=false,powered=false]', 'A'],
+    ])
+  })
+
+  // place と break が返した状態コードを捨てない (置けた手でも立つ。盤面が合っていれば、捨てると黙って一致になる)。
+  // 今の素子と盤面では立たないので、答えを差し替えて見る。報告の 3 種の行と、その並び (不一致 → 状態コード → place) も見る。
+  it('place と break の状態コードを捨てない', () => {
+    vi.spyOn(RustWorld.prototype, 'place').mockReturnValue(16)
+    vi.spyOn(RustWorld.prototype, 'breakBlock').mockReturnValue(1)
+    const json = board('status', {
+      ticks: 2,
+      inputs: [place(0, '1,1,0', 'stone'), act(1, '2,0,0', 'break')],
+      expect: [changes(0, { '1,1,0': 'stone' })],
+    })
+    const report = runFixtureJson(json, engine)
+    expect(report.statuses).toEqual([
+      [0, 16],
+      [1, 1],
+    ])
+    expect(formatReport(report)).toBe(
+      [
+        'status: 不一致 3 マス・状態コード 2 件・記録と違う place 1 件',
+        ...[0, 1, 2].map(t => `  tick ${t} (1, 1, 0): 期待 stone / 実際 air`),
+        '  tick 0: 状態コード UNIMPLEMENTED',
+        '  tick 1: 状態コード CHAIN_LIMIT',
+        `  ${unchanged(0, '1,1,0', 'stone', 'air')}`,
+      ].join('\n'),
+    )
+  })
+
+  // native の report_lines_are_in_the_order_of_the_head と同じ字。
+  it('報告の 3 種の行は、頭の項と同じ並びで書く', () => {
+    const pos = { x: 1, y: -2, z: 3 }
+    const mismatch = { tick: 5, pos, expect: 'stone', actual: 'air' }
+    const wrong = (tick: number, same: boolean) => ({ tick, pos, expect: LIT, actual: 'stone', unchanged: same })
+    const clean = { name: 'r', ticks: 9, stepped: 9, compared: 120, mismatches: [], statuses: [], places: [], times: [] }
+    const full: Report = { ...clean, mismatches: [mismatch], statuses: [[6, 33]], places: [wrong(7, false), wrong(8, true)] }
+    expect(formatReport(full)).toBe(
+      'r: 不一致 1 マス・状態コード 1 件・記録と違う place 2 件\n  tick 5 (1, -2, 3): 期待 stone / 実際 air\n  tick 6: 状態コード CHAIN_LIMIT | SAFETY\n  tick 7 の place (1, -2, 3): 期待 redstone_lamp[lit=true] / 実際 stone\n  tick 8 の place (1, -2, 3) (マスが変わらない): 期待 redstone_lamp[lit=true] / 実際 stone',
+    )
+    expect(formatReport({ ...full, places: [] })).toBe(
+      'r: 不一致 1 マス・状態コード 1 件\n  tick 5 (1, -2, 3): 期待 stone / 実際 air\n  tick 6: 状態コード CHAIN_LIMIT | SAFETY',
+    )
+    expect(formatReport(clean)).toBe('r: 一致 (tick 0〜9・120 マス)')
+    // どの 1 種だけでも、合わないとする。
+    const only: Partial<Report>[] = [{ mismatches: [mismatch] }, { statuses: [[0, 1]] }, { places: [wrong(0, false)] }]
+    expect([clean, ...only.map(o => ({ ...clean, ...o }))].map(passed)).toEqual([true, false, false, false])
+  })
+
+  // 領域と、高さと枠は、回す所 (runFixture) で見る。読んだ後に写しを変えても、黙って残さない。
+  it('領域と、高さと枠は、回す所で見る', () => {
+    const base = () => parseFixture(board('moved', { inputs: [place(0, '1,1,0', UNLIT), act(0, '1,1,0', 'break')] }), engine)
+    const far = { x: 3, y: 1, z: 0 }
+    const moved = (edit: (f: Fixture) => void) => {
+      const f = base()
+      edit(f)
+      return () => runFixture(f, engine)
+    }
+    expect(moved(f => (f.inputs[0].pos = far))).toThrow(new Error(outside('place', '3,1,0')))
+    expect(moved(f => (f.inputs[1].pos = far))).toThrow(new Error(outside('break', '3,1,0')))
+    expect(
+      moved(f => {
+        f.to = { x: 2, y: 400, z: 1 }
+        f.inputs[0].pos = { x: 0, y: 320, z: 0 }
+      }),
+    ).toThrow(new Error(noRoom('0,320,0')))
+    expect(moved(() => {})).not.toThrow()
+  })
+
+  // 値を持ち、時計には足さない (世界の時計は 0 から)。
+  it('startGameTime は持つだけで、時計に足さない', () => {
+    for (const [value, number] of GOOD_TIMES) {
+      const f = parseFixture(withTime('kept', value), engine)
+      expect(f.startGameTime).toBe(number)
+      f.ticks = 2
+      expect(runFixture(f, engine).times).toEqual([0, 1, 2])
+    }
+    expect(parseFixture(board('none'), engine).startGameTime).toBeUndefined()
+  })
+
+  // 一致する全部と、合わない写し。26.3 の fixture の形 (版・startGameTime・採取系の欄) にしても、報告は 1 字も変わらない。
+  it('26.3 の fixture の形にしても、報告は native と wasm で変わらない', () => {
+    const sources = [...FIXTURES.map(f => [f.name, f.json] as const), ['lamp-off-delay-without-t14', withoutT14()] as const]
+    const shaped = sources.map(([name, json]) => [`shaped-${name}`, shaped26(json)] as const)
+    const plain = sources.map(([, json]) => runFixtureJson(json, engine))
+    const got = shaped.map(([, json]) => runFixtureJson(json, engine))
+    expect(got.map(formatReport)).toEqual(plain.map(formatReport))
+    expect(got.map(passed)).toEqual([...FIXTURES.map(() => true), false])
+    expect(got.map(r => r.times)).toEqual(plain.map(r => ticksOf(r.ticks)))
+    const run = native(writeCases(shaped))
+    expect(run.status, run.stderr).toBe(1)
+    expect(run.stdout.trimEnd()).toBe(plain.map(formatReport).join('\n'))
   })
 })
