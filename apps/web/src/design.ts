@@ -137,8 +137,8 @@ export function differsLabel(differs: readonly CellDiff[]): string {
  * - 時計は進めない (`gameTime()` は 0 のまま)。状態コードは、床の読み込みと全部の手の OR
  * - 途中で投げたら、作った世界を捨ててから投げ直す
  * - 違うマス (`differs`) があっても投げない。どうするか (知らせる・設計図を直す) は呼び手が決める。世界は呼び手が持ち、捨てる
- * - 比べるのは盤面だけ (窓口に、予約の列と予約順のカウンターを読む口がまだ無い。予約のずれは、毎 tick の変化を比べる試験と
- *   placement.rs の R1 が受け持つ)
+ * - 比べるのは盤面だけ (予約の列と要約を読む口は窓口の版 3 にあるが、Design に席が無い。比べを広げるかは #45 の PR 14 で決める。
+ *   予約のずれは、毎 tick の変化を比べる試験と placement.rs の R1 が受け持つ)
  */
 export function buildWorld(engine: Engine, design: Design): { world: RustWorld; board: Board; status: number; differs: CellDiff[] } {
   cellsToLoad(design.board)
