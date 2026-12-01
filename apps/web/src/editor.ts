@@ -341,11 +341,11 @@ export class Editor {
       if (!rebuilt.ok) return 'refused'
       const message = status !== 0
         ? `(${x}, ${y}, ${z}) の${label}で状態コード: ${statusMessage(status)}`
-        : `(${x}, ${y}, ${z}) の${TOOL_LABELS[tool]}の向きを変えられなかった${support}。前の向きのまま${rebuilt.note}`
-      const result: EditResult = this.#snapshot.board === board ? 'unchanged' : 'changed'
-      this.#set({ status, message })
-      if (memo !== null) this.#failed.set(memo, { result, message, status })
-      return result
+        : `(${x}, ${y}, ${z}) の${TOOL_LABELS[tool]}の向きを変えられなかった${support}。前の向きのまま`
+      this.#set({ status, message: message + rebuilt.note })
+      // 覚えるのは、設計図を直した知らせを除いた答え (2 回目からは、もう直っている)
+      if (memo !== null) this.#failed.set(memo, { result: 'unchanged', message, status })
+      return this.#snapshot.board === board ? 'unchanged' : 'changed'
     }
 
     this.#commit(passed)
