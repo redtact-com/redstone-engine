@@ -227,7 +227,7 @@ fn names_resolve_to_the_same_ids_as_the_engine() {
 
 #[test]
 fn bad_names_say_why_and_write_nothing() {
-    assert_eq!(resolve("comparator"), Err(status::UNKNOWN_BLOCK));
+    assert_eq!(resolve("no_such_block"), Err(status::UNKNOWN_BLOCK));
     assert_eq!(resolve(""), Err(status::UNKNOWN_BLOCK));
     assert_eq!(
         resolve("redstone_lamp[on=true]"),
@@ -689,7 +689,7 @@ fn place_and_break_arguments_are_checked() {
 // 置く前に rse_load と同じ確かめ (can_set_all_raw) で、高さの外と格子の枠の外を断る (PR #16 の承認の 2)。
 // rse-core を直に呼ぶと、格子の枠の外は書き込みまで進んで SAFETY になる。高さの外は、規則のある種類なら
 // 置いた時の状態と支えの口を呼んでから書き込みが断るので 0 になる (規則の無い種類なら、置いた時の状態の口の答えで
-// UNIMPLEMENTED を立てて戻る。今の状態表には無い)。
+// UNIMPLEMENTED を立てて戻る。今の状態表ではコンパレーターだけで、a_row_without_an_arm_… が見る)。
 // 窓口は OUT_OF_WORLD を返し、SAFETY を立てず、世界も格子も変えない。壊すは範囲を確かめず、同じ所でも 0。
 #[test]
 fn place_outside_the_world_is_refused_before_the_engine() {
@@ -947,9 +947,10 @@ fn abi_matches_the_engine_with_place_and_break() {
         .collect();
     assert!(missing.is_empty(), "1 度も置かれない要求: {missing:?}");
     // 置けた入力も、置けずに 0 を返した入力も、入った状態の要求を切れて置いた入力も通った。
-    // 既定の組み立てでは、状態表の種類 (空気・石・レバー・ボタン・ダスト・ランプ・リピーター) は全部に置いた時の規則があるので、
-    // UNIMPLEMENTED は立たない。
-    // 規則の無い種類で UNIMPLEMENTED が立つことは、族を外した組み立ての試験 (rse-engine の lib.rs) が見る。
+    // palette の種類 (空気・石・レバー・ボタン・ダスト・ランプ・リピーター) は、既定の組み立てでは全部に置いた時の規則があるので、
+    // UNIMPLEMENTED は立たない。腕の無いコンパレーターは palette に入れていない。
+    // 規則の無い種類で UNIMPLEMENTED が立つことは、下の a_row_without_an_arm_… と、族を外した組み立ての試験
+    // (rse-engine の lib.rs) が見る。
     assert!(placed > 50, "{placed}");
     assert!(refused > 50, "{refused}");
     assert!(placed_powered > 5, "{placed_powered}");
@@ -957,5 +958,43 @@ fn abi_matches_the_engine_with_place_and_break() {
     assert!(placed_repeaters > 10, "{placed_repeaters}");
     assert!(turned > 5, "{turned}");
     assert_eq!(unimplemented, 0);
+    assert_eq!(rse_world_free(h), 0);
+}
+
+// 状態表に行があって腕の無い種類 (コンパレーター。#47) は、窓口からも UNIMPLEMENTED が返る。
+// 読み込みは状態コード 0 (更新を出さずに置くだけ)。置くと使うは何も書かない。壊すは空気にしてから立つ。
+// 置けない所 (空気でない) は規則より前に 0 で断り、高さの外は窓口が OUT_OF_WORLD で断る。
+// 要求は点いた状態にする。点いた物の読み込みの断り (PR 9) を can_set_all_raw に混ぜると、ここが OUT_OF_WORLD になって落ちる。
+#[test]
+fn a_row_without_an_arm_is_unimplemented_through_the_window() {
+    let h = rse_world_new();
+    let cells = [
+        cell(0, 0, 0, "stone"),
+        cell(1, 0, 0, "stone"),
+        cell(1, 1, 0, "comparator"),
+    ];
+    assert_eq!(load(h, &cells, load_mode::SETTLED), 0);
+    assert_eq!(changes(h).unwrap().len(), 3);
+    let asked = resolve("comparator[facing=east,powered=true]").unwrap();
+    let place = |x: i32, y: i32| rse_input(h, input_kind::PLACE, 2, x, y, 0, asked);
+    assert_eq!(place(0, 1), Status::UNIMPLEMENTED.0);
+    assert_eq!(place(0, 0), 0);
+    assert_eq!(place(0, 400), status::OUT_OF_WORLD);
+    // 窓口を通さずに rse-core の置く手順へ渡すと、高さの外でも、置いた時の状態の口の答えで UNIMPLEMENTED を立てて戻る。
+    let mut direct = new_world(Config::default());
+    let outside = Input::Place {
+        pos: Pos::new(0, 400, 0),
+        state: StateId(asked as u16),
+    };
+    let out = direct.input(InputSection::A, outside);
+    assert!(!out.accepted);
+    assert_eq!(out.status, Status::UNIMPLEMENTED);
+    let input = |kind: u32| rse_input(h, kind, 2, 1, 1, 0, 0);
+    assert_eq!(input(input_kind::USE), Status::UNIMPLEMENTED.0);
+    assert!(changes(h).unwrap().is_empty());
+    assert_eq!(input(input_kind::BREAK), Status::UNIMPLEMENTED.0);
+    assert_eq!(changes(h).unwrap(), [cell(1, 1, 0, "air")]);
+    // 状態コードは、返した後に残らない。
+    assert_eq!(rse_step(h, 1), 0);
     assert_eq!(rse_world_free(h), 0);
 }
