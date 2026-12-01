@@ -7,6 +7,8 @@
 //! - 入ったレバー: 弱い信号 15 を全方向、強い信号 15 を真下の読み手にだけ
 //! - ダスト: 弱い信号 = power を全方向
 //! - 入ったリピーター: 弱い信号と強い信号 15 を、問われた向きが facing と同じ時だけ (読み手が前にいる。V07 §4.1)
+//! - 入ったコンパレーター: 同じ向きにだけ、強い信号 7・弱い信号 9。本物はどちらも BE の値 (V07 §4.1) で、ここでは、
+//!   リピーターの 15 とも、互いとも違う決まった数にする (どの口を読んだかを見分けるため)
 
 use crate::level::{Config, Level};
 use crate::rules::{Placement, Rules};
@@ -346,7 +348,8 @@ impl Rules for Probe {
         match state.behavior() {
             Behavior::Lever if state == powered_lever() => 15,
             Behavior::Wire => state.value(WIRE_POWER) as i32,
-            Behavior::Repeater => repeater_output(state, dir),
+            Behavior::Repeater if outputs_toward(state, dir) => 15,
+            Behavior::Comparator if outputs_toward(state, dir) => COMPARATOR_WEAK,
             _ => 0,
         }
     }
@@ -355,29 +358,32 @@ impl Rules for Probe {
         // 読み手から源への向きが上 = 読み手は源の真下。
         if state == powered_lever() && dir == Dir::Up {
             15
-        } else if state.behavior() == Behavior::Repeater {
-            repeater_output(state, dir)
         } else {
-            0
+            match state.behavior() {
+                Behavior::Repeater if outputs_toward(state, dir) => 15,
+                Behavior::Comparator if outputs_toward(state, dir) => COMPARATOR_STRONG,
+                _ => 0,
+            }
         }
     }
 }
 
-/// 入ったリピーターが、向き `dir` で問われた時に出す値。facing と同じ向きにだけ 15。
-fn repeater_output(state: StateId, dir: Dir) -> i32 {
-    let facing = block::REPEATER.prop("facing").unwrap();
-    let powered = block::REPEATER.prop("powered").unwrap();
-    let toward = match state.value_name(facing) {
+/// 入ったコンパレーターの強い信号と弱い信号 (冒頭の注)。
+pub const COMPARATOR_STRONG: i32 = 7;
+pub const COMPARATOR_WEAK: i32 = 9;
+
+/// ダイオードが入っていて、向き `dir` で問われた時に出力するか (facing と同じ向きにだけ出す)。
+fn outputs_toward(diode: StateId, dir: Dir) -> bool {
+    let block = diode.block();
+    let facing = block.prop("facing").unwrap();
+    let powered = block.prop("powered").unwrap();
+    let toward = match diode.value_name(facing) {
         "north" => Dir::North,
         "south" => Dir::South,
         "west" => Dir::West,
         _ => Dir::East,
     };
-    if state.value_name(powered) == "true" && toward == dir {
-        15
-    } else {
-        0
-    }
+    diode.value_name(powered) == "true" && toward == dir
 }
 
 /// ダストの power の、名前順の添字 (east, north, power, south, west)。
