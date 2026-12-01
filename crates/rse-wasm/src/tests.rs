@@ -979,6 +979,15 @@ fn a_row_without_an_arm_is_unimplemented_through_the_window() {
     assert_eq!(place(0, 1), Status::UNIMPLEMENTED.0);
     assert_eq!(place(0, 0), 0);
     assert_eq!(place(0, 400), status::OUT_OF_WORLD);
+    // 窓口を通さずに rse-core の置く手順へ渡すと、高さの外でも、置いた時の状態の口の答えで UNIMPLEMENTED を立てて戻る。
+    let mut direct = new_world(Config::default());
+    let outside = Input::Place {
+        pos: Pos::new(0, 400, 0),
+        state: StateId(asked as u16),
+    };
+    let out = direct.input(InputSection::A, outside);
+    assert!(!out.accepted);
+    assert_eq!(out.status, Status::UNIMPLEMENTED);
     let input = |kind: u32| rse_input(h, kind, 2, 1, 1, 0, 0);
     assert_eq!(input(input_kind::USE), Status::UNIMPLEMENTED.0);
     assert!(changes(h).unwrap().is_empty());
