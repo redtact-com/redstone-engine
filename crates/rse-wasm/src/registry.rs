@@ -184,6 +184,12 @@ impl Registry {
         if !world.can_set_all_raw(cells.iter().map(cell)) {
             return status::OUT_OF_WORLD;
         }
+        // BE の値が決められないマス (点いたコンパレーターを、書く時点の違う状態の上に書く件。値を運ぶ欄がまだ無い) があれば、
+        // 1 つも書かずに UNIMPLEMENTED を返す。列の全部を 1 度に渡す (途中の状態に依るので、1 件ずつは聞かない)。
+        // 状態コードは返すだけで、世界には残さない。今の表で当たるのは、点いたコンパレーターだけ。
+        if world.first_unloadable_raw(cells.iter().map(cell)).is_some() {
+            return Status::UNIMPLEMENTED.0;
+        }
         for c in cells {
             let (pos, state) = cell(c);
             let placed = world.set_state_raw(pos, state);

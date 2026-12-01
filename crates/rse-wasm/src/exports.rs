@@ -58,7 +58,10 @@ pub extern "C" fn rse_resolve(ptr: *const u8, len: u32, out: *mut u32) -> u32 {
 /// `mode` は `load_mode`。SETTLED は更新を出さずに置く (19 §4.2 の「そのまま」)。REBUILD は席だけで
 /// UNIMPLEMENTED を返す。StateId が表の外 (ARGUMENT) か、高さの外・格子の枠の外 (OUT_OF_WORLD) のマスが
 /// あれば、1 つも置かない (置く前に、今の格子と列を合わせて枠に収まるかを rse-core で確かめる。格子も広げない)。
-/// 置いたマスは変化の列に載る。
+/// SETTLED でも、BE の値が決められないマス (点いたコンパレーターを、書く時点の違う状態の上に書く件。値を運ぶ欄が
+/// まだ無い) があれば、UNIMPLEMENTED を返して 1 つも置かない。確かめの順は ARGUMENT → OUT_OF_WORLD → UNIMPLEMENTED。
+/// 同じ状態の上に書く件は断らない (同じ盤面の読み直しは、何も動かさない)。この UNIMPLEMENTED は返すだけで、世界には残らない。
+/// 置いたマスは変化の列に載る (BE の出し入れは載らない)。
 #[unsafe(no_mangle)]
 pub extern "C" fn rse_load(handle: u32, recs: *const CellRec, n: u32, mode: u32) -> u32 {
     with(|r| r.load(handle, recs.addr(), n, mode))

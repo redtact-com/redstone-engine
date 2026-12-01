@@ -962,7 +962,7 @@ fn abi_matches_the_engine_with_place_and_break() {
 }
 
 // 状態表に行があって腕の無い種類 (コンパレーター。#47) は、窓口からも UNIMPLEMENTED が返る。
-// 読み込みは状態コード 0 (更新を出さずに置くだけ)。置くと使うは何も書かない。壊すは空気にしてから立つ。
+// 点いていない物の読み込みは状態コード 0 (更新を出さずに置き、値 0 の BE が入る)。置くと使うは何も書かない。壊すは空気にしてから立つ。
 // 置けない所 (空気でない) は規則より前に 0 で断り、高さの外は窓口が OUT_OF_WORLD で断る。
 // 要求は点いた状態にする。点いた物の読み込みの断り (PR 9) を can_set_all_raw に混ぜると、ここが OUT_OF_WORLD になって落ちる。
 #[test]
@@ -996,5 +996,91 @@ fn a_row_without_an_arm_is_unimplemented_through_the_window() {
     assert_eq!(changes(h).unwrap(), [cell(1, 1, 0, "air")]);
     // 状態コードは、返した後に残らない。
     assert_eq!(rse_step(h, 1), 0);
+    assert_eq!(rse_world_free(h), 0);
+}
+
+// 点いたコンパレーターの読み込み (settled) は、1 つも置かずに UNIMPLEMENTED を返す (BE の値を運ぶ欄がまだ無い。
+// docs/architecture.md §6)。変化の列は空のままで、状態コードも格子の広がりも後に残らない。
+// 確かめの順は ARGUMENT → OUT_OF_WORLD → UNIMPLEMENTED。
+#[test]
+fn load_refuses_a_lit_comparator_without_writing() {
+    let h = rse_world_new();
+    let lit = "comparator[powered=true]";
+    let cells = [
+        cell(0, 0, 0, "stone"),
+        cell(0, 1, 0, lit),
+        cell(16 * 255, 0, 0, "stone"),
+    ];
+    assert_eq!(load(h, &cells, load_mode::SETTLED), Status::UNIMPLEMENTED.0);
+    assert_eq!(changes(h).unwrap(), []);
+    assert_eq!(rse_step(h, 1), 0);
+    // 格子が広がっていれば、-10 のセクションは枠を超える。
+    assert_eq!(load(h, &[cell(-16 * 10, 0, 0, "stone")], 0), 0);
+    assert_eq!(changes(h).unwrap().len(), 1);
+    assert_eq!(rse_world_free(h), 0);
+
+    // 順: 表の外の StateId と、置けないマスが先。
+    let h = rse_world_new();
+    let bad = CellRec {
+        x: 5,
+        y: 0,
+        z: 0,
+        state: STATE_COUNT as u32,
+    };
+    assert_eq!(load(h, &[cell(0, 1, 0, lit), bad], 0), status::ARGUMENT);
+    let high = cell(0, 400, 0, "stone");
+    assert_eq!(
+        load(h, &[cell(0, 1, 0, lit), high], 0),
+        status::OUT_OF_WORLD
+    );
+    let far = [cell(0, 1, 0, lit), cell(4096, 1, 0, "stone")];
+    assert_eq!(load(h, &far, 0), status::OUT_OF_WORLD);
+    // 同じマスが 2 度出る列: 比べる相手は、その件を書く時点の状態。点いていない物 → 点いた物は断る。
+    let twice = [cell(0, 1, 0, "comparator"), cell(0, 1, 0, lit)];
+    assert_eq!(load(h, &twice, 0), Status::UNIMPLEMENTED.0);
+    let twice = [cell(0, 1, 0, "stone"), cell(0, 1, 0, lit)];
+    assert_eq!(load(h, &twice, 0), Status::UNIMPLEMENTED.0);
+    assert_eq!(changes(h).unwrap(), []);
+    assert_eq!(rse_world_free(h), 0);
+}
+
+// 同じ盤面の読み直しは、何も動かさない (状態コード 0・変化 0 件)。点いていないコンパレーターは値 0 の BE と一緒に入る。
+// 点いた物は、窓口のどの道 (読み込み・置く・setblock) でも世界に入らない。
+#[test]
+fn reloading_the_same_cells_is_quiet() {
+    let h = rse_world_new();
+    let cells = [
+        cell(0, 0, 0, "stone"),
+        cell(1, 0, 0, "stone"),
+        cell(1, 1, 0, "comparator[mode=subtract]"),
+    ];
+    assert_eq!(load(h, &cells, load_mode::SETTLED), 0);
+    assert_eq!(changes(h).unwrap().len(), 3);
+    for _ in 0..2 {
+        assert_eq!(load(h, &cells, load_mode::SETTLED), 0);
+        assert_eq!(changes(h).unwrap(), []);
+    }
+    assert_eq!(rse_step(h, 1), 0);
+    assert_eq!(changes(h).unwrap(), []);
+    let lit = id("comparator[powered=true]");
+    let at = CellRec {
+        x: 0,
+        y: 1,
+        z: 0,
+        state: lit,
+    };
+    assert_eq!(load(h, &[at], load_mode::SETTLED), Status::UNIMPLEMENTED.0);
+    for kind in [input_kind::PLACE, input_kind::SET_BLOCK] {
+        let section = if kind == input_kind::PLACE { 2 } else { 1 };
+        let got = rse_input(h, kind, section, 0, 1, 0, lit);
+        assert_eq!(got, Status::UNIMPLEMENTED.0, "{kind}");
+    }
+    // 点いていない物の上に、点いた物 (同じ種類の別の状態) を読むのも断る。
+    let over = CellRec { x: 1, y: 1, ..at };
+    assert_eq!(
+        load(h, &[over], load_mode::SETTLED),
+        Status::UNIMPLEMENTED.0
+    );
+    assert_eq!(changes(h).unwrap(), []);
     assert_eq!(rse_world_free(h), 0);
 }

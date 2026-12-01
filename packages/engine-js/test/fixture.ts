@@ -3,7 +3,10 @@
  *
  * - 初めの盤面は tick −1 の状態。t = 0 では step を呼ばず、tick 0 の入力だけを入れて読む。
  *   step を呼ぶのは t ≧ 1 だけ (19 §4.1・conformance/fixtures/SOURCES.md)。
- * - 盤面は更新を出さずに置く (load の settled)。
+ * - 盤面は更新を出さずに置く (load の settled)。点いていないコンパレーターは、値 0 の BE と一緒に入る。
+ * - 初めの盤面の点いたコンパレーターは断る (同じマスに、すぐ前の件が同じ状態を書いている時を除く)。BE の値を運ぶ欄 (comparators) を
+ *   まだ読まないので、出力値が決まらない (docs/architecture.md §6)。load が UNIMPLEMENTED を返して 1 つも置かないので、最初の
+ *   読めないマスを探して、native と同じ文で断る。今の表で当たるのは、点いたコンパレーターだけ。
  * - 期待は変化のあった tick の差分。差分を積んだ盤面と、領域の全マスを毎 tick 比べる。書いていないマスは空気。
  * - 実際の盤面は、変化の窓 (rse_changes) だけで直した写しである。wasm から 1 マスずつ読む関数は無いので、
  *   変化の列の抜け (書き出さなかった変化) と違う状態は、ここで不一致として出る。余り (変わっていないマスの
@@ -19,6 +22,8 @@
  *   窓口は受け付けたか (accepted) を返さないので、place の前後で変化の列を読み切り、そのマスが変わったかを見る。「(マスが変わらない)」の
  *   札が付くのは、断られた時と、受けた物がその入力の連鎖で消えた時 (V04 §4.13)。空気を壊す break は、受けて何もしない。
  * - place と break の座標が領域の外・place の座標が高さの外か格子の枠の外なら、盤面を進める前に断る (runFixture)。
+ * - 断る順は「ticks を超える tick → 領域の外の入力 → 初めの盤面 (置けないマス → 点いたコンパレーター) → place の高さと枠」
+ *   (native と同じ)。
  * - startGameTime は読むが、持つだけ。世界の時計は 0 から始まるままで、報告も変わらない。
  * - 数は整数の字面だけを読む。JSON.parse は `8.0`・`-0`・`1e1` を 8・0・10 にするので、reviver で字面 (context.source) を見て、
  *   整数の字面でない数を印 (NOT_INTEGER) に替える。印は数でも文字列でもオブジェクトでもないので、どの欄でも native
@@ -30,7 +35,7 @@
  */
 
 import type { Engine } from '../src/engine'
-import { ABI_STATUS, EngineError, SECTION, type Section, statusNames } from '../src/abi'
+import { ABI_STATUS, ENGINE_STATUS, EngineError, SECTION, type Section, statusNames } from '../src/abi'
 import type { RustWorld } from '../src/world'
 
 export interface Pos {
@@ -317,13 +322,19 @@ function* region(f: Fixture): Generator<Pos> {
   }
 }
 
-/** native と同じく fixture の並びで 1 マスずつ置き、最初に置けないマスを返す */
+/**
+ * fixture の並びで 1 マスずつ置き、最初に置けないマス (高さの外・格子の枠の外) を返す (native の check_blocks のアと同じマス)。
+ * 枠は箱の広さだけで決まるので、空気でないマスは、決まった 1 つ (石) にして置く (checkRoom と同じ)。元の状態のまま置くと、
+ * 点いたコンパレーターは断られて試しの世界に入らず、格子が広がらないので、その先の枠の外を見失う。
+ * 空気は空気のまま置く (何も無い所の空気は格子を広げない。石にすると、置けるはずのマスを置けないと言う)
+ */
 function firstUnplaceable(f: Fixture, engine: Engine): Pos | undefined {
+  const stone = engine.resolve('stone')
   const probe = engine.createWorld()
   try {
     for (const b of f.blocks) {
       try {
-        probe.load([{ ...b.pos, state: b.state }])
+        probe.load([{ ...b.pos, state: engine.states.has(b.state, 'AIR') ? b.state : stone }])
       } catch (e) {
         if (e instanceof EngineError && e.status & ABI_STATUS.OUT_OF_WORLD) return b.pos
         throw e
@@ -335,17 +346,37 @@ function firstUnplaceable(f: Fixture, engine: Engine): Pos | undefined {
   }
 }
 
-/** 既定の組み方: fixture の blocks を、更新を出さずに置く (load の settled) */
-export const loadBlocks: Build = (world, f, engine) => {
+/**
+ * fixture の並びで、元の状態のまま 1 マスずつ読み込み、最初に読めないマス (load が UNIMPLEMENTED を返す件) を返す
+ * (native の check_blocks のイと同じマス)。前の件は試しの世界に入っているので、比べる相手は、その件を書く時点の状態になる。
+ * 全部が置けると分かった後 (load が OUT_OF_WORLD を投げなかった後) にだけ呼ぶ
+ */
+function firstUnloadable(f: Fixture, engine: Engine): Pos | undefined {
+  const probe = engine.createWorld()
   try {
-    const status = world.load(f.blocks.map(b => ({ ...b.pos, state: b.state })))
-    if (status !== 0) throw new Error(`置いた時に状態コード ${statusNames(status).join(' | ')}`)
+    return f.blocks.find(b => (probe.load([{ ...b.pos, state: b.state }]) & ENGINE_STATUS.UNIMPLEMENTED) !== 0)?.pos
+  } finally {
+    probe.dispose()
+  }
+}
+
+/** 既定の組み方: fixture の blocks を、更新を出さずに置く (load の settled)。置けないマス → 読めないマスの順に断る */
+export const loadBlocks: Build = (world, f, engine) => {
+  let status: number
+  try {
+    status = world.load(f.blocks.map(b => ({ ...b.pos, state: b.state })))
   } catch (e) {
     // load は全部か無しかなので、native と同じ文 (最初に置けないマスの座標) のために、1 マスずつ置き直して探す。
     const at = e instanceof EngineError && e.status & ABI_STATUS.OUT_OF_WORLD ? firstUnplaceable(f, engine) : undefined
     if (at === undefined) throw e
     throw new Error(`(${at.x}, ${at.y}, ${at.z}) に置けない (高さか格子の枠の外)`)
   }
+  if (status & ENGINE_STATUS.UNIMPLEMENTED) {
+    // 1 つも置かれていない。最初の読めないマスを探す。
+    const at = firstUnloadable(f, engine)
+    if (at !== undefined) throw new Error(`(${at.x}, ${at.y}, ${at.z}) の点いたコンパレーターを読み込めない (BE の値を運ぶ欄がまだ無い)`)
+  }
+  if (status !== 0) throw new Error(`置いた時に状態コード ${statusNames(status).join(' | ')}`)
 }
 
 /** `ticks` を超える tick の入力と期待を断る。入力・期待の順に見て、最初の 1 つを出す (native の check_ticks と同じ) */
@@ -403,8 +434,9 @@ export function requestOf(record: number, engine: Engine): number {
 
 /**
  * wasm の世界で回して、毎 tick の領域の全マスを期待と比べる。初めの盤面は `build` で組む。
- * `ticks` を超える tick・領域の外の place と break・高さか格子の枠の外の place は、読んだ時でなく、ここで盤面を進める前に断る
- * (ticks → 領域 → 初めの盤面 → 高さと枠の順。読んだ後に写しを変えた試験でも、黙って残さない)
+ * `ticks` を超える tick・領域の外の place と break・初めの盤面の置けないマスと点いたコンパレーター・高さか格子の枠の外の place は、
+ * 読んだ時でなく、ここで盤面を進める前に断る
+ * (ticks → 領域 → 初めの盤面 (置けないマス → 点いたコンパレーター) → place の高さと枠の順。読んだ後に写しを変えた試験でも、黙って残さない)
  */
 export function runFixture(f: Fixture, engine: Engine, build: Build = loadBlocks): Report {
   checkTicks(f)
