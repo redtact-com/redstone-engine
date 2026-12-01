@@ -19,6 +19,7 @@
 //! | [`input`] | tick の外の入力と区間の印。使う・置く (置いた後のフックまで)・壊す | V01 §2.4・§4.10・19 §4.1・V04 §4.13・§4.14・§4.10・V06 §4.14 |
 //! | [`signal`] | 信号の問い合わせ (弱い・強い・導体・ダイオードの側面の入力) | V05 §2.3・§4.1・V07 §4.3 |
 //! | [`status`] | 状態コード | 19 §2.5 |
+//! | [`summary`] | 状態の要約 (世界の全状態の字と、その FNV-1a) | 19 §3.9・§4.4 |
 //! | `trace` | 実行した操作の列と順序の指紋。trace の feature で組む時だけある ([`TRACE`]) | 19 §4.4 |
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
@@ -36,6 +37,7 @@ pub mod set_block;
 pub mod signal;
 pub mod state;
 pub mod status;
+pub mod summary;
 pub mod table;
 pub mod ticks;
 #[cfg(feature = "trace")]

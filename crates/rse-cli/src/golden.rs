@@ -5,17 +5,8 @@
 //!
 //! - 順序のハッシュと件数は、rse-core の trace の事象の列から作る (`rse_core::trace::Fingerprint`)。trace の feature で
 //!   組む時だけ作れる。
-//! - 状態の要約は、世界の全状態 (19 §3.9 のうち、今の骨格にある物) を 1 つの字の列に書いて畳んだ FNV-1a (64 ビット)。
-//!   trace あり・なしのどちらでも作れる。入れる物と並び:
-//!   1. 空気でないマスの全部 (位置と blockstate の文字列。y・z・x の順)。比べる領域のマスと、変化の列に載ったマスから
-//!      拾う (領域の外へ書いた物も入る)
-//!   2. ゲーム時刻・時計・空の暗さ・予約順のカウンター (V01 §2.3・V02 §3.6)
-//!   3. 動きを変える設定 (高さの範囲・連鎖の上限・1 tick の予約の上限・ブロックイベントの安全弁)
-//!   4. 予約 tick の中身 (位置・種類・発火 tick・優先度・予約順) を、キューの鍵の順で (V02 §2.4・§5.4)
-//!   5. ブロックイベントの列 (位置・種類・A・B) を、配る順で (V03 §7.3)
-//!   - 入れない物: tick の境目で決まった値になる物 (handling_tick は偽・今 tick 分の予約の列と更新器のスタックは空。
-//!     19 §3.9 の下の表) と、素子が世界ごとに持つ状態 (ダストの「評価中」の印。境目では偽)。BE と乱数は、
-//!     入る段で足す
+//! - 状態の要約は、世界の全状態の字を畳んだ値。trace あり・なしのどちらでも作れる。書き手・入れる物・並びは rse-core の summary
+//!   (`rse_core::summary`) にある。
 //! - 確かめ方は組み方で分かれる。
 //!   - どちらの組み方でも、状態の要約の列を比べる (fixture の顔ぶれと、tick 0 から ticks までの行の並びも)。
 //!   - trace あり: 加えて、golden の全部の字 (頭の注と列の名前も) を、作り直した字と比べる。1 字でも違えば合わない。
@@ -26,37 +17,15 @@
 //!   golden を変える PR は挙動の変更として扱い、典拠のメモの節を本文に書く (19 §4.4・docs/architecture.md §6)。
 
 use crate::fixture::Fixture;
-use rse_engine::{Pos, World};
 use std::collections::BTreeSet;
-use std::fmt::Write;
 
 #[cfg(feature = "trace")]
-use rse_engine::rse_core::trace::{Fingerprint, Kind, Record};
-
-/// 位置の鍵 (y・z・x の順に並ぶ。fixture の実行器と同じ読む順)。
-type Key = (i32, i32, i32);
-
-fn key(pos: Pos) -> Key {
-    (pos.y, pos.z, pos.x)
-}
-
-/// FNV-1a (64 ビット)。rse-core の trace の指紋と同じ式 (trace なしでも組めるよう、ここにも置く)。
-struct Fnv(u64);
-
-impl Fnv {
-    fn new() -> Fnv {
-        Fnv(0xcbf2_9ce4_8422_2325)
-    }
-}
-
-impl Write for Fnv {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        for byte in s.bytes() {
-            self.0 = (self.0 ^ byte as u64).wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        Ok(())
-    }
-}
+use rse_engine::{
+    Pos,
+    rse_core::trace::{Fingerprint, Kind, Record},
+};
+#[cfg(feature = "trace")]
+use std::fmt::Write;
 
 /// fixture の 1 tick 分。
 #[derive(Clone, Debug)]
@@ -69,92 +38,13 @@ pub struct TickRow {
     pub records: Vec<Record>,
 }
 
-/// 世界の状態の要約の字 (冒頭の注の 1〜5)。`seen` は空気でないマスを含みうる位置の全部 (読む順に並ぶ)。
-fn state_text(world: &World, seen: &BTreeSet<Key>) -> String {
-    let mut out = String::new();
-    // 1. マス。String への書き込みは失敗しない。
-    for &(y, z, x) in seen {
-        let state = world.get_state(Pos::new(x, y, z));
-        if !state.is_air() {
-            let _ = writeln!(out, "{x},{y},{z} {state}");
-        }
-    }
-    // 2. 時刻とカウンター。
-    let _ = writeln!(
-        out,
-        "time {} clock {} sky {} sub {}",
-        world.game_time(),
-        world.clock(),
-        world.sky_darken(),
-        world.sub_tick()
-    );
-    // 3. 設定。
-    let config = world.config();
-    let safety = config
-        .block_event_safety
-        .map_or("-".to_owned(), |n| n.to_string());
-    let _ = writeln!(
-        out,
-        "config {} {} {} {} {safety}",
-        config.min_y, config.height, config.max_chained_updates, config.max_ticks_per_tick
-    );
-    // 4. 予約 tick。
-    for tick in world.scheduled_ticks() {
-        let _ = writeln!(
-            out,
-            "tick {},{},{} {} {} {} {}",
-            tick.pos.x,
-            tick.pos.y,
-            tick.pos.z,
-            tick.kind.name(),
-            tick.trigger,
-            tick.priority as i8,
-            tick.sub
-        );
-    }
-    // 5. ブロックイベント。
-    for event in world.block_event_queue() {
-        let _ = writeln!(
-            out,
-            "event {},{},{} {} {} {}",
-            event.pos.x,
-            event.pos.y,
-            event.pos.z,
-            event.block.name(),
-            event.a,
-            event.b
-        );
-    }
-    out
-}
-
-/// 世界の状態の要約 (冒頭の注)。[`state_text`] の字の FNV-1a。
-fn state_summary(world: &World, seen: &BTreeSet<Key>) -> u64 {
-    let mut hash = Fnv::new();
-    // Fnv の書き込みは失敗しない。
-    let _ = hash.write_str(&state_text(world, seen));
-    hash.0
-}
-
 /// fixture 1 本を回し、毎 tick の行を作る。比べ方は実行器のまま (合わない fixture も、行は作る)。
 pub fn observe(fixture: &Fixture) -> Result<Vec<TickRow>, String> {
-    let mut seen: BTreeSet<Key> = BTreeSet::new();
-    for y in fixture.from.y..=fixture.to.y {
-        for z in fixture.from.z..=fixture.to.z {
-            for x in fixture.from.x..=fixture.to.x {
-                seen.insert((y, z, x));
-            }
-        }
-    }
     let mut rows = Vec::new();
     fixture.run_observed(|tick, world| {
-        // 変化の列に載ったマス (初めの盤面を含む) を拾う。取り出しても世界の挙動は変わらない。
-        for change in world.drain_changes() {
-            seen.insert(key(change.pos));
-        }
         rows.push(TickRow {
             tick,
-            state: state_summary(world, &seen),
+            state: world.state_summary(),
             #[cfg(feature = "trace")]
             records: world.take_trace(),
         });
@@ -593,34 +483,6 @@ mod tests {
         // tick ごとにゲーム時刻が進むので、静かな盤面でも要約は毎 tick 変わる。
         assert!(plain[0] != plain[1] && plain[1] != plain[2]);
         assert!(plain.iter().zip(&outside).all(|(a, b)| a != b));
-    }
-
-    // 状態の要約の字は、マス・時刻とカウンター・設定・予約 tick の中身 (キューの鍵の順)・ブロックイベントの列を持つ。
-    #[test]
-    fn state_text_holds_the_whole_state() {
-        use rse_engine::rse_core::TickPriority;
-        use rse_engine::rse_core::state::block::REDSTONE_LAMP;
-        use rse_engine::{Config, StateId, new_world};
-        let mut world = new_world(Config::default());
-        let (a, b) = (Pos::new(1, 0, 0), Pos::new(2, 0, 0));
-        world.set_state_raw(a, StateId::parse("redstone_lamp[lit=true]").unwrap());
-        world.schedule_tick(a, REDSTONE_LAMP, 4, TickPriority::Normal);
-        world.schedule_tick(b, REDSTONE_LAMP, 2, TickPriority::High);
-        world.block_event(a, REDSTONE_LAMP, 1, 2);
-        let seen = BTreeSet::from([key(a), key(b)]);
-        assert_eq!(
-            state_text(&world, &seen),
-            "1,0,0 redstone_lamp[lit=true]\n\
-             time 0 clock 0 sky 0 sub 2\n\
-             config -64 384 1000000 65536 -\n\
-             tick 2,0,0 redstone_lamp 2 -1 1\n\
-             tick 1,0,0 redstone_lamp 4 0 0\n\
-             event 1,0,0 redstone_lamp 1 2\n"
-        );
-        // 重複で捨てた予約も予約順のカウンターを進める (V02 §3.6)。予約の中身が同じでも、要約が変わる。
-        let before = state_summary(&world, &seen);
-        assert!(!world.schedule_tick(a, REDSTONE_LAMP, 4, TickPriority::Normal));
-        assert_ne!(state_summary(&world, &seen), before);
     }
 
     // trace ありでは、順序の列と件数の 1 字・頭の注の 1 字を変えても合わない。

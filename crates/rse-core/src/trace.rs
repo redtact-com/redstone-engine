@@ -25,7 +25,7 @@
 //! - 受け手を呼ばない物は記録しない: フラグ 128 で捨てた SU (V04 §4.6 の 2)・種類が合わずに空振りした予約 tick と
 //!   ブロックイベント (V02 §4.6・V03 §4.3)・上限で捨てた更新 (V04 §4.3。状態コード CHAIN_LIMIT が立つ)。
 //! - 書き込みの中のフック (設置・撤去・間接の SU) と、信号の問い合わせは記録しない。19 §4.4 の列に無く、
-//!   どれも書き込みと受け手の口の中で決まった順に走る。書き込みの結果は、状態の要約 (rse-cli の golden) が見る。
+//!   どれも書き込みと受け手の口の中で決まった順に走る。書き込みの結果は、状態の要約 ([`crate::summary`]) が見る。
 //! - BE の tick (L13) は、BE が入る段で足す (19 §4.4 の 4 種目。今の表に BE を持つブロックは無い)。
 //! - Orientation (V04 §4.9) は持たない。既定の設定では、どの NC でも常に無しである。
 //! - 「ピストンで動いたか」は持つ。呼び元が渡す値 (V04 §3.4・§4.5) で、既定の設定でも真になりうる
@@ -54,6 +54,7 @@ use crate::input::{Input, InputSection};
 use crate::level::Level;
 use crate::rules::Rules;
 use crate::state::{BlockId, StateId};
+use crate::summary::{FNV_OFFSET, Fnv};
 use crate::ticks::TickPriority;
 use alloc::vec::Vec;
 use core::fmt;
@@ -260,22 +261,6 @@ impl fmt::Display for Record {
                 handled,
             } => write!(f, " {} {state} {a} {b} {handled}", At(pos)),
         }
-    }
-}
-
-/// FNV-1a (64 ビット) の初めの値と掛ける数。
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
-/// 書いた字を 1 バイトずつ畳む FNV-1a。
-struct Fnv(u64);
-
-impl fmt::Write for Fnv {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        for byte in s.bytes() {
-            self.0 = (self.0 ^ byte as u64).wrapping_mul(FNV_PRIME);
-        }
-        Ok(())
     }
 }
 
