@@ -632,6 +632,7 @@ describe('読むだけの口 (窓口の版 3)', () => {
   it('予約の一覧は、予約が持つ物をそのまま返す (写し)', () => {
     const world = engine.createWorld()
     expect(world.scheduledTicks()).toEqual({ nextOrder: 0, ticks: [] })
+    expect(world.scheduledTicks().ticks).not.toBe(world.scheduledTicks().ticks) // 0 件でも、毎回別の列
     world.load([at(15, 2, 31, 'stone'), at(15, 3, 31, LEVER), at(16, 3, 31, LAMP)])
     world.load([at(-8, 2, -9, 'stone'), at(-8, 3, -9, LEVER), at(-8, 2, -8, 'stone'), at(-8, 3, -8, 'repeater[delay=3,facing=north]')])
     world.step(2)
@@ -773,7 +774,7 @@ describe('読むだけの口 (窓口の版 3)', () => {
     const split = (v: bigint) => [Number(BigInt.asIntN(32, v)), Number(BigInt.asIntN(32, v >> 32n))]
     const put = (field: 'trigger' | 'order' | 'next', v: bigint) => {
       head = [1, ...split(field === 'next' ? v : 2n)]
-      rec = [-1, 2, -3, 4, -3, ...split(field === 'trigger' ? v : 3n), ...split(field === 'order' ? v : 4n)]
+      rec = [-30_000_001, 40_000, -0x80000000, 0xffff, 1, ...split(field === 'trigger' ? v : 3n), ...split(field === 'order' ? v : 4n)]
     }
     const max = BigInt(Number.MAX_SAFE_INTEGER)
     for (const v of [0n, 1n, -1n, 0xffffffffn, 0x80000000n, 1n << 32n, -(1n << 32n), (5n << 32n) | 0x90000000n, max, -max]) {
@@ -782,10 +783,14 @@ describe('読むだけの口 (窓口の版 3)', () => {
         const [trigger, order] = [field === 'trigger' ? Number(v) : 3, field === 'order' ? Number(v) : 4]
         expect(world.scheduledTicks()).toEqual({
           nextOrder: field === 'next' ? Number(v) : 2,
-          ticks: [{ x: -1, y: 2, z: -3, block: 4, priority: -3, trigger, order }],
+          ticks: [{ x: -30_000_001, y: 40_000, z: -0x80000000, block: 0xffff, priority: 1, trigger, order }],
         })
       }
     }
+    // 種類は空気 (0) のこともある (V02 §5.6)。
+    head = [1, 0, 0]
+    rec = [0x7fffffff, -40_000, 7, 0, 3, 0, 0, 0, 0]
+    expect(world.scheduledTicks().ticks).toEqual([{ x: 0x7fffffff, y: -40_000, z: 7, block: 0, priority: 3, trigger: 0, order: 0 }])
     // 安全な整数の外は、どの欄かを言って断る。
     const texts = { trigger: '発火 tick が安全な整数でない', order: '予約順が安全な整数でない', next: '予約順のカウンターが安全な整数でない' }
     for (const v of [max + 1n, -max - 1n, (1n << 63n) - 1n, -(1n << 63n)]) {
@@ -846,7 +851,7 @@ describe('読むだけの口 (窓口の版 3)', () => {
     const e = await Engine.load(WASM, STATES)
     const world = e.createWorld()
     const [lit, stone] = [e.resolve('redstone_lamp[lit=true]'), e.resolve('stone')]
-    const n = 8_000
+    const n = 0x1_0001 // 件数を 16 ビットで切らない
     const [x, z] = [(i: number) => i % 100, (i: number) => Math.floor(i / 100) * 2]
     // 1,000 件ずつ読み込む (作業領域を広げすぎると、その隙間に列が入り、線形メモリが伸びない)。
     const cells = new Int32Array(n * 4)

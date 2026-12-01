@@ -915,7 +915,7 @@ fn scheduled_ticks_list_the_queue_in_key_order() {
     assert_eq!(scheduled(h), Some((vec![], 0)));
     let (lamp, repeater) = (block::REDSTONE_LAMP, block::REPEATER);
     let id = |b: BlockId| b.default_state().0 as u32;
-    // 位置のマスは空気のまま。チャンクは 4 つ。
+    // 位置のマスは空気のまま。チャンクは 3 つ。
     let at = |x: i32| Pos::new(x, -x - 7, 2 * x);
     for (x, kind, delay, p) in [
         (1, lamp, 4, -1),
@@ -976,6 +976,21 @@ fn scheduled_ticks_list_the_queue_in_key_order() {
             (7, -300, id(lamp)),
         ]
     );
+    // 座標は 32 ビットのまま (16 ビット・f32 に入らない値)。遠い先の予約と、優先度の 1 と 2 も、そのまま並ぶ。
+    let far = [
+        ([30_000_001, 40_000, -70_000], 200_000, 1),
+        ([-70_000, -40_000, -30_000_001], 200_001, 2),
+    ];
+    for ([x, y, z], delay, p) in far {
+        let (pos, p) = (Pos::new(x, y, z), TickPriority::by_value(p));
+        assert!(with_world(h, |w| w.schedule_tick(pos, lamp, delay, p)));
+    }
+    let (all, next) = scheduled(h).unwrap();
+    let want = [
+        (far[0].0, id(lamp), 200_001, 1, next - 2),
+        (far[1].0, id(lamp), 200_002, 2, next - 1),
+    ];
+    assert_eq!(rows(&all[all.len() - 2..]), want);
     assert_eq!(rse_world_free(h), 0);
 }
 
@@ -1010,10 +1025,16 @@ fn the_list_has_no_limit() {
 #[test]
 fn reading_moves_nothing() {
     let (read, plain) = (rse_world_new(), rse_world_new());
+    // 触らない隣の世界。取り出していない変化と状態コードを持つ。
+    let idle = rse_world_new();
+    assert_eq!(load(idle, &circuit(), 0), 0);
+    with_world(idle, |w| w.raise(Status::SAFETY));
     let look = |h: u32| {
         if h == read {
             scheduled(h).unwrap();
             summary(h).unwrap();
+            assert_eq!(scheduled(0xFFFF), None);
+            assert_eq!(summary(0xFFFF), Err(status::HANDLE));
             assert!(rse_scheduled_ticks(h, core::ptr::null_mut()).is_null());
             assert_eq!(
                 rse_state_summary(h, core::ptr::null_mut()),
@@ -1050,7 +1071,11 @@ fn reading_moves_nothing() {
         }
         seen
     };
-    let (read_seen, plain_seen) = (run(read), run(plain));
+    let read_seen = run(read);
+    // 読んでいる間、隣の世界の変化と状態コードも動かない。
+    assert_eq!(changes(idle).unwrap(), circuit());
+    assert_eq!(rse_step(idle, 1), Status::SAFETY.0);
+    let plain_seen = run(plain);
     assert_eq!(read_seen, plain_seen);
     // 素通りしていない: 積んだ状態コードは最初の tick が返し、変化の列は 1 回目だけにあり、空の暗さは L4 で入った。
     assert_eq!(read_seen[5].0, Status::SAFETY.0);
@@ -1058,7 +1083,7 @@ fn reading_moves_nothing() {
     let counts: Vec<_> = lists.map(|list| list.unwrap().len()).collect();
     assert_eq!((counts[0] > 0, counts[1]), (true, 0));
     assert_eq!((read_seen[4].1.1, read_seen[5].1.1), (0, 7));
-    for h in [read, plain] {
+    for h in [read, plain, idle] {
         assert_eq!(rse_world_free(h), 0);
     }
 }
@@ -1118,12 +1143,17 @@ fn the_two_reads_refuse_bad_handles_and_pointers() {
         }
     }
     assert!(only(0, 0));
-    for at in [0, 4, 16, size - 12] {
-        fill();
-        assert!(!rse_scheduled_ticks(h, base.wrapping_add(at).cast()).is_null());
-        assert_eq!(peek_u32(base.wrapping_add(at)), 1);
-        assert!(only(at, 12), "{at}");
+    // 0 件の世界でも、書くのは 3 語だけ。
+    let empty = rse_world_new();
+    for (world, n) in [(h, 1), (empty, 0)] {
+        for at in [0, 4, 16, size - 12] {
+            fill();
+            assert!(!rse_scheduled_ticks(world, base.wrapping_add(at).cast()).is_null());
+            assert_eq!(peek_u32(base.wrapping_add(at)), n);
+            assert!(only(at, 12), "{at}");
+        }
     }
+    assert_eq!(rse_world_free(empty), 0);
     for at in [0, 4, 16, size - 8] {
         fill();
         assert_eq!(rse_state_summary(h, base.wrapping_add(at).cast()), 0);
@@ -1131,55 +1161,92 @@ fn the_two_reads_refuse_bad_handles_and_pointers() {
     }
     let gone = rse_world_new();
     assert_eq!(rse_world_free(gone), 0);
+    let out = base.wrapping_add(16).cast();
     for stale in [gone, 0, 0xFFFF] {
         assert_eq!(scheduled(stale), None);
         assert_eq!(summary(stale), Err(status::HANDLE));
+        fill();
+        assert!(rse_scheduled_ticks(stale, out).is_null());
+        assert!(only(16, 12));
+        fill();
+        assert_eq!(rse_state_summary(stale, out), status::HANDLE);
+        assert!(only(0, 0));
     }
     assert_eq!(rse_world_free(h), 0);
 }
 
 // 列は世界ごと。次に a の一覧を読むか a を捨てるまで、どの口を呼んでも、前に返した列 (番地・件数・中身) は動かない。
+// 変化の列も同じで、次に a の変化を取り出すまで動かない (取り出すのは最後)。
 #[test]
 fn each_world_keeps_its_own_list() {
     let (a, b) = (rse_world_new(), rse_world_new());
     for (h, n) in [(a, 3), (b, 5)] {
         assert!((0..n).all(|x| schedule_lamp(h, x, 2)));
     }
+    assert_eq!(load(a, &[cell(9, 9, 9, "stone")], 0), 0);
+    let cells = rse_changes(a, rse_scratch(4).cast());
+    let moved = peek_cells(a, cells, 1);
     let ptr = rse_scheduled_ticks(a, rse_scratch(12).cast());
     let first = peek_ticks(a, ptr, 3);
-    let calls: [(&str, &dyn Fn()); 13] = [
+    let null = core::ptr::null_mut();
+    let calls: [(&str, &dyn Fn()); 21] = [
+        ("a の一覧を読んだだけ", &|| {}),
         ("a の step", &|| assert_eq!(rse_step(a, 1), 0)),
         ("a の使う", &|| assert_eq!(use_lever(a), 0)),
         ("a の置く", &|| assert_eq!(place(a, 0, 9, 0, "stone"), 0)),
+        ("a の壊す", &|| assert_eq!(break_at(a, 0, 50, 0), 0)),
+        ("a の断られた置く", &|| {
+            assert_eq!(place(a, 0, 400, 0, "stone"), status::OUT_OF_WORLD);
+        }),
         ("a の読み込み", &|| {
             assert_eq!(load(a, &[cell(5, 5, 5, "stone")], 0), 0);
         }),
-        ("a の変化", &|| assert_eq!(changes(a).unwrap().len(), 2)),
+        ("a の断られた読み込み", &|| {
+            let high = [cell(0, 400, 0, "stone")];
+            assert_eq!(load(a, &high, 0), status::OUT_OF_WORLD);
+            assert_eq!(rse_load(a, core::ptr::null(), 1, 0), status::ARGUMENT);
+        }),
         ("a の要約", &|| assert!(summary(a).is_ok())),
         ("b の step", &|| assert_eq!(rse_step(b, 1), 0)),
+        ("b の変化", &|| assert_eq!(changes(b), Some(vec![]))),
         ("b の一覧", &|| {
             let (list, next) = scheduled(b).unwrap();
             assert_eq!((list.len(), next), (5, 5));
         }),
+        ("b の要約", &|| assert!(summary(b).is_ok())),
         ("a の時計", &|| assert_eq!(rse_game_time(a), 1)),
         ("名前の解決", &|| assert!(resolve("stone").is_ok())),
+        ("作業領域をそのまま", &|| {
+            assert!(!rse_scratch(0).is_null());
+        }),
         ("作業領域を広げる", &|| {
             let wider = registry::with(|r| r.scratch_len()) as u32 + 64;
             assert!(!rse_scratch(wider).is_null());
         }),
         ("番地の誤り", &|| {
-            let null = core::ptr::null_mut();
-            assert!(rse_scheduled_ticks(a, null).is_null());
-            assert_eq!(rse_state_summary(a, null), status::ARGUMENT);
+            for h in [a, b] {
+                assert!(rse_scheduled_ticks(h, null).is_null());
+                assert_eq!(rse_state_summary(h, null), status::ARGUMENT);
+                assert!(rse_changes(h, null).is_null());
+            }
+        }),
+        ("ハンドルが無い", &|| {
+            assert_eq!((scheduled(0), changes(0)), (None, None));
+            assert_eq!(summary(0), Err(status::HANDLE));
+            assert_eq!(rse_world_free(0), status::HANDLE);
         }),
         ("別の世界を作って捨てる", &|| {
             assert_eq!(rse_world_free(rse_world_new()), 0);
         }),
+        // 変化の列が替わってよいのは、ここだけ。
+        ("a の変化", &|| assert_eq!(changes(a).unwrap().len(), 2)),
     ];
     for (what, call) in calls {
         call();
         let now = registry::with(|r| r.ticks_at(a, ptr, 3));
         assert_eq!(now.as_ref(), Some(&first), "{what}");
+        let now = registry::with(|r| r.changes_at(a, cells, 1));
+        assert!(what == "a の変化" || now.as_ref() == Some(&moved), "{what}");
     }
     // 次に読むと作り直す。b は予約が走り終わり、カウンターは残る。
     assert_eq!(rse_step(b, 2), 0);
