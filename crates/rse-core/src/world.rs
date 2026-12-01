@@ -476,7 +476,7 @@ mod tests {
         // 読む順に並んだ期待。5 つに 1 つは空気のまま。y の 40 と 100 の間に、マスの無い段がある。
         let mut expect = Vec::new();
         let mut i = 0;
-        for y in [-64, -33, -17, -1, 0, 5, 15, 16, 40, 100] {
+        for y in [-64, -33, -17, -1, 0, 5, 15, 16, 40, 100, 319] {
             for z in [-33, -16, -1, 0, 7, 15, 16, 47] {
                 for x in [-48, -17, -1, 0, 3, 15, 16, 31, 64] {
                     i += 1;
@@ -491,9 +491,11 @@ mod tests {
             assert!(w.set(Pos::new(*x, *y, *z), *state).is_some());
         }
         // 書いて消したマスは出ない (同じ段の、マスのあるセクションの間に、空になったセクションが残る)。
-        let gone = Pos::new(40, 5, 7);
-        w.set(gone, stone);
-        w.set(gone, StateId::AIR);
+        // 段の全部・同じ z の並びの全部が、空になったセクションの所もある。
+        for gone in [Pos::new(40, 5, 7), Pos::new(0, 60, 0), Pos::new(0, 5, -20)] {
+            w.set(gone, stone);
+            w.set(gone, StateId::AIR);
+        }
         let pending = w.pending_changes();
         assert_eq!(all(&w), expect);
         assert_eq!(w.pending_changes(), pending);

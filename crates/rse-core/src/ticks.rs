@@ -783,6 +783,63 @@ mod tests {
         assert!(!lv.schedule_tick(carried, LAMP, 1, Normal));
     }
 
+    // 素朴な模型との突き合わせ (V02 §4.3・§5.4)。模型は、予約の全部を鍵の順の 1 本の列で持ち、毎回、チャンクごとの先頭のうち
+    // 期限の来た物から (優先度, 予約順) が最小の物を取る。乱数 (固定の種) の盤面 1,000 枚 (上限 1〜4・4 チャンク・16 件・遅延 1〜4・
+    // 優先度は盤面ごとに 1〜7 種) で、毎 tick、走った順・状態コード・残りの予約の全部 (鍵の 3 つ)・集合 2 つが模型と同じ。
+    // 段 3 で 2 つ以上のチャンクが残る盤面・2 つの道が同じ tick に起きる盤面・持ち越した予約が、続けて取り出す比べ (段 2 の手順 3 の
+    // 自分と次点) と候補へ戻す鍵 (手順 4) に来る盤面は、ここだけにある。
+    #[test]
+    fn carry_over_matches_a_naive_model() {
+        let mut seed: u64 = 1;
+        let mut below = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 32) % n
+        };
+        for board in 0..1000 {
+            let limit = 1 + below(4) as usize;
+            let mut lv = level_with(Config {
+                max_ticks_per_tick: limit,
+                ..Config::default()
+            });
+            let priorities = 1 + board % 7;
+            for i in 0..16 {
+                let pos = lamp_at(&mut lv, below(4) as i32 * 16 + i);
+                let priority = below(priorities) as i32 - priorities as i32 / 2;
+                let delay = 1 + below(4) as i32;
+                lv.schedule_tick(pos, LAMP, delay, TickPriority::by_value(priority));
+            }
+            let all = lv.scheduled_ticks();
+            let mut left = all.clone();
+            let mut order: Vec<i32> = Vec::new();
+            for now in 1..=20 {
+                let status = lv.tick();
+                for _ in 0..limit {
+                    // left は鍵の順なので、チャンクの先頭は、そのチャンクの初めの 1 件。
+                    let best = (0..left.len())
+                        .filter(|&i| {
+                            left[i].trigger <= now
+                                && left[..i].iter().all(|t| t.pos.x >> 4 != left[i].pos.x >> 4)
+                        })
+                        .min_by_key(|&i| (left[i].priority, left[i].sub));
+                    let Some(best) = best else { break };
+                    order.push(left.remove(best).pos.x);
+                }
+                assert_eq!(ticked(&lv), order, "盤面 {board} の tick {now}");
+                assert_eq!(lv.scheduled_ticks(), left);
+                let carried = left.iter().any(|t| t.trigger <= now);
+                assert_eq!(status == Status::TICK_CARRYOVER, carried);
+                assert_eq!(status.is_ok(), !carried);
+                for t in &all {
+                    assert_eq!(lv.has_scheduled_tick(t.pos, LAMP), left.contains(t));
+                    assert!(!lv.will_tick_this_tick(t.pos, LAMP));
+                }
+            }
+            assert_eq!(order.len(), 16);
+        }
+    }
+
     // 別のチャンクの先頭どうしが同点なら、黙って進めず LOADED_ORDER_TIE を立てる (V02 §5.5)。
     // 起動後に積んだ予約どうしは予約順が一意なので、同点は読み込んだ予約でしか起きない。
     #[test]
