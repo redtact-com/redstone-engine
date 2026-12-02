@@ -544,6 +544,31 @@ fn the_watch_reads_the_start_and_the_base() {
     );
 }
 
+// 残り遅延は、その時の時計から引く (tick の数からではない)。実行器では 2 つがいつも同じなので、世界を直に進めて見る。
+#[test]
+fn the_delay_is_read_from_the_clock() {
+    let mut world = new_world(Config::default());
+    for _ in 0..3 {
+        world.tick();
+    }
+    let json = format!("[{}]", column(0, &[repeater("0,0,0", 2, 0, 0)]));
+    let root: Value =
+        serde_json::from_str(&format!(r#"{{"queue":{json},"orderTotal":1}}"#)).unwrap();
+    let queue = Queue::read(&root).unwrap().unwrap();
+    let mut watch = Watch::new(&queue, &world);
+    world.schedule_tick(Pos::new(0, 0, 0), block::REPEATER, 2, TickPriority::Normal);
+    watch.tick(0, &world);
+    assert_eq!(
+        watch.finish(&world),
+        QueueReport {
+            compared: 1,
+            wrong: vec![],
+            base: 0,
+            total: (1, 1)
+        }
+    );
+}
+
 // 最初の列が tick 0 でない時も、基準はその列から取る。期限切れ (残り 0 以下) も実際の列に入る。
 #[test]
 fn the_base_comes_from_the_first_column() {

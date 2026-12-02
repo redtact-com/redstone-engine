@@ -1364,6 +1364,8 @@ function queueCases(): Case[] {
     ]),
     ['own-quiet', queued('own-quiet', quiet, [], 0), 'own-quiet: 一致 (tick 0〜3・48 マス・予約 0 件・番号の合計 0)'],
     ['own-quiet-total', queued('own-quiet-total', quiet, [], 1), naiveText('own-quiet-total', [], 0, [], 1)],
+    // 2^32 だけ違う合計も違う (32 ビットに切って比べない)
+    ['own-quiet-total-high', queued('own-quiet-total-high', quiet, [], 2 ** 32), naiveText('own-quiet-total-high', [], 0, [], 2 ** 32)],
     ['own-old', queued('own-old', { ...SAMPLE2.board, version: '1.21.1' }, [], 0), naiveText('own-old', SAMPLE2.queue, SAMPLE2.total, [], 0)],
   ]
 }
