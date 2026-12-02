@@ -761,7 +761,8 @@ mod repeaters {
     //
     // 一緒に確かめること: 全部切れの盤面では、置く・壊す・使うのどれも予約を 1 つも積まない (積もうともしない)。
     // リピーターが置いた時に予約を積むのは入力がある時だけ (V07 §4.13 の手順 4) で、全部切れなら入力がどこにも無い。
-    // アプリの編集の世界 (docs/architecture.md §1 の「19 から外した所」) は、この性質に依っている。
+    // 今の棚の道具で、アプリの見える挙動が変わらないことの根拠である (編集の世界の定義は、同じ順の入れ直し。末尾の R1。
+    // docs/architecture.md §1 の対応表)。
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     enum Cell {
@@ -1073,5 +1074,376 @@ mod repeaters {
                 board.assert_settled(&mut world, &format!("履歴 {case} {name}の順"));
             }
         }
+    }
+
+    // ---- 入れ直し (アプリの編集の世界の定義。redstone-engine#48) ----
+    //
+    // アプリの設計図は「手の列 (place・break・use) と、そこから出た盤面」で、開始・戻し・trap の後は、通った手を同じ順で
+    // 新しい世界へ入れ直す (apps/web/src/design.ts)。ここは、その土台を Rust の世界で直に見る。
+    //
+    // R1: どんな手の列でも、通った手 (変化の列が空でなかった手) を同じ順で新しい世界へ入れ直せば、元の世界 (断られた手も
+    //     入った) と全部が同じ。範囲を選ばない代わりに、順は同じでなければならない。上の「置く順に依らない」(範囲つき) とは
+    //     別の主張で、順を替えた時のことは何も言わない。
+    // R2〜R4: 順を替えると割れる、名指しの例 (盤面の文字列だけでは世界が決まらない)。
+
+    #[derive(Clone, Debug)]
+    enum Move {
+        Place(Pos, String),
+        Break(Pos),
+        Use(Pos),
+    }
+
+    /// 手を 1 つ入れる。受けたかと、変化の列の件数を返す (変化は読み切る)。
+    fn enter(world: &mut World, m: &Move) -> (bool, usize) {
+        let out = match m {
+            Move::Place(pos, text) => place(world, *pos, text),
+            Move::Break(pos) => world.input(InputSection::A, Input::Break { pos: *pos }),
+            Move::Use(pos) => world.input(InputSection::A, Input::Use { pos: *pos }),
+        };
+        assert!(out.status.is_ok(), "{m:?}: {:?}", out.status);
+        (out.accepted, world.drain_changes().len())
+    }
+
+    /// 手の列を、床だけの新しい世界へ順に入れる。
+    fn replay(moves: &[Move]) -> World {
+        let mut world = floored(SIZE);
+        for m in moves {
+            enter(&mut world, m);
+        }
+        world
+    }
+
+    /// 世界の全部: 全マス (y は 0〜3)・予約の中身と並び (位置・種類・発火の時刻・優先度・予約順の番号)・
+    /// 予約順のカウンター・時計。
+    fn whole(world: &World) -> (Vec<String>, String, i64, i64) {
+        let mut cells = Vec::new();
+        for y in 0..=3 {
+            for (x, z) in self::cells() {
+                cells.push(at(world, Pos::new(x, y, z)));
+            }
+        }
+        let queue = format!("{:?}", world.scheduled_ticks());
+        (cells, queue, world.sub_tick(), world.game_time())
+    }
+
+    /// 2 つの世界が、今も、その後の 64 tick も、全部同じか (毎 tick の変化の列も)。違えば、初めに違った所の文。
+    fn first_difference(a: &mut World, b: &mut World) -> Option<String> {
+        if whole(a) != whole(b) {
+            return Some("tick 0".into());
+        }
+        for t in 1..=64 {
+            assert!(a.tick().is_ok() && b.tick().is_ok());
+            let changes = |w: &mut World| -> Vec<(Pos, String)> {
+                w.drain_changes()
+                    .iter()
+                    .map(|c| (c.pos, c.state.to_string()))
+                    .collect()
+            };
+            if changes(a) != changes(b) || whole(a) != whole(b) {
+                return Some(format!("tick {t}"));
+            }
+        }
+        None
+    }
+
+    /// 置く入力の要求 (乱数)。ダスト・ランプ・床置きと壁付きのレバー・石と樫のボタン・石・リピーター。
+    fn random_request(rng: &mut Lcg) -> String {
+        let facing = FACINGS[rng.below(4) as usize];
+        match rng.below(16) {
+            0..=4 => "redstone_wire".into(),
+            5 => "redstone_lamp".into(),
+            6 | 7 => format!("lever[face=floor,facing={facing},powered=false]"),
+            8 => format!("lever[face=wall,facing={facing},powered=false]"),
+            9 => format!("stone_button[face=floor,facing={facing},powered=false]"),
+            10 => format!("oak_button[face=wall,facing={facing},powered=false]"),
+            11 | 12 => "stone".into(),
+            _ => format!("repeater[facing={facing}]"),
+        }
+    }
+
+    /// 数えた物 (乱数が素通りしていないことの見張り)。
+    #[derive(Default, Debug)]
+    struct Tally {
+        /// 変化の列が空だった手。
+        empty: usize,
+        /// 列に入った「使う」。
+        uses: usize,
+        /// 予約を持って終わった本数。
+        queued: usize,
+        /// 予約の最大の件数。
+        longest: usize,
+    }
+
+    /// 乱数の手を `steps` 回、`layers` 層 (y=1 から) の盤面へ入れる。壊す 2/8・使う 3/8 (どのマスにも)・置く 3/8。
+    /// 元の世界には全部の手を入れ、列には、変化の列が空でなかった手だけを足す (アプリの「通った手」と同じ決まり)。
+    /// 変化が空だった手の前後で、予約の列・予約順のカウンター・時計が同じことも、1 手ごとに見る (この決まりの土台)。
+    fn random_history(
+        rng: &mut Lcg,
+        steps: usize,
+        layers: u64,
+        tally: &mut Tally,
+    ) -> (World, Vec<Move>) {
+        let mut world = floored(SIZE);
+        let mut passed = Vec::new();
+        for step in 0..steps {
+            let (x, z) = (rng.below(SIZE as u64) as i32, rng.below(SIZE as u64) as i32);
+            let pos = Pos::new(x, 1 + rng.below(layers) as i32, z);
+            let m = match rng.below(8) {
+                0 | 1 => Move::Break(pos),
+                2..=4 => Move::Use(pos),
+                _ => Move::Place(pos, random_request(rng)),
+            };
+            let before = (
+                format!("{:?}", world.scheduled_ticks()),
+                world.sub_tick(),
+                world.game_time(),
+            );
+            let (accepted, changed) = enter(&mut world, &m);
+            if changed == 0 {
+                tally.empty += 1;
+                let after = (
+                    format!("{:?}", world.scheduled_ticks()),
+                    world.sub_tick(),
+                    world.game_time(),
+                );
+                assert_eq!(
+                    before, after,
+                    "{step} 手目 {m:?}: 変化が空なのに、予約が動いた"
+                );
+                continue;
+            }
+            // 断られた手は、何も変えない (変化があるのは、受けた手だけ)。
+            assert!(accepted, "{step} 手目 {m:?}: 断られたのに、変化がある");
+            if matches!(m, Move::Use(_)) {
+                tally.uses += 1;
+            }
+            passed.push(m);
+        }
+        let queued = world.scheduled_tick_count();
+        tally.queued += usize::from(queued > 0);
+        tally.longest = tally.longest.max(queued);
+        (world, passed)
+    }
+
+    // R1。乱数の手 2,000 本 × 48 手。1 層 (アプリの盤面) と、2 層。種は固定。
+    #[test]
+    fn replayed_moves_rebuild_the_same_world() {
+        for (layers, seed) in [(1, 0x5EED_0048), (2, 0x5EED_0248)] {
+            let mut rng = Lcg(seed);
+            let mut tally = Tally::default();
+            for case in 0..2000 {
+                let (mut world, passed) = random_history(&mut rng, 48, layers, &mut tally);
+                let mut rebuilt = replay(&passed);
+                assert_eq!(world.game_time(), 0);
+                assert_eq!(
+                    first_difference(&mut world, &mut rebuilt),
+                    None,
+                    "{layers} 層の履歴 {case}: {passed:?}"
+                );
+            }
+            // 乱数が素通りしていない: 変化の空だった手・列に入った使う手・予約を持って終わる本・予約が何件も並ぶ本。
+            assert!(tally.empty > 50_000, "{layers} 層: {tally:?}");
+            assert!(tally.uses > 1_500, "{layers} 層: {tally:?}");
+            assert!(tally.queued > 150, "{layers} 層: {tally:?}");
+            assert!(tally.longest >= 3, "{layers} 層: {tally:?}");
+        }
+    }
+
+    // R1 の試験に歯があること: 入れ直す側を壊すと割れる (アプリの 3 つの変異と同じ壊し方)。
+    // 「settled で読む」は、最後の盤面の文字列を更新なしで置く (予約と予約順のカウンターを運ばない)。
+    #[test]
+    fn broken_replays_are_told_apart() {
+        let mut rng = Lcg(0x5EED_0048);
+        let mut tally = Tally::default();
+        let (mut settled, mut no_use, mut with_use, mut reversed) = (0, 0, 0, 0);
+        for _ in 0..300 {
+            let (world, passed) = random_history(&mut rng, 48, 1, &mut tally);
+            // settled
+            let mut loaded = floored(SIZE);
+            for (x, z) in cells() {
+                for y in 1..=3 {
+                    let pos = Pos::new(x, y, z);
+                    assert!(loaded.set_state_raw(pos, world.get_state(pos)));
+                }
+            }
+            loaded.drain_changes();
+            let had_queue = world.scheduled_tick_count() > 0;
+            let differs = first_difference(&mut replay(&passed), &mut loaded).is_some();
+            // 予約を持つ本は必ず割れ、持たない本は割れない (盤面は同じ。違うのは予約とカウンターだけ)。
+            assert_eq!(differs, had_queue || replay(&passed).sub_tick() != 0);
+            settled += usize::from(differs);
+            // use を落とす
+            let dropped: Vec<Move> = passed
+                .iter()
+                .filter(|m| !matches!(m, Move::Use(_)))
+                .cloned()
+                .collect();
+            if dropped.len() != passed.len() {
+                with_use += 1;
+                let differs = first_difference(&mut replay(&passed), &mut replay(&dropped));
+                no_use += usize::from(differs.is_some());
+            }
+            // 手の順を替える (全部逆)
+            let backward: Vec<Move> = passed.iter().rev().cloned().collect();
+            let differs = first_difference(&mut replay(&passed), &mut replay(&backward));
+            reversed += usize::from(differs.is_some());
+        }
+        assert!(settled > 60, "settled {settled}");
+        assert!(no_use * 10 > with_use * 7, "use {no_use} / {with_use}");
+        assert!(reversed > 280, "逆順 {reversed}");
+    }
+
+    const LEVER_WEST_OF: &str = "repeater[facing=west]";
+
+    // R2: 盤面は 1 字も違わず、予約だけが割れる。「レバーを入れてから、その東にリピーターを置く」は、置いた後のフックの
+    // 1 gt・優先度 0 (V07 §4.13 の手順 4)。「リピーターを置いてから、レバーを入れる」は、近隣更新の delay × 2 = 2 gt・
+    // 優先度 -1 (V07 §4.7)。点く tick が 1 と 2 に割れる。
+    #[test]
+    fn r2_same_board_but_the_schedule_depends_on_the_order() {
+        let (lever, pos) = (Pos::new(0, 1, 0), Pos::new(1, 1, 0));
+        let put_lever = [Move::Place(lever, LEVER_OFF.into()), Move::Use(lever)];
+        let put_repeater = [Move::Place(pos, LEVER_WEST_OF.into())];
+        let mut first = replay(&[&put_lever[..], &put_repeater[..]].concat());
+        let mut second = replay(&[&put_repeater[..], &put_lever[..]].concat());
+        assert_eq!(whole(&first).0, whole(&second).0);
+        assert_eq!(queue(&first), [(pos, 1, TickPriority::Normal)]);
+        assert_eq!(queue(&second), [(pos, 2, TickPriority::High)]);
+        let on = "repeater[delay=1,facing=west,locked=false,powered=true]";
+        assert!(first.tick().is_ok() && second.tick().is_ok());
+        assert_eq!(
+            (at(&first, pos), at(&second, pos)),
+            (on.into(), repeater("west", 1))
+        );
+        assert!(second.tick().is_ok());
+        assert_eq!(at(&second, pos), on);
+    }
+
+    /// 床置きのレバーを置いて、すぐ入れる 2 手。
+    fn lever_on(pos: Pos) -> [Move; 2] {
+        [Move::Place(pos, LEVER_OFF.into()), Move::Use(pos)]
+    }
+
+    // R3: 置く順で盤面が割れる 4 マス。(0,1,0) と (1,1,1) に入ったレバー・(1,1,0) にダスト・(2,1,0) にランプ。
+    // 西のレバー → ダスト → ランプ → 南のレバーの順だと、ダストが東西の直線のうちにランプが点き、後でダストが角に曲がっても、
+    // 指さなくなったランプは点いたまま残る (形だけの変化は形状更新で、ランプへ近隣更新が届かない。V06 §4.6・§5.3)。
+    // ランプ → 南のレバー → ダスト → 西のレバーの順だと、ダストは初めから角で、ランプは消えたまま。
+    // V06 §5.3 の実機の記録は 1.21.1 (dust-reshape-stale-target)。26.3 でも、この 2 つの手順で同じになった
+    // (手元の記録。redstone-engine#52 の本文の束 c。fixture にはしていない)。
+    // redstone-engine#45 の PR 13 の fixture (hand-order-*) とは別の 4 マス。
+    #[test]
+    fn r3_four_cells_whose_board_depends_on_the_order() {
+        let (west, dust, lamp, south) = (
+            Pos::new(0, 1, 0),
+            Pos::new(1, 1, 0),
+            Pos::new(2, 1, 0),
+            Pos::new(1, 1, 1),
+        );
+        let put = |pos: Pos, text: &str| vec![Move::Place(pos, text.into())];
+        let lit = [
+            lever_on(west).to_vec(),
+            put(dust, "redstone_wire"),
+            put(lamp, "redstone_lamp"),
+            lever_on(south).to_vec(),
+        ]
+        .concat();
+        let dark = [
+            put(lamp, "redstone_lamp"),
+            lever_on(south).to_vec(),
+            put(dust, "redstone_wire"),
+            lever_on(west).to_vec(),
+        ]
+        .concat();
+        let (mut a, mut b) = (replay(&lit), replay(&dark));
+        // ダストは、どちらも南と西の角で 15。違うのはランプだけ。
+        let corner = wire(false, false, true, true, 15);
+        assert_eq!((at(&a, dust), at(&b, dust)), (corner.clone(), corner));
+        assert_eq!(at(&a, lamp), "redstone_lamp[lit=true]");
+        assert_eq!(at(&b, lamp), "redstone_lamp[lit=false]");
+        // どちらも予約が無く、そのまま変わらない。
+        for world in [&mut a, &mut b] {
+            assert_eq!(world.sub_tick(), 0);
+            let before = whole(world).0;
+            (0..8).for_each(|_| assert!(world.tick().is_ok()));
+            assert_eq!(whole(world).0, before);
+        }
+        // レバーを使うのを全部の後に回すと、この順でも消えたまま (26.3 では、置く 24 順 × 使う順 2 通りの全部が消えたまま)。
+        let late = [
+            put(west, LEVER_OFF),
+            put(dust, "redstone_wire"),
+            put(lamp, "redstone_lamp"),
+            put(south, LEVER_OFF),
+            vec![Move::Use(west), Move::Use(south)],
+        ]
+        .concat();
+        assert_eq!(at(&replay(&late), lamp), "redstone_lamp[lit=false]");
+    }
+
+    // R4: 点 (ダストを使って十字から替えた形。V06 §4.16) は、全部切れでも置く順に依る。
+    // 1 層: 「置く → 使う → 隣に置く → 隣を壊す」は十字に戻り、「置く → 隣に置く → 隣を壊す → 使う」は点。
+    // 2 層: 点のダスト (1,1,1) と東の石 (2,1,1) の後、「真上の石 (1,2,1) → 石の上のダスト (2,2,1)」なら点のまま、
+    // 「ダスト (2,2,1) → 真上の石 (1,2,1)」なら十字 (上りの接続が一度出来て消える。V06 §4.6 の手順 3)。どれも予約は 0。
+    #[test]
+    fn r4_a_dot_depends_on_the_order_even_when_everything_is_off() {
+        let (dot, cross) = (
+            wire(false, false, false, false, 0),
+            wire(true, true, true, true, 0),
+        );
+        let p = Pos::new(1, 1, 1);
+        let put = |pos: Pos, text: &str| Move::Place(pos, text.into());
+        let east = Pos::new(2, 1, 1);
+        let one_layer = [
+            vec![
+                put(p, "redstone_wire"),
+                Move::Use(p),
+                put(east, "redstone_wire"),
+                Move::Break(east),
+            ],
+            vec![
+                put(p, "redstone_wire"),
+                put(east, "redstone_wire"),
+                Move::Break(east),
+                Move::Use(p),
+            ],
+        ];
+        let got: Vec<String> = one_layer.iter().map(|m| at(&replay(m), p)).collect();
+        assert_eq!(got, [cross.clone(), dot.clone()]);
+
+        let start = [put(p, "redstone_wire"), Move::Use(p), put(east, "stone")];
+        let (above, upper) = (
+            put(Pos::new(1, 2, 1), "stone"),
+            put(Pos::new(2, 2, 1), "redstone_wire"),
+        );
+        let stone_first = [&start[..], &[above.clone(), upper.clone()]].concat();
+        let dust_first = [&start[..], &[upper, above]].concat();
+        let (a, b) = (replay(&stone_first), replay(&dust_first));
+        assert_eq!((at(&a, p), at(&b, p)), (dot, cross));
+        assert_eq!((a.sub_tick(), b.sub_tick()), (0, 0));
+    }
+
+    // 受電した所に置いたダストの、外側の近隣更新 (V06 §4.14 の落とし穴) は、盤面には出ないが、予約の番号の差に出る。
+    // レバーを入れる → 東に 2 マス離してリピーター (後ろは西) → 間にダスト → レバーの南にリピーター (後ろは北)。
+    // ダストは置いた瞬間に 15 になり、東のリピーターが予約を積む。南のリピーターは、置いた後のフックで積む。
+    // 外側の近隣更新が余分に出ると、その間に捨てられる予約が番号を使い、2 つの番号の差が 1 でなくなる。
+    #[test]
+    fn schedule_numbers_around_a_wire_placed_on_power() {
+        let moves = [
+            lever_on(Pos::new(0, 1, 0)).to_vec(),
+            vec![
+                Move::Place(Pos::new(2, 1, 0), "repeater[facing=west]".into()),
+                Move::Place(Pos::new(1, 1, 0), "redstone_wire".into()),
+                Move::Place(Pos::new(0, 1, 1), "repeater[facing=north]".into()),
+            ],
+        ]
+        .concat();
+        let world = replay(&moves);
+        let ticks = world.scheduled_ticks();
+        let subs: Vec<(Pos, i64)> = ticks.iter().map(|t| (t.pos, t.sub)).collect();
+        assert_eq!(subs.len(), 2, "{ticks:?}");
+        let sub_of = |pos: Pos| subs.iter().find(|(p, _)| *p == pos).unwrap().1;
+        assert_eq!(
+            sub_of(Pos::new(0, 1, 1)) - sub_of(Pos::new(2, 1, 0)),
+            1,
+            "{ticks:?}"
+        );
     }
 }

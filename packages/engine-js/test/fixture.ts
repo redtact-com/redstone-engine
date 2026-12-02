@@ -12,10 +12,20 @@
  * - 表に無いブロック・知らない入力・読まない欄は、エラーで止める。文は native と同じにする。
  * - skipUntil と skipReason は読む。skipUntil は redstone-sim の TS の CI で it.skip にする印、skipReason はその理由の文で、
  *   単独では飛ばない。どちらも実機の正解ではない。文字列であることだけを確かめ、比べ方は変えない (合わなければ合わないと出す)。
+ * - 読む入力は use・place・break で、どれも区間 A。同じ tick の中は書いてある順に当てる。形と断り方は native の冒頭の注のとおり
+ *   (V04 §8 と redstone-sim#458)。撮る側の欄 (hand)・setblock・範囲ほかは断る。
+ * - place の block は 26.3 の記録 (置いた直後に読み直した状態) で、期待である。エンジンに渡す要求は、block の名前と face・facing だけに
+ *   削り (requestOf)、置いた後のマスを block と全部の値で比べる。違えば「記録と違う place」として報告に出し、合わないとする。
+ *   窓口は受け付けたか (accepted) を返さないので、place の前後で変化の列を読み切り、そのマスが変わったかを見る。「(マスが変わらない)」の
+ *   札が付くのは、断られた時と、受けた物がその入力の連鎖で消えた時 (V04 §4.13)。空気を壊す break は、受けて何もしない。
+ * - place と break の座標が領域の外・place の座標が高さの外か格子の枠の外なら、盤面を進める前に断る (runFixture)。
+ * - startGameTime は読むが、持つだけ。世界の時計は 0 から始まるままで、報告も変わらない。
  * - 数は整数の字面だけを読む。JSON.parse は `8.0`・`-0`・`1e1` を 8・0・10 にするので、reviver で字面 (context.source) を見て、
  *   整数の字面でない数を印 (NOT_INTEGER) に替える。印は数でも文字列でもオブジェクトでもないので、どの欄でも native
  *   (serde_json が浮動小数として読み、整数として取り出せない) と同じ文で断られる。
  * - `ticks` を超える tick の入力と期待は、回す前に断る (native の Fixture.run と同じ所・同じ文)。
+ * - 毎 tick、状態を読む時点 (tick t の相と、tick t の入力の後。native の run_observed と同じ) で `observe` を呼ぶ。予約の一覧と状態の
+ *   要約を読む試験が使う。変化は読み切ってあるので、窓口を呼んでよい。報告には入らない。
  * - 毎 tick、比べた後に世界の時計 (gameTime) を読んで報告に残す。合否には入れない (native の報告に無い)。
  *   時計を読むと変化の窓が古くなるので、変化を読み切った後に読む。
  * - 初めの盤面の組み方は差し替えられる (既定は blocks を load の settled で置く)。置く入力で組む試験が使う。
@@ -39,15 +49,36 @@ export interface Fixture {
   to: Pos
   blocks: { pos: Pos; state: number }[]
   /** fixture に書いてある並びのまま */
-  inputs: { tick: number; section: Section; pos: Pos }[]
+  inputs: FixtureInput[]
   expect: { tick: number; changes: { pos: Pos; block: string }[] }[]
+  /** 撮った時の tick 0 の gameTime。持つだけで、何にも使わない (冒頭の注) */
+  startGameTime?: number
 }
+
+/** 入力 1 件。place の block は、書いてある記録のまま (要求に削るのは回す所の requestOf) */
+export type FixtureInput = { tick: number; section: Section; pos: Pos } & (
+  | { kind: 'use' }
+  | { kind: 'place'; block: number }
+  | { kind: 'break' }
+)
 
 export interface Mismatch {
   tick: number
   pos: Pos
   expect: string
   actual: string
+}
+
+/** 記録と違う結果になった place (冒頭の注) */
+export interface PlaceMismatch {
+  tick: number
+  pos: Pos
+  /** 記録 (fixture の block) */
+  expect: string
+  /** 置いた後のマス */
+  actual: string
+  /** 置く前と後で、マスが変わらない */
+  unchanged: boolean
 }
 
 export interface Report {
@@ -60,6 +91,8 @@ export interface Report {
   mismatches: Mismatch[]
   /** 状態コードが立った tick と、その値 */
   statuses: [number, number][]
+  /** 記録と違う結果になった place (当てた順) */
+  places: PlaceMismatch[]
   /** tick 0〜ticks の各回の、比べた後に読んだ世界の時計 (gameTime) */
   times: number[]
 }
@@ -67,25 +100,39 @@ export interface Report {
 /** 初めの盤面を、空の世界に組む。組んだ変化は読まずに残す (実行器が変化の窓で写しを作る) */
 export type Build = (world: RustWorld, f: Fixture, engine: Engine) => void
 
+/** 毎 tick、状態を読む時点で呼ぶ関数 (冒頭の注) */
+export type Observe = (tick: number, world: RustWorld) => void
+
 export function passed(r: Report): boolean {
-  return r.mismatches.length === 0 && r.statuses.length === 0
+  return r.mismatches.length === 0 && r.statuses.length === 0 && r.places.length === 0
 }
 
-/** native の Report の Display と同じ形で書く */
+/**
+ * native の Report の Display と同じ形で書く。行の並びは、頭の項と同じ (不一致 → 状態コード → place)。
+ * 頭の 3 つ目の項は、記録と違う place が 1 件以上の時だけ書く
+ */
 export function formatReport(r: Report): string {
   if (passed(r)) return `${r.name}: 一致 (tick 0〜${r.ticks}・${r.compared} マス)`
-  const lines = [`${r.name}: 不一致 ${r.mismatches.length} マス・状態コード ${r.statuses.length} 件`]
+  const places = r.places.length > 0 ? `・記録と違う place ${r.places.length} 件` : ''
+  const lines = [`${r.name}: 不一致 ${r.mismatches.length} マス・状態コード ${r.statuses.length} 件${places}`]
   for (const m of r.mismatches) {
     lines.push(`  tick ${m.tick} (${m.pos.x}, ${m.pos.y}, ${m.pos.z}): 期待 ${m.expect} / 実際 ${m.actual}`)
   }
   for (const [tick, status] of r.statuses) lines.push(`  tick ${tick}: 状態コード ${statusNames(status).join(' | ')}`)
+  for (const p of r.places) {
+    const mark = p.unchanged ? ' (マスが変わらない)' : ''
+    lines.push(`  tick ${p.tick} の place (${p.pos.x}, ${p.pos.y}, ${p.pos.z})${mark}: 期待 ${p.expect} / 実際 ${p.actual}`)
+  }
   return lines.join('\n')
 }
 
-const ROOT_KEYS = ['name', 'description', 'mcVersion', 'skipUntil', 'skipReason', 'ticks', 'region', 'blocks', 'inputs', 'expect', 'generated']
+const ROOT_KEYS = ['name', 'description', 'mcVersion', 'skipUntil', 'skipReason', 'ticks', 'region', 'blocks', 'inputs', 'expect', 'startGameTime', 'generated']
 const REGION_KEYS = ['from', 'to']
 const BLOCK_KEYS = ['pos', 'block']
 const USE_INPUT_KEYS = ['tick', 'pos', 'action']
+/** 撮る側の欄 (hand) は読まない */
+const PLACE_INPUT_KEYS = ['tick', 'pos', 'action', 'block']
+const BREAK_INPUT_KEYS = ['tick', 'pos', 'action']
 const EXPECT_KEYS = ['tick', 'changes']
 const CHANGE_KEYS = ['pos', 'block']
 
@@ -117,8 +164,10 @@ function parseJson(json: string): unknown {
 
 function onlyKnown(value: unknown, place: string, known: string[]): Json {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${place} がオブジェクトでない`)
-  // native (serde_json の Map) と同じく、名前順に並べて出す。
-  const extra = Object.keys(value).filter(k => !known.includes(k)).sort()
+  // native (serde_json の Map) と同じく、名前の UTF-8 のバイト順に並べて出す (sort() の既定は UTF-16 の順で、BMP の外の字で逆になる)。
+  const extra = Object.keys(value)
+    .filter(k => !known.includes(k))
+    .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
   if (extra.length > 0) throw new Error(`${place} に読まない欄がある: ${extra.join(', ')}`)
   return value as Json
 }
@@ -154,6 +203,17 @@ function tickOf(value: unknown, name: string): number {
   return v
 }
 
+/**
+ * 書いてなくてもよい時刻の欄。書いてあれば、0 以上の整数の字面であること (null も断る。native の optional_game_time と同じ)。
+ * 上限は、f64 がどの整数も字面のとおりに持てる 2^53 − 1
+ */
+function optionalGameTime(value: Json, name: string): number | undefined {
+  if (!Object.hasOwn(value, name)) return undefined
+  const v = value[name]
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) throw new Error(`欄 ${name} が 0 以上の整数でない`)
+  return v
+}
+
 function posOf(value: unknown, name: string): Pos {
   const v = field(value, name)
   const ok = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n >= -0x80000000 && n <= 0x7fffffff
@@ -185,15 +245,31 @@ export function parseFixture(json: string, engine: Engine): Fixture {
   }
   if (unknown.length > 0) throw new Error(`状態表に無いブロック: ${unknown.join(', ')}`)
 
+  // use (右クリック)・place・break は、どれもプレイヤーの操作 (区間 A。19 §4.1)。
+  // place の表に無いブロックは、blocks と同じく、全部の入力を読んでから断る (expect を読む前)。
   const inputs: Fixture['inputs'] = []
   for (const e of list(root, 'inputs')) {
     const pos = posOf(e, 'pos')
     const action = text(e, 'action')
-    // 右クリックはプレイヤーの操作 (区間 A。19 §4.1)。
-    if (action !== 'use') throw new Error(`対応していない入力: ${action}`)
-    onlyKnown(e, 'inputs の項目 (use)', USE_INPUT_KEYS)
-    inputs.push({ tick: tickOf(e, 'tick'), section: 'A', pos })
+    if (action === 'use') {
+      onlyKnown(e, 'inputs の項目 (use)', USE_INPUT_KEYS)
+      inputs.push({ tick: tickOf(e, 'tick'), section: 'A', pos, kind: 'use' })
+    } else if (action === 'place') {
+      onlyKnown(e, 'inputs の項目 (place)', PLACE_INPUT_KEYS)
+      const name = text(e, 'block')
+      const got = engine.tryResolve(name)
+      if (got.ok && engine.states.has(got.state, 'AIR')) throw new Error('inputs の place の block が空気')
+      if (!got.ok && !unknown.includes(name)) unknown.push(name)
+      const tick = tickOf(e, 'tick')
+      if (got.ok) inputs.push({ tick, section: 'A', pos, kind: 'place', block: got.state })
+    } else if (action === 'break') {
+      onlyKnown(e, 'inputs の項目 (break)', BREAK_INPUT_KEYS)
+      inputs.push({ tick: tickOf(e, 'tick'), section: 'A', pos, kind: 'break' })
+    } else {
+      throw new Error(`対応していない入力: ${action}`)
+    }
   }
+  if (unknown.length > 0) throw new Error(`inputs の place に状態表に無いブロック: ${unknown.join(', ')}`)
 
   const expect: Fixture['expect'] = []
   for (const entry of list(root, 'expect')) {
@@ -212,6 +288,7 @@ export function parseFixture(json: string, engine: Engine): Fixture {
   // TS の CI の飛ばす印と、その理由の文。中身は使わず、比べ方を変えない (冒頭の注)。
   optionalText(root, 'skipUntil')
   optionalText(root, 'skipReason')
+  const startGameTime = optionalGameTime(root, 'startGameTime')
   return {
     name,
     mcVersion,
@@ -221,6 +298,7 @@ export function parseFixture(json: string, engine: Engine): Fixture {
     blocks,
     inputs,
     expect,
+    startGameTime,
   }
 }
 
@@ -283,12 +361,59 @@ function checkTicks(f: Fixture): void {
   if (expected !== undefined) throw new Error(`expect の tick ${expected.tick} が ticks (${f.ticks}) を超える`)
 }
 
+/** 領域の外の place と break を断る。書いてある順に見て、最初の 1 つを出す (native の check_region と同じ) */
+function checkRegion(f: Fixture): void {
+  for (const { kind, pos } of f.inputs) {
+    if (kind === 'use') continue
+    const inside = (['x', 'y', 'z'] as const).every(a => f.from[a] <= pos[a] && pos[a] <= f.to[a])
+    if (!inside) throw new Error(`inputs の ${kind} (${pos.x}, ${pos.y}, ${pos.z}) が領域の外にある`)
+  }
+}
+
+/**
+ * 高さの外・格子の枠の外の place を断る。書いてある順に見て、最初の 1 つを出す (native の check_room と同じ)。
+ * 窓口に「置けるか」を聞く口は無いので、試しの世界に、初めの盤面と place のマスを 1 マスずつ読み込んで見る。
+ * 枠は箱の広さだけで決まるので、どのマスも、空気でない決まった 1 つ (石) にする
+ */
+function checkRoom(f: Fixture, engine: Engine): void {
+  const places = f.inputs.filter(i => i.kind === 'place')
+  if (places.length === 0) return
+  const stone = engine.resolve('stone')
+  const probe = engine.createWorld()
+  try {
+    probe.load(f.blocks.filter(b => !engine.states.has(b.state, 'AIR')).map(b => ({ ...b.pos, state: stone })))
+    for (const { pos } of places) {
+      try {
+        probe.load([{ ...pos, state: stone }])
+      } catch (e) {
+        if (!(e instanceof EngineError && e.status & ABI_STATUS.OUT_OF_WORLD)) throw e
+        throw new Error(`inputs の place (${pos.x}, ${pos.y}, ${pos.z}) に置けない (高さか格子の枠の外)`)
+      }
+    }
+  } finally {
+    probe.dispose()
+  }
+}
+
+/**
+ * place の記録 (置いた直後に読み直した状態) から、エンジンに渡す要求を作る。native の request_of と同じ。
+ * 残すのは、ブロックと、プレイヤーの操作で決まる値 (面に付く素子の face と facing・リピーターの facing。V09 §4.1・V07 §4.13) だけで、
+ * ほかは既定の値にする。操作で決まる値がほかにある素子を入れる時に、ここへ足す (足し忘れると、置いた後のマスが記録と合わない)
+ */
+export function requestOf(record: number, engine: Engine): number {
+  const [block, props = ''] = engine.states.name(record).replace(/\]$/, '').split('[')
+  const kept = props.split(',').filter(p => p.startsWith('face=') || p.startsWith('facing='))
+  return engine.resolve(kept.length > 0 ? `${block}[${kept.join(',')}]` : block)
+}
+
 /**
  * wasm の世界で回して、毎 tick の領域の全マスを期待と比べる。初めの盤面は `build` で組む。
- * `ticks` を超える tick は、読んだ時でなく、ここで盤面を組む前に断る (読んだ後に写しを変えた試験でも、黙って残さない)
+ * `ticks` を超える tick・領域の外の place と break・高さか格子の枠の外の place は、読んだ時でなく、ここで盤面を進める前に断る
+ * (ticks → 領域 → 初めの盤面 → 高さと枠の順。読んだ後に写しを変えた試験でも、黙って残さない)
  */
-export function runFixture(f: Fixture, engine: Engine, build: Build = loadBlocks): Report {
+export function runFixture(f: Fixture, engine: Engine, build: Build = loadBlocks, observe: Observe = () => {}): Report {
   checkTicks(f)
+  checkRegion(f)
   const air = engine.states.name(0)
   const board = new Map<string, string>()
   for (const pos of region(f)) board.set(key(pos), air)
@@ -305,10 +430,29 @@ export function runFixture(f: Fixture, engine: Engine, build: Build = loadBlocks
       const w = world.changes()
       for (let i = 0; i < w.count; i++) actual.set(`${w.x(i)},${w.y(i)},${w.z(i)}`, w.state(i))
     }
+    const at = (pos: Pos) => actual.get(key(pos)) ?? 0
     build(world, f, engine)
     sync()
+    checkRoom(f, engine)
 
-    const report: Report = { name: f.name, ticks: f.ticks, stepped: 0, compared: 0, mismatches: [], statuses: [], times: [] }
+    const report: Report = { name: f.name, ticks: f.ticks, stepped: 0, compared: 0, mismatches: [], statuses: [], places: [], times: [] }
+    /** 入力 1 件を世界に当て、立った状態コードを返す (native の apply と同じ) */
+    const apply = (tick: number, input: FixtureInput): number => {
+      const { section, pos } = input
+      if (input.kind === 'use') return world.use(pos.x, pos.y, pos.z, section)
+      if (input.kind === 'break') return world.breakBlock(pos.x, pos.y, pos.z, section)
+      // 前の入力までの変化を読み切ってから置き、置いた分の変化を読む (冒頭の注)。
+      sync()
+      const before = at(pos)
+      const status = world.place(pos.x, pos.y, pos.z, requestOf(input.block, engine), section)
+      sync()
+      const after = at(pos)
+      const unchanged = after === before
+      if (unchanged || after !== input.block) {
+        report.places.push({ tick, pos, expect: engine.states.name(input.block), actual: engine.states.name(after), unchanged })
+      }
+      return status
+    }
     for (let t = 0; t <= f.ticks; t++) {
       // 初めの盤面は tick −1 の状態。t = 0 では進めず、tick 0 の入力だけを入れる。
       let status = 0
@@ -316,9 +460,10 @@ export function runFixture(f: Fixture, engine: Engine, build: Build = loadBlocks
         status |= world.step(1)
         report.stepped++
       }
-      for (const input of inputsAt(f, t)) status |= world.use(input.pos.x, input.pos.y, input.pos.z, input.section)
+      for (const input of inputsAt(f, t)) status |= apply(t, input)
       if (status !== 0) report.statuses.push([t, status])
       sync()
+      observe(t, world)
       for (const e of f.expect) {
         if (e.tick !== t) continue
         for (const c of e.changes) {
@@ -328,7 +473,7 @@ export function runFixture(f: Fixture, engine: Engine, build: Build = loadBlocks
       }
       for (const pos of region(f)) {
         const expect = board.get(key(pos)) as string
-        const got = engine.states.name(actual.get(key(pos)) ?? 0)
+        const got = engine.states.name(at(pos))
         report.compared++
         if (expect !== got) report.mismatches.push({ tick: t, pos, expect, actual: got })
       }

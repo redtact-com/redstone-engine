@@ -8,7 +8,7 @@
 - **Java のコードを写さない**。典拠は redstone-sim の docs/vanilla の節 (「V06 §4.3」) と「Class.method」の名前、それに自分の言葉で書く。
 - **書く役はデコンパイルの出力を読まない**。redstone-sim の tools/decompile/out と、ほかのエンジン (Nucleation・mc-tick・redsim) の clone を開かない。メモで足りなければ、実装を止めて redstone-sim に「メモへの質問」の issue を立てる。
 - **PR は 1 本 30 ファイルまで**。新しい機能は draft PR で方針の承認をもらってから作る。
-- fixture の expect をエンジンに合わせて書き換えない。合わない時は、エンジンかメモを疑う。
+- fixture の expect と、place の block (26.3 の記録) を、エンジンに合わせて書き換えない。合わない時は、エンジンかメモを疑う。
 - テクスチャ・モデル・第三者のリソースパックを同梱しない。
 - 生成物 (wasm・状態表の JSON・target/・dist/) と手元の絶対パスをコミットしない。
 
@@ -41,6 +41,7 @@ npm run e2e
   (`--workspace` に trace を入れると、feature の合流で rse-wasm に混ざり、rse-wasm が組めなくなる。docs/architecture.md §3)。
 - golden (conformance/golden.tsv) は、全 fixture の毎 tick の順序の指紋と状態の要約。**golden を変える PR は挙動の変更として扱い、典拠のメモの節を PR の本文に書く** (19 §4.4)。
   書き直しは `golden write` (同じ引数)。fixture を足した時も書き直す。`--features trace` を外した `golden check` は状態の要約の列だけを比べる (CI は両方回す)。
+  `npm test` も、wasm の世界の状態の要約を、全 fixture の毎 tick で state 列と比べる (**fixture を足したら、`npm test` の前に `golden write`**)。
   事象の列は `cargo run -p rse-cli --features trace -- events conformance/fixtures/<名前>.json` で JSON に出る (取るのは fixture の JSON の道筋)。
 - `npm ls --all` は、node_modules に入っている版を package.json (ルートと各依存) の要求と比べ、要求に版が合わない invalid・要求された物が入っていない missing があれば exit 1 になる
   (package-lock.json は読まない。extraneous は印が出るだけで exit 0)。CI の js の job でも `npm ci` の後に回す。
@@ -50,7 +51,7 @@ npm run e2e
 - `npm run build:web` はアプリ (apps/web) の束を作る (先に build:engine)。手元で開くのは `npm run dev`。
 - `npm run e2e` は本番の束 (vite preview) を立てて Playwright で回す。初めての時と、@playwright/test の版を上げた時は、`npx playwright install --only-shell chromium` でブラウザを入れる。
   ポート (既定 4330) が使われていたら `E2E_PORT=<番号> npm run e2e` で回す (前に立てたサーバは使わない。reuseExistingServer は true にしない)。
-  手元の外への取得は playwright.config.ts の起動の引数で全部塞ぐ (いつも簡易表示)。盤面はテスト用の窓口 (apps/web/src/testHook.ts。読む関数 4 つだけ) から読む。
+  手元の外への取得は playwright.config.ts の起動の引数で全部塞ぐ (簡易表示。3D の当たりの 1 本だけは、描く側の JSON の取得に試験用の形を答えて、形のある絵で描く)。盤面はテスト用の窓口 (apps/web/src/testHook.ts。読む関数 4 つだけ) から読む。
   時計の回数・trap・編集の世界の読み込み (`rse_load`) の例外は、init script で wasm の書き出しを包んで数える・起こす。wasm の取得の失敗と、取得を止めるのは page.route。
   どちらもアプリに数える口や壊す口を足さない。
 - 動作 GIF は `npm run demo-gif` で撮る (手元だけ。CI では回さない)。テクスチャが取れて (`data-viewer-assets` が full) から撮り、

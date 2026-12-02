@@ -10,7 +10,7 @@
 //!   スレッドごとに別の表になる。
 
 use crate::scratch::Scratch;
-use crate::{CellRec, input_kind, load_mode, status};
+use crate::{CellRec, TickRec, input_kind, load_mode, status};
 use rse_engine::rse_core::state::{ParseError, STATE_COUNT};
 use rse_engine::{Config, Input, InputSection, Pos, StateId, Status, World, new_world};
 use std::cell::RefCell;
@@ -22,6 +22,8 @@ struct Entry {
     world: World,
     /// `rse_changes` が書き出す列。使い回す。
     changes: Vec<CellRec>,
+    /// `rse_scheduled_ticks` が書き出す列。使い回す。
+    ticks: Vec<TickRec>,
 }
 
 struct Slot {
@@ -65,6 +67,11 @@ fn find(slots: &mut [Slot], handle: u32) -> Option<&mut Entry> {
     slot.entry.as_deref_mut()
 }
 
+/// 予約の一覧の頭の 3 語: 件数・予約順のカウンター (次に積む予約が受け取る番号。V02 §3.6) の下 32 ビットと上 32 ビット。
+pub(crate) fn ticks_head(count: usize, next: i64) -> [u32; 3] {
+    [count as u32, next as u32, (next >> 32) as u32]
+}
+
 impl Registry {
     fn entry(&mut self, handle: u32) -> Option<&mut Entry> {
         find(&mut self.slots, handle)
@@ -100,6 +107,24 @@ impl Registry {
         (entry.changes.as_ptr() == ptr && entry.changes.len() == n).then(|| entry.changes.clone())
     }
 
+    /// テスト: `rse_scheduled_ticks` が返した番地と件数が、その世界の予約の列そのものなら、写しを返す。
+    #[cfg(test)]
+    pub(crate) fn ticks_at(
+        &mut self,
+        handle: u32,
+        ptr: *const TickRec,
+        n: usize,
+    ) -> Option<Vec<TickRec>> {
+        let entry = self.entry(handle)?;
+        (entry.ticks.as_ptr() == ptr && entry.ticks.len() == n).then(|| entry.ticks.clone())
+    }
+
+    /// テスト: 世界を直に触る (窓口から起こせない予約・ブロックイベント・状態コードを作る)。
+    #[cfg(test)]
+    pub(crate) fn world_mut(&mut self, handle: u32) -> Option<&mut World> {
+        Some(&mut self.entry(handle)?.world)
+    }
+
     pub(crate) fn world_new(&mut self) -> u32 {
         let index = match self.free.pop() {
             Some(index) => index,
@@ -116,6 +141,7 @@ impl Registry {
         slot.entry = Some(Box::new(Entry {
             world: new_world(Config::default()),
             changes: Vec::new(),
+            ticks: Vec::new(),
         }));
         handle_of(index, slot.generation)
     }
@@ -281,7 +307,7 @@ impl Registry {
             return core::ptr::null();
         }
         let Registry { slots, scratch, .. } = self;
-        let Some(Entry { world, changes }) = find(slots, handle) else {
+        let Some(Entry { world, changes, .. }) = find(slots, handle) else {
             scratch.put_u32(len_out, 0);
             return core::ptr::null();
         };
@@ -295,5 +321,40 @@ impl Registry {
         scratch.put_u32(len_out, changes.len() as u32);
         // 空の列でも、Vec の先頭は null でなく揃っている。JS は null を失敗として読む。
         changes.as_ptr()
+    }
+
+    /// 入れ物にある予約の全部と、予約順のカウンター。世界を読むだけ (借りた世界を共有の参照に落としてから読む)。
+    pub(crate) fn scheduled_ticks(&mut self, handle: u32, out: usize) -> *const TickRec {
+        // 頭を書けない時は、列も作り直さずに返す (前に返した列を動かさない)。
+        if !self.scratch.fits_u32s(out, 3) {
+            return core::ptr::null();
+        }
+        let Registry { slots, scratch, .. } = self;
+        let Some(Entry { world, ticks, .. }) = find(slots, handle) else {
+            scratch.put_u32s(out, &[0, 0, 0]);
+            return core::ptr::null();
+        };
+        let world: &World = world;
+        ticks.clear();
+        ticks.extend(world.scheduled_ticks().iter().map(TickRec::of));
+        scratch.put_u32s(out, &ticks_head(ticks.len(), world.sub_tick()));
+        // 0 件でも、Vec の先頭は null でなく揃っている。JS は null を失敗として読む。
+        ticks.as_ptr()
+    }
+
+    /// 状態の要約の値 (rse-core の summary.rs)。世界を読むだけで、持つ物は無い。値の全部が本物でありうるので、失敗は値でなく
+    /// 状態コードで返す。失敗した時は out に書かない。
+    pub(crate) fn state_summary(&mut self, handle: u32, out: usize) -> u32 {
+        if !self.scratch.fits_u32s(out, 2) {
+            return status::ARGUMENT;
+        }
+        let Registry { slots, scratch, .. } = self;
+        let Some(Entry { world, .. }) = find(slots, handle) else {
+            return status::HANDLE;
+        };
+        let world: &World = world;
+        let sum = world.state_summary();
+        scratch.put_u32s(out, &[sum as u32, (sum >> 32) as u32]);
+        Status::OK.0
     }
 }
