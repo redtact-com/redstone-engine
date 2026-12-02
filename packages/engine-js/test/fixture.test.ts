@@ -22,7 +22,7 @@ import {
 
 /**
  * conformance/fixtures の全部を wasm で回す (#9)。native の実行器 (rse-cli) と同じく、毎 tick・領域の全マスで比べる。
- * 実機の正解は conformance/fixtures/SOURCES.md。expect は書き換えない (読んだ写しを変えるテストだけがある)。
+ * 実機の正解は conformance/fixtures/SOURCES.md。expect・queue・orderTotal は書き換えない (読んだ写しを変えるテストだけがある)。
  */
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
@@ -377,6 +377,7 @@ describe('wasm の実行器の数え方 (native と同じ)', () => {
       f.inputs = []
       f.expect = []
       f.ticks = 8
+      f.queue = { columns: [], total: 0 }
       const report = runFixture(f, engine)
       expect(passed(report), formatReport(report)).toBe(true)
       expect(report.stepped, name).toBe(8)
@@ -448,7 +449,8 @@ describe('wasm の実行器の数え方 (native と同じ)', () => {
     expect(passed(runFixtureJson(small({ INPUTS: input('0') }), engine))).toBe(true)
   })
 
-  // ticks を超える tick の入力と期待は、黙って読み飛ばさずに断る。ticks と同じ tick は読む (native の ticks_beyond_ticks_are_refused と同じ)。
+  // ticks を超える tick の入力・期待・予約の列は、黙って読み飛ばさずに断る。ticks と同じ tick は読む (native の ticks_beyond_ticks_are_refused と同じ)。
+  // 予約の列の分は、下の「予約の列」の断りで見る。
   it('ticks を超える tick を断る', () => {
     const input = (tick: number) => `[{"tick":${tick},"pos":[1,0,0],"action":"use"}]`
     const expected = (tick: number) => `[{"tick":${tick},"changes":[]}]`
@@ -491,43 +493,6 @@ function goldenStates(): Map<string, string> {
   return new Map(rows.map(r => [`${r[name]} ${r[t]}`, r[state]]))
 }
 
-/** 予約 1 件を、26.3 の記録 (redstone-sim#461 の queue) と同じ形にした物。並びはキューの鍵の順 */
-interface QueueEntry {
-  pos: [number, number, number]
-  block: string
-  delay: number
-  priority: number
-  order: number
-}
-
-/**
- * 毎 tick の予約の列 (空の tick は書かない) と、使った番号の合計を、窓口の口だけから作る。形と数え方は redstone-sim#461 §1:
- * delay は残り遅延、order は「初めて空でなくなった列の最小の番号」を引いた差、合計は回し終えと回し始めのカウンターの差
- */
-function queueOf(json: string): { report: Report; queue: { tick: number; entries: QueueEntry[] }[]; orderTotal: number } {
-  const queue: { tick: number; entries: QueueEntry[] }[] = []
-  let base: number | undefined
-  let [start, end] = [0, 0]
-  const build: Build = (world, f, e) => {
-    loadBlocks(world, f, e)
-    const before = world.scheduledTicks()
-    expect(before.ticks).toEqual([])
-    start = before.nextOrder
-  }
-  const report = runFixture(parseFixture(json, engine), engine, build, (tick, world) => {
-    const now = world.gameTime()
-    const { nextOrder, ticks } = world.scheduledTicks()
-    end = nextOrder
-    if (ticks.length === 0) return
-    const first = (base ??= Math.min(...ticks.map(t => t.order)))
-    const entries = ticks.map(({ x, y, z, block, priority, trigger, order }): QueueEntry => {
-      return { pos: [x, y, z], block: engine.states.block(block).name, delay: trigger - now, priority, order: order - first }
-    })
-    queue.push({ tick, entries })
-  })
-  return { report, queue, orderTotal: end - start }
-}
-
 // 窓口の版 3 の 2 つの口 (状態の要約・予約の一覧) を、golden と 26.3 の記録に合わせる (#58)。
 describe('状態の要約と予約の一覧', () => {
   // 19 §7.1 の層 6 (native と wasm)。盤面の比べだけでは見えない差 (予約の優先度・番号・期限) も、要約には出る。
@@ -542,109 +507,6 @@ describe('状態の要約と予約の一覧', () => {
     expect([...want.keys()].sort(), 'golden.tsv の行の顔ぶれ (fixture を足したら golden write)').toEqual([...got.keys()].sort())
     const wrong = [...got].filter(([row, state]) => want.get(row) !== state)
     expect(wrong.map(([row, state]) => `${row}: wasm ${state} / golden ${want.get(row)}`)).toEqual([])
-  })
-
-  // 26.3 のオラクルの記録。盤面・入力・expect は redstone-sim の conformance/26.3/priority-on-vs-self-off-lock.json
-  // (928e805 の blob c5e82fd) の写しで、列と合計は redstone-sim#461 §1 の見本 1。#59 が、queue つきの fixture に替える。
-  it('26.3 の記録と、毎 tick の予約の列と番号の合計が同じ', () => {
-    const floor = [-17, -16, -15, -14, -13].flatMap(x => [-4, -3, -2, -1].map(z => ({ pos: [x, 0, z], block: 'stone' })))
-    const change = (pos: number[], block: string) => ({ pos, block })
-    const json = JSON.stringify({
-      name: 'priority-on-vs-self-off-lock',
-      mcVersion: '26.3',
-      ticks: 34,
-      region: { from: [-17, 0, -4], to: [-13, 1, -1] },
-      blocks: [
-        ...floor,
-        { pos: [-16, 1, -3], block: 'lever[face=floor,facing=north,powered=false]' },
-        { pos: [-15, 1, -3], block: 'repeater[delay=1,facing=west,locked=false,powered=false]' },
-        { pos: [-14, 1, -3], block: 'repeater[delay=2,facing=south,locked=false,powered=false]' },
-        { pos: [-14, 1, -2], block: 'lever[face=floor,facing=north,powered=false]' },
-      ],
-      inputs: [
-        { tick: 4, pos: [-16, 1, -3], action: 'use' },
-        { tick: 4, pos: [-14, 1, -2], action: 'use' },
-        { tick: 5, pos: [-16, 1, -3], action: 'use' },
-      ],
-      expect: [
-        {
-          tick: 4,
-          changes: [
-            change([-14, 1, -2], 'lever[face=floor,facing=north,powered=true]'),
-            change([-16, 1, -3], 'lever[face=floor,facing=north,powered=true]'),
-          ],
-        },
-        { tick: 5, changes: [change([-16, 1, -3], 'lever[face=floor,facing=north,powered=false]')] },
-        {
-          tick: 6,
-          changes: [
-            change([-14, 1, -3], 'repeater[delay=2,facing=south,locked=true,powered=false]'),
-            change([-15, 1, -3], 'repeater[delay=1,facing=west,locked=false,powered=true]'),
-          ],
-        },
-        {
-          tick: 8,
-          changes: [
-            change([-14, 1, -3], 'repeater[delay=2,facing=south,locked=false,powered=true]'),
-            change([-15, 1, -3], 'repeater[delay=1,facing=west,locked=false,powered=false]'),
-          ],
-        },
-      ],
-    })
-    const side = (delay: number, priority: number, order: number): QueueEntry => {
-      return { pos: [-15, 1, -3], block: 'repeater', delay, priority, order }
-    }
-    const body = (delay: number): QueueEntry => ({ pos: [-14, 1, -3], block: 'repeater', delay, priority: -1, order: 2 })
-    const { report, queue, orderTotal } = queueOf(json)
-    expect(passed(report), formatReport(report)).toBe(true)
-    expect(queue).toEqual([
-      { tick: 4, entries: [side(2, -3, 0), body(4)] },
-      { tick: 5, entries: [side(1, -3, 0), body(3)] },
-      { tick: 6, entries: [side(2, -2, 4), body(2)] },
-      { tick: 7, entries: [side(1, -2, 4), body(1)] },
-    ])
-    expect(orderTotal).toBe(5)
-  })
-
-  // redstone-sim#461 §1 の見本 2 (予約の種類が、今のブロックと違う物) の、setblock (air) の記録の入力を break に替えた物。
-  // **26.3 の記録そのものではない** (実行器が setblock を読まないため)。#59 が、queue つきの物に替える。
-  it('予約の種類が今のブロックと違っても、種類は予約した物のまま', () => {
-    const json = JSON.stringify({
-      name: 'kind-of-the-tick',
-      mcVersion: '26.3',
-      ticks: 10,
-      region: { from: [0, 0, 0], to: [1, 1, 0] },
-      blocks: [
-        { pos: [0, 0, 0], block: 'stone' },
-        { pos: [1, 0, 0], block: 'stone' },
-        { pos: [0, 1, 0], block: 'lever[face=floor,facing=north,powered=false]' },
-        { pos: [1, 1, 0], block: 'redstone_lamp[lit=false]' },
-      ],
-      inputs: [
-        { tick: 1, pos: [0, 1, 0], action: 'use' },
-        { tick: 3, pos: [0, 1, 0], action: 'use' },
-        { tick: 5, pos: [1, 1, 0], action: 'break' },
-      ],
-      expect: [
-        {
-          tick: 1,
-          changes: [
-            { pos: [0, 1, 0], block: 'lever[face=floor,facing=north,powered=true]' },
-            { pos: [1, 1, 0], block: 'redstone_lamp[lit=true]' },
-          ],
-        },
-        { tick: 3, changes: [{ pos: [0, 1, 0], block: 'lever[face=floor,facing=north,powered=false]' }] },
-        { tick: 5, changes: [{ pos: [1, 1, 0], block: 'air' }] },
-      ],
-    })
-    const at = (tick: number, delay: number) => {
-      return { tick, entries: [{ pos: [1, 1, 0], block: 'redstone_lamp', delay, priority: 0, order: 0 }] }
-    }
-    const { report, queue, orderTotal } = queueOf(json)
-    expect(passed(report), formatReport(report)).toBe(true)
-    expect(queue).toEqual([at(3, 4), at(4, 3), at(5, 2), at(6, 1)])
-    // 番号 1 は、重複で捨てられた予約が使ったので、列に出ない (V02 §3.6)。
-    expect(orderTotal).toBe(2)
   })
 })
 
@@ -1118,15 +980,28 @@ function keyCases(): Case[] {
   ]
 }
 
-describe('入力の place・break と startGameTime', () => {
-  /** 回した報告の全文か、断りの文 */
-  const textOf = (json: string) => {
-    try {
-      return formatReport(runFixtureJson(json, engine))
-    } catch (e) {
-      return (e as Error).message
-    }
+/** 回した報告の全文か、断りの文 */
+const textOf = (json: string) => {
+  try {
+    return formatReport(runFixtureJson(json, engine))
+  } catch (e) {
+    return (e as Error).message
   }
+}
+
+/** 全部を native へ 1 回で渡す。報告は標準出力に順に並び、断りは標準エラーにファイルごとに出る */
+function expectNativeText(all: readonly Case[]): void {
+  expect(new Set(all.map(([name]) => name)).size).toBe(all.length)
+  const isReport = ([name, , text]: Case) => text.startsWith(`${name}: `)
+  const run = native(writeCases(all.map(([name, json]) => [name, json] as const)))
+  expect(run.status).toBe(1)
+  expect(run.stdout.trimEnd()).toBe(all.filter(isReport).map(([, , text]) => text).join('\n'))
+  const refused = run.stderr.split('\n').filter(line => line.startsWith(work)).map(line => line.slice(work.length + 1))
+  expect(refused).toEqual(all.filter(c => !isReport(c)).map(([name, , text]) => `${name}.json: ${text}`))
+  expect([all.filter(isReport).length, refused.length].every(n => n > 20)).toBe(true)
+}
+
+describe('入力の place・break と startGameTime', () => {
   afterEach(() => vi.restoreAllMocks())
 
   const groups: [string, Case[]][] = [
@@ -1149,14 +1024,7 @@ describe('入力の place・break と startGameTime', () => {
 
   // 上の全部を native へ 1 回で渡す。報告は標準出力に順に並び、断りは標準エラーにファイルごとに出る。
   it('native の実行器と、報告も断りも同じ文になる', () => {
-    expect(new Set(all.map(([name]) => name)).size).toBe(all.length)
-    const isReport = ([name, , text]: Case) => text.startsWith(`${name}: `)
-    const run = native(writeCases(all.map(([name, json]) => [name, json] as const)))
-    expect(run.status).toBe(1)
-    expect(run.stdout.trimEnd()).toBe(all.filter(isReport).map(([, , text]) => text).join('\n'))
-    const refused = run.stderr.split('\n').filter(line => line.startsWith(work)).map(line => line.slice(work.length + 1))
-    expect(refused).toEqual(all.filter(c => !isReport(c)).map(([name, , text]) => `${name}.json: ${text}`))
-    expect([all.filter(isReport).length, refused.length].every(n => n > 20)).toBe(true)
+    expectNativeText(all)
     // 盤面は合い、place だけが違う 1 本でも、後ろに一致する 1 本があっても、終了コードは 1。
     expect(native(['occupied', 'break-air'].map(name => join(work, `${name}.json`))).status).toBe(1)
   })
@@ -1199,7 +1067,7 @@ describe('入力の place・break と startGameTime', () => {
   })
 
   // place と break が返した状態コードを捨てない (置けた手でも立つ。盤面が合っていれば、捨てると黙って一致になる)。
-  // 今の素子と盤面では立たないので、答えを差し替えて見る。報告の 3 種の行と、その並び (不一致 → 状態コード → place) も見る。
+  // 今の素子と盤面では立たないので、答えを差し替えて見る。報告の行と、その並び (不一致 → 状態コード → place → 予約 → 合計) も見る。
   it('place と break の状態コードを捨てない', () => {
     vi.spyOn(RustWorld.prototype, 'place').mockReturnValue(16)
     vi.spyOn(RustWorld.prototype, 'breakBlock').mockReturnValue(1)
@@ -1207,6 +1075,7 @@ describe('入力の place・break と startGameTime', () => {
       ticks: 2,
       inputs: [place(0, '1,1,0', 'stone'), act(1, '2,0,0', 'break')],
       expect: [changes(0, { '1,1,0': 'stone' })],
+      extra: { queue: [0, 1].map(tick => ({ tick, entries: [entry('0,1,0', 'stone', 1, 0, 0)] })), orderTotal: 1 },
     })
     const report = runFixtureJson(json, engine)
     expect(report.statuses).toEqual([
@@ -1215,11 +1084,13 @@ describe('入力の place・break と startGameTime', () => {
     ])
     expect(formatReport(report)).toBe(
       [
-        'status: 不一致 3 マス・状態コード 2 件・記録と違う place 1 件',
+        'status: 不一致 3 マス・状態コード 2 件・記録と違う place 1 件・合わない予約 2 件・番号の合計が違う',
         ...[0, 1, 2].map(t => `  tick ${t} (1, 1, 0): 期待 stone / 実際 air`),
         '  tick 0: 状態コード UNIMPLEMENTED',
         '  tick 1: 状態コード CHAIN_LIMIT',
         `  ${unchanged(0, '1,1,0', 'stone', 'air')}`,
+        ...[0, 1].map(t => `  tick ${t} の予約 (0, 1, 0) stone: 期待 残り 1・優先度 0・番号 0 / 実際 なし`),
+        '  番号の合計: 期待 1 / 実際 0',
       ].join('\n'),
     )
   })
@@ -1240,7 +1111,7 @@ describe('入力の place・break と startGameTime', () => {
   })
 
   // native の report_lines_are_in_the_order_of_the_head と同じ字。
-  it('報告の 3 種の行は、頭の項と同じ並びで書く', () => {
+  it('報告の 6 種の行は、頭の項と同じ並びで書く', () => {
     const pos = { x: 1, y: -2, z: 3 }
     const mismatch = { tick: 5, pos, expect: 'stone', actual: 'air' }
     const wrong = (tick: number, same: boolean) => ({ tick, pos, expect: LIT, actual: 'stone', unchanged: same })
@@ -1253,9 +1124,23 @@ describe('入力の place・break と startGameTime', () => {
       'r: 不一致 1 マス・状態コード 1 件\n  tick 5 (1, -2, 3): 期待 stone / 実際 air\n  tick 6: 状態コード CHAIN_LIMIT | SAFETY',
     )
     expect(formatReport(clean)).toBe('r: 一致 (tick 0〜9・120 マス)')
+    const due = { delay: 2, priority: -1, order: 3 }
+    const queue = { compared: 4, wrong: [{ tick: 3, pos, kind: 'repeater', expect: due, actual: undefined }], base: 1, total: { expect: 5, actual: 6 } }
+    expect(formatReport({ ...full, places: [wrong(7, false)], queue })).toBe(
+      'r: 不一致 1 マス・状態コード 1 件・記録と違う place 1 件・合わない予約 1 件・番号の基準が違う・番号の合計が違う\n  tick 5 (1, -2, 3): 期待 stone / 実際 air\n  tick 6: 状態コード CHAIN_LIMIT | SAFETY\n  tick 7 の place (1, -2, 3): 期待 redstone_lamp[lit=true] / 実際 stone\n  tick 3 の予約 (1, -2, 3) repeater: 期待 残り 2・優先度 -1・番号 3 / 実際 なし\n  番号の基準: 期待 0 / 実際 1\n  番号の合計: 期待 5 / 実際 6',
+    )
     // どの 1 種だけでも、合わないとする。
     const only: Partial<Report>[] = [{ mismatches: [mismatch] }, { statuses: [[0, 1]] }, { places: [wrong(0, false)] }]
     expect([clean, ...only.map(o => ({ ...clean, ...o }))].map(passed)).toEqual([true, false, false, false])
+    const same = { ...queue, wrong: [], base: 0, total: { expect: 5, actual: 5 } }
+    const texts = [same, { ...same, wrong: queue.wrong }, { ...same, base: -2 }, { ...same, base: 1 }, { ...same, total: queue.total }].map(q => formatReport({ ...clean, queue: q }))
+    expect(texts).toEqual([
+      'r: 一致 (tick 0〜9・120 マス・予約 4 件・番号の合計 5)',
+      'r: 不一致 0 マス・状態コード 0 件・合わない予約 1 件\n  tick 3 の予約 (1, -2, 3) repeater: 期待 残り 2・優先度 -1・番号 3 / 実際 なし',
+      'r: 不一致 0 マス・状態コード 0 件・番号の基準が違う\n  番号の基準: 期待 0 / 実際 -2',
+      'r: 不一致 0 マス・状態コード 0 件・番号の基準が違う\n  番号の基準: 期待 0 / 実際 1',
+      'r: 不一致 0 マス・状態コード 0 件・番号の合計が違う\n  番号の合計: 期待 5 / 実際 6',
+    ])
   })
 
   // 領域と、高さと枠は、回す所 (runFixture) で見る。読んだ後に写しを変えても、黙って残さない。
@@ -1301,5 +1186,520 @@ describe('入力の place・break と startGameTime', () => {
     const run = native(writeCases(shaped))
     expect(run.status, run.stderr).toBe(1)
     expect(run.stdout.trimEnd()).toBe(plain.map(formatReport).join('\n'))
+  })
+})
+
+// ---- 予約の列 (queue と orderTotal。#59)。native の fixture/queue/tests.rs と同じ文 ----
+//
+// 期待は 26.3 の記録か redstone-sim#461 §1 の見本から取る。そうでない物 (名前に own- を付ける) は「実行器が崩れを見つけるか」だけに使う。
+
+interface Entry {
+  pos: number[]
+  block?: string
+  fluid?: string
+  delay: number
+  priority: number
+  order: number
+}
+type Columns = { tick: number; entries: Entry[] }[]
+const entry = (pos: string, block: string, delay: number, priority: number, order: number): Entry => ({ pos: posOf(pos), block, delay, priority, order })
+const queued = (name: string, b: Board, queue: Columns, orderTotal: number): string => board(name, { ...b, extra: { ...b.extra, queue, orderTotal } })
+
+/** redstone-sim#461 §1 の見本 1。盤面・入力・expect は conformance/26.3/priority-on-vs-self-off-lock.json (928e805 の blob c5e82fd) の写し */
+const SAMPLE1: { board: Board; queue: Columns; total: number; what: string } = (() => {
+  const floor = [-17, -16, -15, -14, -13].flatMap(x => [-4, -3, -2, -1].map(z => [`${x},0,${z}`, 'stone'] as const))
+  const lever = (on: boolean) => `lever[face=floor,facing=north,powered=${on}]`
+  const side = (on: boolean) => `repeater[delay=1,facing=west,locked=false,powered=${on}]`
+  const body = (locked: boolean, on: boolean) => `repeater[delay=2,facing=south,locked=${locked},powered=${on}]`
+  const s = (delay: number, priority: number, order: number) => entry('-15,1,-3', 'repeater', delay, priority, order)
+  const b = (delay: number) => entry('-14,1,-3', 'repeater', delay, -1, 2)
+  return {
+    board: {
+      ticks: 34,
+      from: '-17,0,-4',
+      to: '-13,1,-1',
+      blocks: { ...Object.fromEntries(floor), '-16,1,-3': lever(false), '-15,1,-3': side(false), '-14,1,-3': body(false, false), '-14,1,-2': lever(false) },
+      inputs: [act(4, '-16,1,-3', 'use'), act(4, '-14,1,-2', 'use'), act(5, '-16,1,-3', 'use')],
+      expect: [
+        changes(4, { '-14,1,-2': lever(true), '-16,1,-3': lever(true) }),
+        changes(5, { '-16,1,-3': lever(false) }),
+        changes(6, { '-14,1,-3': body(true, false), '-15,1,-3': side(true) }),
+        changes(8, { '-14,1,-3': body(false, true), '-15,1,-3': side(false) }),
+      ],
+    },
+    queue: [
+      { tick: 4, entries: [s(2, -3, 0), b(4)] },
+      { tick: 5, entries: [s(1, -3, 0), b(3)] },
+      { tick: 6, entries: [s(2, -2, 4), b(2)] },
+      { tick: 7, entries: [s(1, -2, 4), b(1)] },
+    ],
+    total: 5,
+    what: 'tick 0〜34・1400 マス・予約 8 件・番号の合計 5',
+  }
+})()
+
+const UPPER: Cells = { '0,0,0': 'stone', '1,0,0': 'stone', '0,1,0': 'lever[face=floor,facing=north,powered=false]', '1,1,0': UNLIT }
+const LEVER_ON = 'lever[face=floor,facing=north,powered=true]'
+/** redstone-sim#461 §1 の見本 2 の、setblock (air) の記録の入力を break に替えた物 (26.3 の記録そのものではない) */
+const SAMPLE2: typeof SAMPLE1 = {
+  board: {
+    ticks: 10,
+    to: '1,1,0',
+    blocks: UPPER,
+    inputs: [act(1, '0,1,0', 'use'), act(3, '0,1,0', 'use'), act(5, '1,1,0', 'break')],
+    expect: [changes(1, { '0,1,0': LEVER_ON, '1,1,0': LIT }), changes(3, { '0,1,0': UPPER['0,1,0'] }), changes(5, { '1,1,0': 'air' })],
+  },
+  queue: [4, 3, 2, 1].map((delay, i) => ({ tick: 3 + i, entries: [entry('1,1,0', 'redstone_lamp', delay, 0, 0)] })),
+  total: 2,
+  what: 'tick 0〜10・44 マス・予約 4 件・番号の合計 2',
+}
+/** 同じマスに、種類の違う予約が 2 件 (自作)。今ある素子の 26.3 の記録に、これだけが違う物は無い */
+const OWN_PAIR: typeof SAMPLE1 = (() => {
+  const rep = (on: boolean) => `repeater[delay=1,facing=west,locked=false,powered=${on}]`
+  const at = (tick: number, ...entries: Entry[]) => ({ tick, entries })
+  const lamp = (delay: number) => entry('1,1,0', 'redstone_lamp', delay, 0, 0)
+  const r = (delay: number) => entry('1,1,0', 'repeater', delay, -1, 2)
+  return {
+    board: {
+      ticks: 4,
+      to: '1,1,0',
+      blocks: UPPER,
+      inputs: [act(0, '0,1,0', 'use'), act(0, '0,1,0', 'use'), act(0, '1,1,0', 'break'), place(0, '1,1,0', rep(false)), act(0, '0,1,0', 'use')],
+      expect: [changes(0, { '0,1,0': LEVER_ON, '1,1,0': rep(false) }), changes(2, { '1,1,0': rep(true) })],
+    },
+    queue: [at(0, r(2), lamp(4)), at(1, r(1), lamp(3)), at(2, lamp(2)), at(3, lamp(1))],
+    total: 4,
+    what: 'tick 0〜4・20 マス・予約 6 件・番号の合計 4',
+  }
+})()
+/** redstone-sim#461 §1 の見本 3 (26.3 で撮った)。tick 0 と最後の tick の入力で番号を使う */
+const SAMPLE3: typeof SAMPLE1 = (() => {
+  const button = (on: boolean) => `stone_button[face=floor,facing=north,powered=${on}]`
+  const pressed = (tick: number) => entry('4,1,0', 'stone_button', 20 - tick, 0, 0)
+  return {
+    board: {
+      ticks: 2,
+      to: '4,1,0',
+      blocks: { ...UPPER, '2,0,0': 'stone', '3,0,0': 'stone', '4,0,0': 'stone', '4,1,0': button(false) },
+      inputs: [act(0, '4,1,0', 'use'), act(0, '0,1,0', 'use'), act(2, '0,1,0', 'use')],
+      expect: [changes(0, { '0,1,0': LEVER_ON, '1,1,0': LIT, '4,1,0': button(true) }), changes(2, { '0,1,0': UPPER['0,1,0'] })],
+    },
+    queue: [
+      { tick: 0, entries: [pressed(0)] },
+      { tick: 1, entries: [pressed(1)] },
+      { tick: 2, entries: [entry('1,1,0', 'redstone_lamp', 4, 0, 1), pressed(2)] },
+    ],
+    total: 3,
+    what: 'tick 0〜2・30 マス・予約 4 件・番号の合計 3',
+  }
+})()
+const SAMPLES: [string, typeof SAMPLE1][] = [['sample-1', SAMPLE1], ['sample-2', SAMPLE2], ['sample-3', SAMPLE3], ['own-pair', OWN_PAIR]]
+
+/** 素朴な比べ: 正しい列 (right) の物を、違う列 (wrong) で回した時の報告の全文 */
+function naiveText(name: string, right: Columns, total: number, wrong: Columns, wrongTotal: number): string {
+  const rows = (columns: Columns) => {
+    const base = Math.min(...(columns[0]?.entries ?? []).map(e => e.order), Infinity)
+    return columns.flatMap(c => c.entries.map(e => ({ tick: c.tick, pos: e.pos, kind: e.block as string, text: `残り ${e.delay}・優先度 ${e.priority}・番号 ${e.order - base}` })))
+  }
+  const [want, got] = [rows(wrong), rows(right)]
+  const id = (r: (typeof want)[number]) => JSON.stringify([r.tick, r.pos, r.kind])
+  const keys = [...new Map([...want, ...got].map(r => [id(r), r])).values()]
+  keys.sort((p, q) => p.tick - q.tick || p.pos[1] - q.pos[1] || p.pos[2] - q.pos[2] || p.pos[0] - q.pos[0] || Number(p.kind > q.kind) - 0.5)
+  const lines = keys.flatMap(r => {
+    const of = (list: typeof want) => list.find(x => id(x) === id(r))?.text ?? 'なし'
+    return of(want) === of(got) ? [] : [`  tick ${r.tick} の予約 (${r.pos.join(', ')}) ${r.kind}: 期待 ${of(want)} / 実際 ${of(got)}`]
+  })
+  const head = `${name}: 不一致 0 マス・状態コード 0 件${lines.length > 0 ? `・合わない予約 ${lines.length} 件` : ''}${total === wrongTotal ? '' : '・番号の合計が違う'}`
+  return [head, ...lines, ...(total === wrongTotal ? [] : [`  番号の合計: 期待 ${wrongTotal} / 実際 ${total}`])].join('\n')
+}
+
+/** 1 か所だけ崩した列の全部: 欄ごとの ±1・位置・種類・1 件の抜けと余り・1 列の抜けとずれ・合計の ±1 */
+function breaks({ board: b, queue, total }: typeof SAMPLE1): [Columns, number][] {
+  const out: [Columns, number][] = [[queue, total - 1], [queue, total + 1]]
+  const edit = (c: number, f: (entries: Entry[]) => Entry[]) => {
+    const next = queue.map((q, i) => (i === c ? { tick: q.tick, entries: f(q.entries) } : q)).filter(q => q.entries.length > 0)
+    out.push([next, total])
+  }
+  queue.forEach((q, c) => {
+    q.entries.forEach((e, i) => {
+      const put = (x: Partial<Entry>) => edit(c, es => es.map((y, k) => (k === i ? { ...y, ...x } : y)))
+      put({ delay: e.delay + 1 })
+      if (e.delay > 1) put({ delay: e.delay - 1 })
+      put({ priority: e.priority + 1 })
+      if (e.priority > -3) put({ priority: e.priority - 1 })
+      if (e.priority !== 0) put({ priority: -e.priority })
+      put({ order: e.order + 1 })
+      if (e.order > 0) put({ order: e.order - 1 })
+      for (const axis of [0, 1, 2]) for (const d of [-1, 1]) {
+        const pos = e.pos.map((v, k) => (k === axis ? v + d : v))
+        if (!q.entries.some(x => x.pos.join() === pos.join())) put({ pos })
+      }
+      for (const block of ['stone', 'air', 'stone_button']) if (block !== e.block) put({ block })
+      edit(c, es => es.filter((_, k) => k !== i))
+    })
+    edit(c, es => [...es, entry('0,9,0', 'stone', 1, 0, 99)])
+    // 余り 2 件 (行の並びが y・z・x の順であること)
+    edit(c, es => [...es, entry('-20,9,1', 'stone', 1, 0, 98), entry('5,9,-1', 'stone', 1, 0, 99), entry('9,-3,9', 'stone', 1, 0, 97)])
+    edit(c, () => [])
+    const shifted = q.tick + 1
+    if (shifted <= (b.ticks ?? 0) && !queue.some(x => x.tick === shifted)) out.push([queue.map((x, i) => (i === c ? { ...x, tick: shifted } : x)), total])
+  })
+  for (let n = 2; n < queue.length; n++) out.push([queue.slice(n), total], [queue.slice(0, -n), total])
+  const last = queue[queue.length - 1]
+  if (last.tick < (b.ticks ?? 0)) out.push([[...queue, { tick: last.tick + 1, entries: last.entries }], total])
+  return out
+}
+
+function queueCases(): Case[] {
+  const reversed = (queue: Columns) => queue.map(q => ({ ...q, entries: [...q.entries].reverse() }))
+  const raw = (queue: Columns) => queue.map(q => ({ ...q, entries: q.entries.map(e => ({ ...e, order: e.order + 1000 })) }))
+  const quiet: Board = { ticks: 3, inputs: [act(1, '2,1,1', 'use')] }
+  return [
+    ...SAMPLES.flatMap(([name, s]): Case[] => [
+      [name, queued(name, s.board, s.queue, s.total), `${name}: 一致 (${s.what})`],
+      [`${name}-reversed`, queued(`${name}-reversed`, s.board, reversed(s.queue), s.total), `${name}-reversed: 一致 (${s.what})`],
+      [`${name}-raw`, queued(`${name}-raw`, s.board, raw(s.queue), s.total), `${name}-raw: 一致 (${s.what})`],
+      [`${name}-none`, board(`${name}-none`, s.board), `${name}-none: 一致 (${s.what.replace(/・予約.*/, '')})`],
+      [`${name}-empty`, queued(`${name}-empty`, s.board, [], 0), naiveText(`${name}-empty`, s.queue, s.total, [], 0)],
+    ]),
+    ['own-quiet', queued('own-quiet', quiet, [], 0), 'own-quiet: 一致 (tick 0〜3・48 マス・予約 0 件・番号の合計 0)'],
+    ['own-quiet-total', queued('own-quiet-total', quiet, [], 1), naiveText('own-quiet-total', [], 0, [], 1)],
+    ['own-old', queued('own-old', { ...SAMPLE2.board, version: '1.21.1' }, [], 0), naiveText('own-old', SAMPLE2.queue, SAMPLE2.total, [], 0)],
+  ]
+}
+const breakCasesOfQueue = (): Case[] =>
+  SAMPLES.flatMap(([base, s]) =>
+    breaks(s).map(([queue, total], i): Case => {
+      const name = `${base}-break-${i}`
+      return [name, queued(name, s.board, queue, total), naiveText(name, s.queue, s.total, queue, total)]
+    }),
+  )
+
+/** queue か orderTotal の字面を替えて断られる物 (JSON.stringify では書けない字面もあるので、字で替える) */
+function queueRefusals(): Case[] {
+  const one = { ...entry('0,1,0', 'repeater', 2, -1, 0) }
+  const json = (name: string, queue: unknown, total: unknown) =>
+    board(name, { ticks: 2, extra: { ...(queue === undefined ? {} : { queue }), ...(total === undefined ? {} : { orderTotal: total }) } })
+  const column = (tick: number, ...entries: unknown[]) => ({ tick, entries })
+  const cases: [unknown, unknown, string][] = [
+    [[], undefined, 'queue があるのに orderTotal が無い'],
+    [undefined, 0, 'orderTotal があるのに queue が無い'],
+    [null, 0, '欄 queue が配列でない'],
+    [{}, 0, '欄 queue が配列でない'],
+    [[null], 0, 'queue の項目 がオブジェクトでない'],
+    [[{}], 0, '欄 tick が無い'],
+    [[{ tick: 1 }], 0, '欄 entries が無い'],
+    [[{ tick: 1, entries: {} }], 0, '欄 entries が配列でない'],
+    [[column(1)], 0, 'queue の tick 1 の entries が空 (0 件の tick は書かない)'],
+    [[column(-1)], 0, 'queue に負の tick がある (初めの盤面に残る予約は、実行器が作れない)'],
+    [[column(-1, one), column(1, one)], 1, 'queue に負の tick がある (初めの盤面に残る予約は、実行器が作れない)'],
+    [[column(-2147483649)], 0, '欄 tick が 0 以上の整数でない'],
+    [[column(4294967296)], 0, '欄 tick が 0 以上の整数でない'],
+    [[{ ...column(1), count: 0 }], 0, 'queue の項目 に読まない欄がある: count'],
+    [[column(1, one), column(1, one)], 1, 'queue の tick 1 が、前の 1 より大きくない'],
+    [[column(2, one), column(1, one)], 1, 'queue の tick 1 が、前の 2 より大きくない'],
+    [[column(1, 1)], 1, 'queue の予約 がオブジェクトでない'],
+    [[column(1, { ...one, name: 1 })], 1, 'queue の予約 に読まない欄がある: name'],
+    [[column(1, { ...one, pos: [0, 1] })], 1, '欄 pos が整数 3 つの配列でない'],
+    [[column(1, { ...one, block: undefined })], 1, 'queue の予約が block か fluid の一方だけを持っていない'],
+    [[column(1, { ...one, fluid: 'water' })], 1, 'queue の予約が block か fluid の一方だけを持っていない'],
+    [[column(1, { ...one, block: 1 })], 1, '欄 block が文字列でない'],
+    [[column(1, { ...one, block: undefined, fluid: 'water' }, { ...one, block: 'no_such_block' })], 1, 'queue に流体の予約がある: water'],
+    [[column(1, { ...one, block: 'no_such_block' }, { ...one, block: 'another_unknown', pos: [1, 1, 0] }), column(2, { ...one, block: 'no_such_block' })], 1, 'queue に状態表に無いブロック: no_such_block, another_unknown'],
+    [[column(1, { ...one, block: 'water' }, { ...one, block: undefined, fluid: 'water' })], 1, 'queue に流体の予約がある: water'],
+    [[column(1, { ...one, block: undefined, fluid: 'water' }, { ...one, block: 'water' })], 1, 'queue に流体の予約がある: water'],
+    [[column(1, { ...one, block: undefined, fluid: 'water' }, { ...one, block: undefined, fluid: 'water' })], 1, 'queue の tick 1 に、(0, 1, 0) の water の予約が 2 つある'],
+    [[column(1, { ...one, block: 'minecraft:repeater' })], 1, 'queue に状態表に無いブロック: minecraft:repeater'],
+    [[column(1, { ...one, block: 'repeater[delay=2]' })], 1, 'queue に状態表に無いブロック: repeater[delay=2]'],
+    [[column(1, { ...one, delay: 0 })], 1, '欄 delay が 1 以上の整数でない'],
+    [[column(1, { ...one, delay: 2147483648 })], 1, '欄 delay が 1 以上の整数でない'],
+    [[column(1, { ...one, priority: 4 })], 1, '欄 priority が -3〜3 の整数でない'],
+    [[column(1, { ...one, priority: -4 })], 1, '欄 priority が -3〜3 の整数でない'],
+    [[column(1, { ...one, order: -1 })], 1, '欄 order が 0 以上の整数でない'],
+    [[column(1, one, one)], 1, 'queue の tick 1 に、(0, 1, 0) の repeater の予約が 2 つある'],
+    [[column(3, one)], 1, 'queue の tick 3 が ticks (2) を超える'],
+    [[], -1, '欄 orderTotal が 0 以上の整数でない'],
+    [[], null, '欄 orderTotal が 0 以上の整数でない'],
+    [[column(1, { ...one, order: -1 })], -1, '欄 order が 0 以上の整数でない'],
+  ]
+  const literal = (from: string, to: string) => (name: string) => json(name, [column(1, one)], 1).replace(from, () => to)
+  const literals: [(name: string) => string, string][] = [
+    [literal('"tick":1', '"tick":1.0'), '欄 tick が 0 以上の整数でない'],
+    [literal('"tick":1', '"tick":-0'), '欄 tick が 0 以上の整数でない'],
+    [literal('"delay":2', '"delay":2e0'), '欄 delay が 1 以上の整数でない'],
+    [literal('"priority":-1', '"priority":-0'), '欄 priority が -3〜3 の整数でない'],
+    [literal('"order":0', '"order":9007199254740992'), '欄 order が 0 以上の整数でない'],
+    [literal('"order":0', '"order":18446744073709551616'), '欄 order が 0 以上の整数でない'],
+    [literal('"orderTotal":1', '"orderTotal":9007199254740993'), '欄 orderTotal が 0 以上の整数でない'],
+    [literal('"orderTotal":1', '"orderTotal":1.0'), '欄 orderTotal が 0 以上の整数でない'],
+  ]
+  // 2 か所が崩れた写しは、先に当たる方の文を出す (expect の後・name の前。tick の上限は回す所)。
+  const order: Case[] = [
+    ['queue-after-expect', board('queue-after-expect', { expect: [{ tick: 0, changes: 1 }], extra: { queue: 1, orderTotal: 0 } }), '欄 changes が配列でない'],
+    ['queue-before-skip', board('queue-before-skip', { extra: { queue: 1, orderTotal: 0, skipReason: 1 } }), '欄 queue が配列でない'],
+    ['queue-over-after-expect', board('queue-over-after-expect', { ticks: 2, expect: [changes(3, {})], extra: { queue: [column(3, one)], orderTotal: 1 } }), 'expect の tick 3 が ticks (2) を超える'],
+    ['queue-over-before-region', board('queue-over-before-region', { ticks: 2, inputs: [place(0, '9,1,0', 'stone')], extra: { queue: [column(3, one)], orderTotal: 1 } }), 'queue の tick 3 が ticks (2) を超える'],
+  ]
+  return [
+    ...cases.map(([q, t, text], i): Case => [`queue-bad-${i}`, json(`queue-bad-${i}`, q, t), text]),
+    ...literals.map(([make, text], i): Case => [`queue-literal-${i}`, make(`queue-literal-${i}`), text]),
+    ...order,
+  ]
+}
+
+/** はしご: 全部が崩れた写しを、断る順に 1 か所ずつ直す (断る順が、2 つの実行器で同じこと) */
+function ladderCases(): Case[] {
+  const one = { ...entry('0,1,0', 'repeater', 2, -1, 0) }
+  const two = { ...entry('1,1,0', 'repeater', 2, -1, 1) }
+  const steps: [Record<string, unknown>, string][] = []
+  // 1 件の中
+  const bad: Item = { zz: 1, pos: 1, block: 1, fluid: 1, delay: 0, priority: 9, order: -1 }
+  const entrySteps: [Item, string][] = [
+    [bad, 'queue の予約 に読まない欄がある: zz'],
+    [{ zz: undefined }, '欄 pos が整数 3 つの配列でない'],
+    [{ pos: [0, 1, 0] }, 'queue の予約が block か fluid の一方だけを持っていない'],
+    [{ fluid: undefined }, '欄 block が文字列でない'],
+    [{ block: 'repeater' }, '欄 delay が 1 以上の整数でない'],
+    [{ delay: 2 }, '欄 priority が -3〜3 の整数でない'],
+    [{ priority: -1 }, '欄 order が 0 以上の整数でない'],
+    [{ order: 5 }, 'queue の tick 1 に、(0, 1, 0) の repeater の予約が 2 つある'],
+  ]
+  let now: Item = {}
+  for (const [fix, text] of entrySteps) {
+    now = { ...now, ...fix }
+    // name も崩しておく (queue は name より前に読む)。間に別の鍵を挟む (隣でない重なり)
+    steps.push([{ name: 1, queue: [{ tick: 1, entries: [one, two, now] }], orderTotal: -1 }, text])
+  }
+  // 項目の中 (前に、tick 1 の列がある)
+  const itemSteps: [Item, string][] = [
+    [{ zz: 1, tick: 'x', entries: 1 }, 'queue の項目 に読まない欄がある: zz'],
+    [{ zz: undefined }, '欄 tick が 0 以上の整数でない'],
+    [{ tick: -1 }, 'queue に負の tick がある (初めの盤面に残る予約は、実行器が作れない)'],
+    [{ tick: 1 }, 'queue の tick 1 が、前の 1 より大きくない'],
+    [{ tick: 2 }, '欄 entries が配列でない'],
+    [{ entries: [] }, 'queue の tick 2 の entries が空 (0 件の tick は書かない)'],
+  ]
+  now = {}
+  for (const [fix, text] of itemSteps) {
+    now = { ...now, ...fix }
+    steps.push([{ name: 1, queue: [{ tick: 1, entries: [one] }, now], orderTotal: -1 }, text])
+  }
+  // 列の後
+  const water = { ...entry('0,1,0', '', 2, 0, 0), block: undefined, fluid: 'water' }
+  const lava = { ...water, fluid: 'lava', pos: [1, 1, 0] }
+  const missing = entry('2,1,0', 'no_such_block', 2, 0, 1)
+  steps.push(
+    [{ name: 1, queue: [{ tick: 1, entries: [missing, water, lava] }, { tick: 2, entries: [water] }], orderTotal: -1 }, 'queue に流体の予約がある: water, lava'],
+    [{ name: 1, queue: [{ tick: 1, entries: [missing] }], orderTotal: -1 }, 'queue に状態表に無いブロック: no_such_block'],
+    [{ name: 1, queue: [], orderTotal: -1 }, '欄 orderTotal が 0 以上の整数でない'],
+    [{ name: 1, queue: [], orderTotal: 0 }, '欄 name が文字列でない'],
+    // 列が 3 つ以上の時の、順と重なり・ticks を超える列
+    [{ queue: [1, 2, 2].map(tick => ({ tick, entries: [one] })), orderTotal: 1 }, 'queue の tick 2 が、前の 2 より大きくない'],
+    [{ queue: [0, 2, 1].map(tick => ({ tick, entries: [one] })), orderTotal: 1 }, 'queue の tick 1 が、前の 2 より大きくない'],
+    [{ queue: [1, 3].map(tick => ({ tick, entries: [one] })), orderTotal: 1 }, 'queue の tick 3 が ticks (2) を超える'],
+    [{ queue: [1, 3, 4].map(tick => ({ tick, entries: [one] })), orderTotal: 1 }, 'queue の tick 3 が ticks (2) を超える'],
+    [{ queue: [{ tick: 4294967295, entries: [one] }], orderTotal: 1 }, 'queue の tick 4294967295 が ticks (2) を超える'],
+    [{ queue: [{ tick: -2147483648, entries: [] }], orderTotal: 0 }, 'queue に負の tick がある (初めの盤面に残る予約は、実行器が作れない)'],
+    // null も「書いてある」
+    [{ queue: [{ tick: 1, entries: [{ ...one, fluid: null }] }], orderTotal: 1 }, 'queue の予約が block か fluid の一方だけを持っていない'],
+    [{ queue: [{ tick: 1, entries: [{ ...one, block: null, fluid: 'water' }] }], orderTotal: 1 }, 'queue の予約が block か fluid の一方だけを持っていない'],
+    [{ queue: [{ tick: 1, entries: [{ ...one, block: null }] }], orderTotal: 1 }, '欄 block が文字列でない'],
+  )
+  return steps.map(([x, text], i): Case => {
+    const name = `queue-ladder-${i}`
+    const j = { ...JSON.parse(board(name, { ticks: 2 })), ...x }
+    return [name, JSON.stringify(j), text]
+  })
+}
+
+/** 2 つのチャンクにまたがり、y が負で、ボタンとランプの予約が並ぶ盤面 */
+function wideCase(): Case {
+  const floor = [14, 15, 16, 17].flatMap(x => [0, 1, 2].map(z => [`${x},-3,${z}`, 'stone'] as const))
+  const [off, down] = ['stone_button[face=floor,facing=north,powered=false]', 'stone_button[face=floor,facing=north,powered=true]']
+  const lampAt = (z: number, delay: number, order: number) => entry(`16,-2,${z}`, 'redstone_lamp', delay, 0, order)
+  const queue = Array.from({ length: 24 }, (_, tick) => ({
+    tick,
+    entries: [
+      ...(tick < 4 ? [lampAt(0, 4 - tick, 0)] : []),
+      ...(tick < 20 ? [entry('15,-2,2', 'stone_button', 20 - tick, 0, 2)] : [lampAt(2, 24 - tick, 3)]),
+    ],
+  }))
+  const b: Board = {
+    ticks: 26,
+    from: '14,-3,0',
+    to: '17,-1,2',
+    blocks: { ...Object.fromEntries(floor), '15,-2,0': UPPER['0,1,0'], '16,-2,0': UNLIT, '15,-2,2': off, '16,-2,2': UNLIT },
+    inputs: [act(0, '15,-2,0', 'use'), act(0, '15,-2,0', 'use'), act(0, '15,-2,2', 'use')],
+    expect: [changes(0, { '15,-2,2': down, '16,-2,0': LIT, '16,-2,2': LIT }), changes(4, { '16,-2,0': UNLIT }), changes(20, { '15,-2,2': off }), changes(24, { '16,-2,2': UNLIT })],
+  }
+  return ['own-wide', queued('own-wide', b, queue, 5), 'own-wide: 一致 (tick 0〜26・972 マス・予約 28 件・番号の合計 5)']
+}
+
+/** 手の無い最後の tick の相で、番号を使う物 (レバー → リピーター 2 段 → ランプ) */
+function lateCase(): Case {
+  const rep = (on: boolean) => `repeater[delay=1,facing=west,locked=false,powered=${on}]`
+  const b: Board = {
+    ticks: 2,
+    to: '3,1,0',
+    blocks: { '0,0,0': 'stone', '1,0,0': 'stone', '2,0,0': 'stone', '3,0,0': 'stone', '0,1,0': UPPER['0,1,0'], '1,1,0': rep(false), '2,1,0': rep(false), '3,1,0': UNLIT },
+    inputs: [act(0, '0,1,0', 'use')],
+    expect: [changes(0, { '0,1,0': LEVER_ON }), changes(2, { '1,1,0': rep(true) })],
+  }
+  const queue = [
+    { tick: 0, entries: [entry('1,1,0', 'repeater', 2, -3, 0)] },
+    { tick: 1, entries: [entry('1,1,0', 'repeater', 1, -3, 0)] },
+    { tick: 2, entries: [entry('2,1,0', 'repeater', 2, -1, 2)] },
+  ]
+  return ['own-late', queued('own-late', b, queue, 3), 'own-late: 一致 (tick 0〜2・24 マス・予約 3 件・番号の合計 3)']
+}
+
+/** 盤面・place・予約・合計が同時に違う (自作)。行と頭の項の並びを見る */
+function ownAll(): Case {
+  const rep = (on: boolean) => `repeater[delay=1,facing=west,locked=false,powered=${on}]`
+  const b = structuredClone(OWN_PAIR.board)
+  b.inputs = [act(0, '0,1,0', 'use'), act(0, '0,1,0', 'use'), act(0, '1,1,0', 'break'), place(0, '1,1,0', rep(true)), act(0, '0,1,0', 'use')]
+  b.expect = [changes(0, { '0,1,0': LEVER_ON, '1,1,0': rep(false) }), changes(3, { '1,1,0': rep(true) })]
+  const queue = structuredClone(OWN_PAIR.queue)
+  queue[0].entries[0].priority = -2
+  queue[2].entries.push(entry('-300,7,2', 'stone', 1, 0, 9))
+  return [
+    'own-all',
+    queued('own-all', b, queue, 9),
+    [
+      'own-all: 不一致 1 マス・状態コード 0 件・記録と違う place 1 件・合わない予約 2 件・番号の合計が違う',
+      `  tick 2 (1, 1, 0): 期待 ${rep(false)} / 実際 ${rep(true)}`,
+      `  tick 0 の place (1, 1, 0): 期待 ${rep(true)} / 実際 ${rep(false)}`,
+      '  tick 0 の予約 (1, 1, 0) repeater: 期待 残り 2・優先度 -2・番号 2 / 実際 残り 2・優先度 -1・番号 2',
+      '  tick 2 の予約 (-300, 7, 2) stone: 期待 残り 1・優先度 0・番号 9 / 実際 なし',
+      '  番号の合計: 期待 9 / 実際 4',
+    ].join('\n'),
+  ]
+}
+
+/** 領域の外の予約・最後の tick の手・値の端・盤面と place と一緒に出る物 */
+function moreCases(): Case[] {
+  const upper: Cells = UPPER
+  const on = LEVER_ON
+  const off = UPPER['0,1,0']
+  const twice = [act(0, '0,1,0', 'use'), act(0, '0,1,0', 'use')]
+  const lampAt = (delay: number, order = 0) => entry('1,1,0', 'redstone_lamp', delay, 0, order)
+  const out: Board = { ticks: 2, to: '0,1,0', blocks: upper, inputs: twice }
+  const last: Board = { ticks: 2, to: '1,1,0', blocks: upper, inputs: [act(0, '0,1,0', 'use'), act(2, '0,1,0', 'use')], expect: [changes(0, { '0,1,0': on, '1,1,0': LIT }), changes(2, { '0,1,0': off })] }
+  const big = [entry('1,1,0', 'redstone_lamp', 2147483647, 3, 9007199254740991), entry('0,1,0', 'lever', 1, -3, 0)]
+  const mixed: Board = { ticks: 1, to: '1,1,0', blocks: upper, inputs: [...twice, place(0, '0,0,0', UNLIT)], expect: [changes(0, { '1,1,0': LIT, '0,0,0': 'air' })] }
+  return [
+    ['own-outside-none', queued('own-outside-none', out, [], 0), ['own-outside-none: 不一致 0 マス・状態コード 0 件・合わない予約 3 件・番号の合計が違う', ...[0, 1, 2].map(t => `  tick ${t} の予約 (1, 1, 0) redstone_lamp: 期待 なし / 実際 残り ${4 - t}・優先度 0・番号 0`), '  番号の合計: 期待 0 / 実際 2'].join('\n')],
+    wideCase(),
+    ['own-twice', queued('own-twice', { ticks: 12, to: '1,1,0', blocks: upper, inputs: [0, 0, 7, 7].map(t => act(t, '0,1,0', 'use')), expect: [changes(0, { '1,1,0': LIT }), changes(4, { '1,1,0': UNLIT }), changes(7, { '1,1,0': LIT }), changes(11, { '1,1,0': UNLIT })] }, [0, 7].flatMap((t0, k) => [4, 3, 2, 1].map((d, i) => ({ tick: t0 + i, entries: [lampAt(d, 2 * k)] }))), 4), 'own-twice: 一致 (tick 0〜12・52 マス・予約 8 件・番号の合計 4)'],
+    lateCase(),
+    ownAll(),
+    ['own-big', queued('own-big', { ticks: 0, to: '1,1,0', blocks: upper }, [{ tick: 0, entries: big }], 9007199254740991), ['own-big: 不一致 0 マス・状態コード 0 件・合わない予約 2 件・番号の合計が違う', '  tick 0 の予約 (0, 1, 0) lever: 期待 残り 1・優先度 -3・番号 0 / 実際 なし', '  tick 0 の予約 (1, 1, 0) redstone_lamp: 期待 残り 2147483647・優先度 3・番号 9007199254740991 / 実際 なし', '  番号の合計: 期待 9007199254740991 / 実際 0'].join('\n')],
+  ]
+}
+
+describe('予約の列 (queue と orderTotal)', () => {
+  const groups: [string, Case[]][] = [
+    ['毎 tick の列と番号の合計を比べる', queueCases()],
+    ['1 か所の崩れは、どれも合わない', breakCasesOfQueue()],
+    ['崩れた字は断る', queueRefusals()],
+    ['断る順', ladderCases()],
+    ['領域の外・最後の tick・値の端・一緒に出る物', moreCases()],
+  ]
+  for (const [title, cases] of groups) {
+    it(title, () => {
+      for (const [name, json, text] of cases) expect(textOf(json), name).toBe(text)
+    })
+  }
+
+  it('native の実行器と、報告も断りも同じ文になる', () => {
+    expectNativeText(groups.flatMap(([, cases]) => cases))
+    // 予約か合計だけが違う 1 本でも、終了コードは 1
+    for (const name of ['sample-1-break-0', 'sample-1-break-2']) expect(native([join(work, `${name}.json`)]).status, name).toBe(1)
+    expect(native([join(work, 'sample-1.json')]).status).toBe(0)
+  })
+
+  // 回し始めのカウンターは、初めの盤面を組んだ後に読む。組む間に番号を使い、最初の予約の番号が 0 でなく、最初の列が tick 1 になる盤面。
+  it('番号の合計は、組み終えた所から数える', () => {
+    const built: Board = {
+      ticks: 5,
+      to: '1,1,0',
+      blocks: {},
+      inputs: [act(1, '0,1,0', 'use')],
+      expect: [changes(0, { ...UPPER, '1,1,0': LIT, '0,1,0': LEVER_ON }), changes(1, { '0,1,0': UPPER['0,1,0'] })],
+    }
+    const queue = [4, 3, 2, 1].map((d, i) => ({ tick: 1 + i, entries: [entry('1,1,0', 'redstone_lamp', d, 0, 7)] }))
+    const f = parseFixture(queued('built', { ...built, expect: [...(built.expect ?? []), changes(5, { '1,1,0': UNLIT })] }, queue, 2), engine)
+    const build: Build = world => {
+      world.load(cellsOf(UPPER).map(({ pos: [x, y, z], block }) => ({ x, y, z, state: engine.resolve(block) })))
+      const use = (n: number) => Array.from({ length: n }, () => world.use(0, 1, 0))
+      use(2)
+      world.step(4) // 積んだ消灯が走って、列が空になる
+      use(1)
+    }
+    expect(formatReport(runFixture(f, engine, build))).toBe('built: 一致 (tick 0〜5・24 マス・予約 4 件・番号の合計 2)')
+    // 組んだ時の予約が残っている盤面 (最初の番号は、回し始めのカウンターより小さい)。
+    const rest = [4, 3, 2, 1].map((d, t) => ({ tick: t, entries: [entry('1,1,0', 'redstone_lamp', d, 0, 7)] }))
+    const pending = parseFixture(queued('pending', { ticks: 4, to: '1,1,0', blocks: {}, expect: [changes(0, { ...UPPER, '1,1,0': LIT }), changes(4, { '1,1,0': UNLIT })] }, rest, 0), engine)
+    const left: Build = world => {
+      world.load(cellsOf(UPPER).map(({ pos: [x, y, z], block }) => ({ x, y, z, state: engine.resolve(block) })))
+      for (let i = 0; i < 2; i++) world.use(0, 1, 0)
+    }
+    expect(formatReport(runFixture(pending, engine, left))).toBe('pending: 不一致 0 マス・状態コード 0 件・番号の基準が違う\n  番号の基準: 期待 0 / 実際 -2')
+    // 組む間に番号を使っていても、列が 1 度も出なければ、基準の違いは無い。
+    const still = parseFixture(queued('still', { ticks: 1, to: '1,1,0', blocks: {}, expect: [changes(0, UPPER)] }, [], 0), engine)
+    const used: Build = world => {
+      left(world, still, engine)
+      world.step(4)
+    }
+    expect(formatReport(runFixture(still, engine, used))).toBe('still: 一致 (tick 0〜1・8 マス・予約 0 件・番号の合計 0)')
+    // 静かでない物は、その予約と番号の合計が出る (8 tick 静か、の試験が落ちる時の文)。
+    f.queue = { columns: [], total: 0 }
+    const noisy = formatReport(runFixture(f, engine, build)).split('\n')
+    expect([noisy[0], noisy[1], noisy.at(-1)]).toEqual([
+      'built: 不一致 0 マス・状態コード 0 件・合わない予約 4 件・番号の合計が違う',
+      '  tick 1 の予約 (1, 1, 0) redstone_lamp: 期待 なし / 実際 残り 4・優先度 0・番号 0',
+      '  番号の合計: 期待 0 / 実際 2',
+    ])
+  })
+
+  // 期限切れ (残り 0 以下) もそのまま比べる。今ある素子では作れないので、時計を進めて見せる。
+  it('期限切れの予約も比べる', () => {
+    for (const now of [7, 9]) {
+      const clock = vi.spyOn(RustWorld.prototype, 'gameTime').mockReturnValue(now)
+      const text = formatReport(runFixtureJson(queued('late', SAMPLE2.board, SAMPLE2.queue, 2), engine))
+      clock.mockRestore()
+      const row = (d: number, t: number) => `  tick ${t} の予約 (1, 1, 0) redstone_lamp: 期待 残り ${d}・優先度 0・番号 0 / 実際 残り ${7 - now}・優先度 0・番号 0`
+      expect(text).toBe(['late: 不一致 0 マス・状態コード 0 件・合わない予約 4 件', ...[4, 3, 2, 1].map((d, i) => row(d, 3 + i))].join('\n'))
+    }
+  })
+
+  // 世界の側の鍵の重なりと、期限切れ (残り 0 以下) は、畳まず・落とさずに出す。基準は畳む前の全部から取り、回し始めと違えば言う。
+  // native の doubled_and_overdue_entries_are_reported と同じ字。
+  it('重なった予約と期限切れは、そのまま合わないと出す', () => {
+    const at = (x: number, name: string, trigger: number, order: number, priority = 0) => ({ x, y: 2, z: 3, block: engine.resolve(name), priority, trigger, order })
+    const list = [at(0, 'repeater', 98, 13), at(2, 'repeater', 100, 14, 3), at(1, 'redstone_lamp', 104, 11), at(1, 'redstone_lamp', 104, 12), at(3, 'repeater', 105, 15), at(3, 'repeater', 105, 16), at(1, 'redstone_lamp', 108, 10), at(4, 'repeater', 2147483747, 4294967316)]
+    const spies = [
+      vi.spyOn(RustWorld.prototype, 'gameTime').mockReturnValue(100),
+      vi.spyOn(RustWorld.prototype, 'scheduledTicks').mockReturnValue({ ticks: list, nextOrder: 9 }),
+    ]
+    const json = queued('r', { ticks: 0, from: '1,2,3', to: '1,2,3', blocks: {} }, [{ tick: 0, entries: [entry('1,2,3', 'redstone_lamp', 4, 0, 0), entry('3,2,3', 'repeater', 5, 0, 5)] }], 4)
+    const report = runFixtureJson(json, engine)
+    for (const s of spies) s.mockRestore()
+    expect(report.queue?.compared).toBe(8)
+    expect(formatReport(report)).toBe(
+      'r: 不一致 0 マス・状態コード 0 件・合わない予約 7 件・番号の基準が違う・番号の合計が違う\n  tick 0 の予約 (0, 2, 3) repeater: 期待 なし / 実際 残り -2・優先度 0・番号 3\n  tick 0 の予約 (1, 2, 3) redstone_lamp: 期待 残り 4・優先度 0・番号 0 / 実際 残り 4・優先度 0・番号 1\n  tick 0 の予約 (1, 2, 3) redstone_lamp: 期待 なし / 実際 残り 4・優先度 0・番号 2\n  tick 0 の予約 (1, 2, 3) redstone_lamp: 期待 なし / 実際 残り 8・優先度 0・番号 0\n  tick 0 の予約 (2, 2, 3) repeater: 期待 なし / 実際 残り 0・優先度 3・番号 4\n  tick 0 の予約 (3, 2, 3) repeater: 期待 なし / 実際 残り 5・優先度 0・番号 6\n  tick 0 の予約 (4, 2, 3) repeater: 期待 なし / 実際 残り 2147483647・優先度 0・番号 4294967306\n  番号の基準: 期待 0 / 実際 1\n  番号の合計: 期待 4 / 実際 0',
+    )
+  })
+
+  // 比べても、世界は動かない (毎 tick の要約と報告の残りが、欄の無い物と同じ)。
+  it('予約の列を比べても、世界は動かない', () => {
+    for (const [name, s] of SAMPLES) {
+      const run = (json: string) => {
+        const seen: string[] = []
+        const report = runFixture(parseFixture(json, engine), engine, undefined, (_, world) => seen.push(world.stateSummary()))
+        return { seen, report: { ...report, queue: undefined } }
+      }
+      expect(run(queued(name, s.board, s.queue, s.total)), name).toEqual(run(board(name, s.board)))
+    }
   })
 })

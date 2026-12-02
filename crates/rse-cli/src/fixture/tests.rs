@@ -301,6 +301,7 @@ fn initial_boards_are_quiet_for_eight_ticks() {
         fixture.inputs.clear();
         fixture.expect.clear();
         fixture.ticks = 8;
+        fixture.queue = Some(Queue::default());
         let report = fixture.run().unwrap();
         assert!(report.passed(), "{report}");
         assert_eq!(report.compared, 9 * fixture.region().count(), "{name}");
@@ -445,7 +446,8 @@ fn numbers_out_of_f64_range_are_refused_when_reading_json() {
     assert!(run_json(&described).unwrap().passed());
 }
 
-// `ticks` を超える tick の入力と期待は、黙って読み飛ばさずに断る。`ticks` と同じ tick は読む。
+// `ticks` を超える tick の入力・期待・予約の列は、黙って読み飛ばさずに断る。`ticks` と同じ tick は読む。
+// 予約の列の分は、queue/tests.rs の bad_queues_are_refused で見る。
 #[test]
 fn ticks_beyond_ticks_are_refused() {
     let input = |tick: u32| format!(r#"[{{"tick":{tick},"pos":[1,0,0],"action":"use"}}]"#);
@@ -1041,7 +1043,7 @@ fn place_result_is_compared_with_the_record() {
     );
 }
 
-// 報告の 3 種の行。頭の 3 つ目の項は place が 1 件以上の時だけで、行の並びは頭と同じ。wasm の試験も同じ字を見る。
+// 報告の 6 種の行。頭の 3 つ目からの項は違いがある時だけで、行の並びは頭と同じ。wasm の試験も同じ字を見る。
 #[test]
 fn report_lines_are_in_the_order_of_the_head() {
     let at = Pos::new(1, -2, 3);
@@ -1066,11 +1068,35 @@ fn report_lines_are_in_the_order_of_the_head() {
         }],
         statuses: vec![(6, Status::CHAIN_LIMIT | Status::SAFETY)],
         places: vec![place(7, false), place(8, true)],
+        queue: None,
     };
     assert_eq!(
         report.to_string(),
         "r: 不一致 1 マス・状態コード 1 件・記録と違う place 2 件\n  tick 5 (1, -2, 3): 期待 stone / 実際 air\n  tick 6: 状態コード CHAIN_LIMIT | SAFETY\n  tick 7 の place (1, -2, 3): 期待 redstone_lamp[lit=true] / 実際 stone\n  tick 8 の place (1, -2, 3) (マスが変わらない): 期待 redstone_lamp[lit=true] / 実際 stone"
     );
+    let queue = super::queue::QueueReport {
+        compared: 4,
+        wrong: vec![super::queue::Wrong {
+            tick: 3,
+            pos: at,
+            kind: "repeater".to_owned(),
+            expect: Some(super::queue::Due {
+                delay: 2,
+                priority: -1,
+                order: 3,
+            }),
+            actual: None,
+        }],
+        base: 1,
+        total: (5, 6),
+    };
+    report.queue = Some(queue.clone());
+    report.places.truncate(1);
+    assert_eq!(
+        report.to_string(),
+        "r: 不一致 1 マス・状態コード 1 件・記録と違う place 1 件・合わない予約 1 件・番号の基準が違う・番号の合計が違う\n  tick 5 (1, -2, 3): 期待 stone / 実際 air\n  tick 6: 状態コード CHAIN_LIMIT | SAFETY\n  tick 7 の place (1, -2, 3): 期待 redstone_lamp[lit=true] / 実際 stone\n  tick 3 の予約 (1, -2, 3) repeater: 期待 残り 2・優先度 -1・番号 3 / 実際 なし\n  番号の基準: 期待 0 / 実際 1\n  番号の合計: 期待 5 / 実際 6"
+    );
+    report.queue = None;
     report.places.clear();
     assert!(!report.passed());
     assert_eq!(
@@ -1085,6 +1111,51 @@ fn report_lines_are_in_the_order_of_the_head() {
     assert_eq!(report.to_string(), "r: 一致 (tick 0〜9・120 マス)");
     report.places.push(place(0, false));
     assert!(!report.passed());
+    report.places.clear();
+    let same = super::queue::QueueReport {
+        compared: 4,
+        total: (5, 5),
+        ..Default::default()
+    };
+    let with_wrong = super::queue::QueueReport {
+        wrong: queue.wrong.clone(),
+        ..same.clone()
+    };
+    let with_base = |base| super::queue::QueueReport {
+        base,
+        ..same.clone()
+    };
+    let (below, above) = (with_base(-2), with_base(1));
+    let with_total = super::queue::QueueReport {
+        total: (5, 6),
+        ..same.clone()
+    };
+    for (queue, want) in [
+        (
+            same,
+            "r: 一致 (tick 0〜9・120 マス・予約 4 件・番号の合計 5)",
+        ),
+        (
+            with_wrong,
+            "r: 不一致 0 マス・状態コード 0 件・合わない予約 1 件\n  tick 3 の予約 (1, -2, 3) repeater: 期待 残り 2・優先度 -1・番号 3 / 実際 なし",
+        ),
+        (
+            below,
+            "r: 不一致 0 マス・状態コード 0 件・番号の基準が違う\n  番号の基準: 期待 0 / 実際 -2",
+        ),
+        (
+            above,
+            "r: 不一致 0 マス・状態コード 0 件・番号の基準が違う\n  番号の基準: 期待 0 / 実際 1",
+        ),
+        (
+            with_total,
+            "r: 不一致 0 マス・状態コード 0 件・番号の合計が違う\n  番号の合計: 期待 5 / 実際 6",
+        ),
+    ] {
+        report.queue = Some(queue);
+        assert_eq!(report.passed(), want.contains("一致 ("), "{want}");
+        assert_eq!(report.to_string(), want);
+    }
 }
 
 // 入力が立てた状態コードを捨てない。連鎖の上限 0 の世界では、ダストの place と break・レバーの use が CHAIN_LIMIT を立てる
@@ -1134,6 +1205,13 @@ fn statuses_of_place_and_break_are_kept() {
     assert_eq!(
         report.to_string(),
         "x: 不一致 0 マス・状態コード 1 件\n  tick 1: 状態コード UNIMPLEMENTED"
+    );
+    // 状態コードが立った tick の予約も比べる。
+    let queue = r#"{"queue":[{"tick":1,"entries":[{"pos":[0,1,0],"block":"stone","delay":1,"priority":0,"order":0}]}],"orderTotal":0}"#;
+    fixture.queue = Queue::read(&serde_json::from_str(queue).unwrap()).unwrap();
+    assert_eq!(
+        fixture.run().unwrap().to_string(),
+        "x: 不一致 0 マス・状態コード 1 件・合わない予約 1 件\n  tick 1: 状態コード UNIMPLEMENTED\n  tick 1 の予約 (0, 1, 0) stone: 期待 残り 1・優先度 0・番号 0 / 実際 なし"
     );
 }
 
