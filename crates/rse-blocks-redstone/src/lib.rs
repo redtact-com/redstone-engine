@@ -1,4 +1,4 @@
-//! 素子の族: レバー・ボタン・ダスト・ランプ。
+//! 素子の族: レバー・ボタン・ダスト・ランプ・レッドストーンブロック。
 //!
 //! 骨格 (rse-core) の公開の関数だけを使う。ほかの族には依存しない。
 //! 族の間のやり取り (ダストが何に繋がるか・何が信号を出すか・導体か・面が支えるか) は、
@@ -14,6 +14,7 @@
 //! | [`button`] | ボタン (押す・予約 tick で戻る。石 20 gt・樫 30 gt) | V09 §3.3・§3.4・§4.2 |
 //! | [`wire`] | ダスト (接続の形・信号の出力・既定の評価器・設置と除去・支え) | V06 |
 //! | [`lamp`] | ランプ (点灯はその場・消灯は 4gt の予約 tick) | V11 §4.1・§5.1 |
+//! | [`redstone_block`] | レッドストーンブロック (信号の 2 つだけ) | V08 §4.3 |
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 // doctest には crate の forbid が効かないので、doctest にも付ける (docs/wasm-abi.md §5)。今は doctest が無い。
@@ -23,6 +24,7 @@ pub mod attached;
 pub mod button;
 pub mod lamp;
 pub mod lever;
+pub mod redstone_block;
 pub mod wire;
 
 #[cfg(test)]

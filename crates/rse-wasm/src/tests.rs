@@ -1325,6 +1325,8 @@ fn abi_matches_the_engine_with_place_and_break() {
         "repeater[facing=south]",
         "repeater[facing=west]",
         "repeater[delay=4,facing=west,locked=true,powered=true]",
+        // レッドストーンブロック。置いた所で周りが受電する (V08 §4.3)。
+        "redstone_block",
     ]
     .map(id);
     // 入った状態の要求 (レバーとボタン) と、置かれる状態 (切れた素子)。
@@ -1468,8 +1470,8 @@ fn abi_matches_the_engine_with_place_and_break() {
         .collect();
     assert!(missing.is_empty(), "1 度も置かれない要求: {missing:?}");
     // 置けた入力も、置けずに 0 を返した入力も、入った状態の要求を切れて置いた入力も通った。
-    // palette の種類 (空気・石・レバー・ボタン・ダスト・ランプ・リピーター) は、既定の組み立てでは全部に置いた時の規則があるので、
-    // UNIMPLEMENTED は立たない。腕の無いコンパレーターは palette に入れていない。
+    // palette の種類 (空気・石・レバー・ボタン・ダスト・ランプ・リピーター・レッドストーンブロック) は、既定の組み立てでは全部に
+    // 置いた時の規則があるので、UNIMPLEMENTED は立たない。腕の無いコンパレーターは palette に入れていない。
     // 規則の無い種類で UNIMPLEMENTED が立つことは、下の a_row_without_an_arm_… と、族を外した組み立ての試験
     // (rse-engine の lib.rs) が見る。
     assert!(placed > 50, "{placed}");

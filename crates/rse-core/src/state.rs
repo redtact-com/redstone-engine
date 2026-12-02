@@ -423,7 +423,7 @@ pub struct BlockId(pub u16);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct StateId(pub u16);
 
-/// 表のブロックの BlockId (縦切りの 5 種と、リピーター・ボタン 2 種・コンパレーター)。
+/// 表のブロックの BlockId (縦切りの 5 種と、リピーター・ボタン 2 種・コンパレーター・レッドストーンブロック)。
 pub mod block {
     use super::BlockId;
     pub const AIR: BlockId = BlockId(0);
@@ -435,6 +435,7 @@ pub mod block {
     pub const STONE_BUTTON: BlockId = BlockId(6);
     pub const OAK_BUTTON: BlockId = BlockId(7);
     pub const COMPARATOR: BlockId = BlockId(8);
+    pub const REDSTONE_BLOCK: BlockId = BlockId(9);
 }
 
 impl BlockId {
@@ -674,7 +675,8 @@ mod tests {
                 "repeater",
                 "stone_button",
                 "oak_button",
-                "comparator"
+                "comparator",
+                "redstone_block"
             ]
         );
         assert_eq!(block::AIR.name(), "air");
@@ -686,6 +688,7 @@ mod tests {
         assert_eq!(block::STONE_BUTTON.name(), "stone_button");
         assert_eq!(block::OAK_BUTTON.name(), "oak_button");
         assert_eq!(block::COMPARATOR.name(), "comparator");
+        assert_eq!(block::REDSTONE_BLOCK.name(), "redstone_block");
         assert_eq!(StateId::AIR, block::AIR.default_state());
     }
 
@@ -701,7 +704,8 @@ mod tests {
         assert_eq!(block::STONE_BUTTON.state_count(), 24);
         assert_eq!(block::OAK_BUTTON.state_count(), 24);
         assert_eq!(block::COMPARATOR.state_count(), 16);
-        assert_eq!(STATE_COUNT, 1 + 1 + 24 + 1296 + 2 + 64 + 24 + 24 + 16);
+        assert_eq!(block::REDSTONE_BLOCK.state_count(), 1);
+        assert_eq!(STATE_COUNT, 1 + 1 + 24 + 1296 + 2 + 64 + 24 + 24 + 16 + 1);
     }
 
     // 番号は表の並びで決まる。行は末尾に足すので、前の行の番号は動かない (19 §3.1)。
@@ -718,10 +722,11 @@ mod tests {
                 block::REPEATER,
                 block::STONE_BUTTON,
                 block::OAK_BUTTON,
-                block::COMPARATOR
+                block::COMPARATOR,
+                block::REDSTONE_BLOCK
             ]
             .map(first),
-            [0, 1, 2, 26, 1322, 1324, 1388, 1412, 1436]
+            [0, 1, 2, 26, 1322, 1324, 1388, 1412, 1436, 1452]
         );
     }
 
@@ -1031,6 +1036,27 @@ mod tests {
         assert_eq!(seen, 16);
     }
 
+    // レッドストーンブロックの行 (V08 §3.1・§4.3.1): プロパティ無しの 1 状態。信号源で、当たり判定は 1 ブロックの立方体、legacy solid も真。
+    // 導体ではない (登録で常に偽。V05 §4.4.2)。6 面 × 3 種とも支える。導体と支えが割れるのは、今の表ではこの行だけ。
+    #[test]
+    fn redstone_block_row_matches_notes() {
+        let state = block::REDSTONE_BLOCK.default_state();
+        assert_eq!(state.to_string(), "redstone_block");
+        assert_eq!(state.behavior(), Behavior::RedstoneBlock);
+        assert_eq!(
+            state.flags(),
+            flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID
+        );
+        assert!(!state.is_conductor());
+        for s in 0..STATE_COUNT as u16 {
+            let other = StateId(s);
+            let full = Dir::ALL
+                .into_iter()
+                .all(|d| other.is_face_sturdy(d, SupportType::Full));
+            assert_eq!(full != other.is_conductor(), other == state, "{other}");
+        }
+    }
+
     // 一覧は 1 ビットずつで、番号の順に隙間なく並ぶ。表のどの状態の性質も、一覧のビットだけでできている。
     #[test]
     fn flag_list_covers_every_bit() {
@@ -1046,6 +1072,7 @@ mod tests {
     // 石とランプは 6 面 × 3 種とも真。空気・レバー (24 状態)・ダスト (1296 状態)・ボタン (24 状態 × 2 種) は 18 個とも偽
     // (ボタンは当たり判定が無い。V09 §3.6)。
     // リピーター (64 状態) とコンパレーター (16 状態) は、どの状態でも、下面の 3 種だけが真 (V07 §3.4)。
+    // レッドストーンブロックは、石と同じく 6 面 × 3 種とも真 (V08 §4.3.1)。
     #[test]
     fn face_support_of_blocks() {
         for s in 0..STATE_COUNT as u16 {
@@ -1053,7 +1080,7 @@ mod tests {
             let block = state.block();
             for dir in Dir::ALL {
                 let expect = match block {
-                    block::STONE | block::REDSTONE_LAMP => true,
+                    block::STONE | block::REDSTONE_LAMP | block::REDSTONE_BLOCK => true,
                     block::REPEATER | block::COMPARATOR => dir == Dir::Down,
                     _ => false,
                 };
@@ -1153,9 +1180,9 @@ mod tests {
         assert!(FacingDigit::of(block::REDSTONE_WIRE.def()).is_none());
     }
 
-    // 規則が既定か「いつも」の行 (縦切りの 5 種・ボタン 2 種・コンパレーター) の接続先は、列にする前の式のまま (V06 §4.1):
-    // ダストはいつも真。ほかは、信号源の印を持ち、向きがある時だけ真。レバーとボタンとコンパレーターは 6 方向とも真で
-    // (V09 §3.6・V07 §4.16)、空気・石・ランプはどれも偽。
+    // 規則が既定か「いつも」の行 (縦切りの 5 種・ボタン 2 種・コンパレーター・レッドストーンブロック) の接続先は、列にする前の式のまま
+    // (V06 §4.1): ダストはいつも真。ほかは、信号源の印を持ち、向きがある時だけ真。レバーとボタンとコンパレーターとレッドストーンブロックは
+    // 6 方向とも真で (V09 §3.6・V07 §4.16・V08 §4.3.1)、空気・石・ランプはどれも偽。
     // 向きを見る規則の行 (リピーター・オブザーバー) は、この式に当たらないので外す。
     #[test]
     fn source_and_always_rules_keep_the_plain_formula() {
@@ -1189,7 +1216,8 @@ mod tests {
                 block::REDSTONE_LAMP,
                 block::STONE_BUTTON,
                 block::OAK_BUTTON,
-                block::COMPARATOR
+                block::COMPARATOR,
+                block::REDSTONE_BLOCK
             ]
         );
         assert!(!block::LEVER.default_state().connects_to_wire(None));
