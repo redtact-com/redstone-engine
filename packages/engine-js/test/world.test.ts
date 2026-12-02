@@ -17,13 +17,14 @@ import {
   statusNames,
 } from '../src/abi'
 import { Core, Engine, loadEngineFromUrls } from '../src/engine'
+import type { ScheduledTick, ScheduledTicks } from '../src/index'
 import { GENERATED_DIR, loadEngineFromFiles } from '../src/node'
 import { StateTable } from '../src/states'
 import { type Cell, RustWorld, releaseLeaked } from '../src/world'
 
 /**
  * Engine・RustWorld・ChangeWindow の単体テスト (作る・捨てる・読み込む・進める・入力 (使う・置く・壊す)・時計・
- * 変化の窓・状態表の往復・誤りの断り)。
+ * 予約の一覧・状態の要約・変化の窓・状態表の往復・誤りの断り)。
  */
 
 const WASM = readFileSync(new URL('rse_wasm.wasm', GENERATED_DIR))
@@ -78,7 +79,7 @@ function manyStones(e: Engine, n: number): Int32Array {
 }
 
 describe('wasm の読み込み', () => {
-  // 19 §2.5 の 7 関数 + 作業領域 + 版 + 時計の 10 関数と memory。global の 2 つ (__data_end・__heap_base) は
+  // 19 §2.5 の 7 関数・作業領域・版・時計・予約の一覧・状態の要約と、memory。global の 2 つ (__data_end・__heap_base) は
   // Rust の wasm32 のリンカが cdylib に出す物で、JS は使わない。顔ぶれが変わったら気づけるよう、全部を固定する。
   it('import は 0 個で、書き出しの全部が決まった顔ぶれ', () => {
     const module = new WebAssembly.Module(WASM)
@@ -93,7 +94,7 @@ describe('wasm の読み込み', () => {
       'global __heap_base',
     ].sort()
     expect(all).toEqual(expected)
-    expect(EXPORTED_FUNCTIONS).toHaveLength(10)
+    expect(EXPORTED_FUNCTIONS).toHaveLength(12)
   })
 
   // engine-js の版と、組んだ wasm の版が同じ (字面は ABI_VERSION の 1 か所にだけ書く)。
@@ -130,16 +131,19 @@ describe('wasm の読み込み', () => {
   // 版の違う wasm は関数の顔ぶれも違いうるので、関数の有無より先に版を見る。
   it('版を先に確かめる', () => {
     const memory = new WebAssembly.Memory({ initial: 1 })
-    const other = ABI_VERSION + 1
-    expect(() => Engine.fromExports({ rse_abi_version: () => other, memory }, STATES)).toThrow(
-      `窓口の版が合わない: wasm は ${other}・engine-js は ${ABI_VERSION}`,
-    )
+    for (const other of [ABI_VERSION + 1, ABI_VERSION - 1]) {
+      expect(() => Engine.fromExports({ rse_abi_version: () => other, memory }, STATES)).toThrow(
+        `窓口の版が合わない: wasm は ${other}・engine-js は ${ABI_VERSION}`,
+      )
+    }
     expect(() => Engine.fromExports({ memory }, STATES)).toThrow('rse_abi_version が無い')
     expect(() => Engine.fromExports({ rse_abi_version: () => ABI_VERSION, memory }, STATES)).toThrow('wasm に関数が無い')
-    // 版が合っても、時計 (版 2 で足した) が無い wasm は断る。
+    // 版が合っても、関数が 1 つでも無い wasm は断る (rse_abi_version は、上で別の文で断る)。
     const real = new WebAssembly.Instance(new WebAssembly.Module(WASM), {}).exports
-    const withoutClock = Object.fromEntries(Object.entries(real).filter(([name]) => name !== 'rse_game_time'))
-    expect(() => Engine.fromExports(withoutClock, STATES)).toThrow('wasm に関数が無い: rse_game_time')
+    for (const gone of EXPORTED_FUNCTIONS.filter(name => name !== 'rse_abi_version')) {
+      const without = Object.fromEntries(Object.entries(real).filter(([name]) => name !== gone))
+      expect(() => Engine.fromExports(without, STATES)).toThrow(`wasm に関数が無い: ${gone}`)
+    }
   })
 
   it('状態表の JSON が wasm と合わなければ断る', async () => {
@@ -326,6 +330,8 @@ describe('RustWorld', () => {
       () => a.place(0, 1, 0, stone),
       () => a.breakBlock(0, 1, 0),
       () => a.gameTime(),
+      () => a.scheduledTicks(),
+      () => a.stateSummary(),
       // 捨てた世界は、引数の誤りより先に断る (load ほかと同じ)。
       () => a.place(0, 1, 0, -1),
     ]) {
@@ -337,6 +343,8 @@ describe('RustWorld', () => {
       ['place', () => a.place(0, 1, 0, stone)],
       ['breakBlock', () => a.breakBlock(0, 1, 0)],
       ['gameTime', () => a.gameTime()],
+      ['scheduledTicks', () => a.scheduledTicks()],
+      ['stateSummary', () => a.stateSummary()],
       ['input (break)', () => a.input('break', 'A', 0, 1, 0)],
     ] as const) {
       expect(use, name).toThrow(new RegExp(`^${name.replace(/[()]/g, '\\$&')} \\(捨てた世界\\): HANDLE$`))
@@ -614,6 +622,254 @@ describe('置く・壊す・時計 (窓口の版 2)', () => {
   })
 })
 
+describe('読むだけの口 (窓口の版 3)', () => {
+  const LEVER = 'lever[face=floor,facing=north,powered=false]'
+  const LAMP = 'redstone_lamp[lit=false]'
+  const at = (x: number, y: number, z: number, name: string): Cell => ({ x, y, z, state: engine.resolve(name) })
+
+  // 種類は今の盤面から引かない。発火 tick は絶対で、残り遅延は trigger − gameTime()。
+  // ランプは x = 16、リピーターは x = -8 に置く (キューの鍵の順と、位置の順が逆)。
+  it('予約の一覧は、予約が持つ物をそのまま返す (写し)', () => {
+    const world = engine.createWorld()
+    expect(world.scheduledTicks()).toEqual({ nextOrder: 0, ticks: [] })
+    expect(world.scheduledTicks().ticks).not.toBe(world.scheduledTicks().ticks) // 0 件でも、毎回別の列
+    world.load([at(15, 2, 31, 'stone'), at(15, 3, 31, LEVER), at(16, 3, 31, LAMP)])
+    world.load([at(-8, 2, -9, 'stone'), at(-8, 3, -9, LEVER), at(-8, 2, -8, 'stone'), at(-8, 3, -8, 'repeater[delay=3,facing=north]')])
+    world.step(2)
+    world.use(15, 3, 31)
+    world.use(15, 3, 31) // ランプの消灯 (4 gt・優先度 0)
+    world.use(-8, 3, -9) // リピーター (6 gt・優先度 -1)
+    const got: ScheduledTicks = world.scheduledTicks()
+    const [lampId, repeaterId] = [engine.resolve('redstone_lamp'), engine.resolve('repeater')]
+    const lamp: ScheduledTick = { x: 16, y: 3, z: 31, block: lampId, priority: 0, trigger: 6, order: 0 }
+    const repeater: ScheduledTick = { x: -8, y: 3, z: -8, block: repeaterId, priority: -1, trigger: 8, order: 2 }
+    expect(got).toEqual({ nextOrder: 4, ticks: [lamp, repeater] })
+    expect(got.ticks.map(t => t.trigger - world.gameTime())).toEqual([4, 6])
+    // 壊しても予約は残り、種類は予約した物のまま (V02 §5.3)。
+    world.breakBlock(-8, 3, -8)
+    world.breakBlock(16, 3, 31)
+    expect(world.scheduledTicks()).toEqual(got)
+    expect(got.ticks.map(t => engine.states.block(t.block).name)).toEqual(['redstone_lamp', 'repeater'])
+    world.step(4)
+    expect(world.scheduledTicks()).toEqual({ nextOrder: 4, ticks: [repeater] })
+    expect(got.ticks).toEqual([lamp, repeater]) // 前に読んだ物は写し
+    world.step(2)
+    expect(world.scheduledTicks()).toEqual({ nextOrder: 4, ticks: [] })
+    world.dispose()
+  })
+
+  // 鍵は (位置, 種類)。同じマスに種類の違う予約が 2 件あれば、2 件とも並ぶ (V02 §4.2)。入力だけで作る。
+  it('同じマスの 2 件も、2 件とも並ぶ', () => {
+    const world = engine.createWorld()
+    world.load([at(0, 0, 0, 'stone'), at(1, 0, 0, 'stone'), at(0, 1, 0, LEVER), at(1, 1, 0, LAMP)])
+    world.use(0, 1, 0)
+    world.use(0, 1, 0)
+    world.breakBlock(1, 1, 0)
+    expect(world.place(1, 1, 0, engine.resolve('repeater[facing=west]'))).toBe(0)
+    world.use(0, 1, 0)
+    const { nextOrder, ticks } = world.scheduledTicks()
+    const rows = ticks.map(t => [t.x, t.y, t.z, engine.states.block(t.block).name, t.trigger, t.priority, t.order])
+    expect(rows).toEqual([
+      [1, 1, 0, 'repeater', 2, -1, 2],
+      [1, 1, 0, 'redstone_lamp', 4, 0, 0],
+    ])
+    expect(nextOrder).toBe(4)
+    world.dispose()
+  })
+
+  it('読んでも、世界と変化の列が動かない', () => {
+    const run = (look: boolean) => {
+      const world = engine.createWorld()
+      const seen: unknown[] = []
+      const read = () => {
+        if (!look) return
+        world.scheduledTicks()
+        world.stateSummary()
+      }
+      world.load(circuit())
+      read()
+      for (let t = 0; t < 12; t++) {
+        seen.push(world.step())
+        read()
+        if (t % 3 === 0) seen.push(world.use(0, 1, 0))
+        read()
+        if (t % 2 === 0) seen.push(drain(world))
+        seen.push(world.gameTime())
+      }
+      seen.push(world.scheduledTicks(), world.stateSummary())
+      world.dispose()
+      return seen
+    }
+    expect(run(true)).toEqual(run(false))
+  })
+
+  it('2 つの世界の一覧と要約は別々', () => {
+    const [a, b] = [engine.createWorld(), engine.createWorld()]
+    for (const w of [a, b]) w.load(circuit())
+    expect(a.stateSummary()).toBe(b.stateSummary())
+    a.use(0, 1, 0)
+    a.use(0, 1, 0)
+    expect([a.scheduledTicks().ticks.length, b.scheduledTicks().ticks.length]).toEqual([1, 0])
+    expect(a.stateSummary()).not.toBe(b.stateSummary())
+    for (const w of [a, b]) w.dispose()
+  })
+
+  it('読むと epoch が進み、変化の窓が古くなる', () => {
+    const world = engine.createWorld()
+    world.load(circuit())
+    for (const read of [() => world.scheduledTicks(), () => world.stateSummary()]) {
+      const w = world.changes()
+      const epoch = engine.epoch
+      read()
+      expect(engine.epoch).toBe(epoch + 2) // 作業領域を取る 1 回と、読む 1 回
+      expect(w.valid).toBe(false)
+      expect(() => w.state(0)).toThrow('変化の窓は')
+    }
+    world.dispose()
+  })
+
+  // 差し替えた関数の中で線形メモリを伸ばしてから書く (要約も、中で割り当てて伸ばしうる。窓は呼んだ後に作る)。
+  it('要約は 16 桁の 16 進 (小文字)。下と上の桁を取り違えない', () => {
+    let words = [0, 0]
+    const e = Engine.fromExports(
+      patchedExports(real => ({
+        rse_state_summary: (_h: number, out: number) => {
+          real.memory.grow(1)
+          new Uint32Array(real.memory.buffer, out, 2).set(words)
+          return 0
+        },
+      })),
+      STATES,
+    )
+    const world = e.createWorld()
+    for (const [lo, hi, text] of [
+      [0, 0, '0000000000000000'],
+      [0xabcdef01, 0x23, '00000023abcdef01'],
+      [7, 0xffffffff, 'ffffffff00000007'],
+    ] as const) {
+      words = [lo, hi]
+      expect(world.stateSummary()).toBe(text)
+    }
+    world.dispose()
+  })
+
+  // 64 ビットは、下 (符号なし) と上 (符号つき) の 2 語で来る。ここでも、差し替えた関数の中で線形メモリを伸ばしてから書く。
+  it('発火 tick・予約順・カウンターの 64 ビットを number に直す', () => {
+    let head = [0, 0, 0]
+    let rec = new Array<number>(9).fill(0)
+    const e = Engine.fromExports(
+      patchedExports(real => ({
+        rse_scheduled_ticks: (_h: number, out: number) => {
+          const ptr = real.rse_scratch(64) >>> 0
+          real.memory.grow(1)
+          new Int32Array(real.memory.buffer, ptr + 16, 9).set(rec)
+          new Int32Array(real.memory.buffer, out, 3).set(head)
+          return ptr + 16
+        },
+      })),
+      STATES,
+    )
+    const world = e.createWorld()
+    e.resolve('stone') // 作業領域を先に取る
+    const split = (v: bigint) => [Number(BigInt.asIntN(32, v)), Number(BigInt.asIntN(32, v >> 32n))]
+    const put = (field: 'trigger' | 'order' | 'next', v: bigint) => {
+      head = [1, ...split(field === 'next' ? v : 2n)]
+      rec = [-30_000_001, 40_000, -0x80000000, 0xffff, 1, ...split(field === 'trigger' ? v : 3n), ...split(field === 'order' ? v : 4n)]
+    }
+    const max = BigInt(Number.MAX_SAFE_INTEGER)
+    for (const v of [0n, 1n, -1n, 0xffffffffn, 0x80000000n, 1n << 32n, -(1n << 32n), (5n << 32n) | 0x90000000n, max, -max]) {
+      for (const field of ['trigger', 'order', 'next'] as const) {
+        put(field, v)
+        const [trigger, order] = [field === 'trigger' ? Number(v) : 3, field === 'order' ? Number(v) : 4]
+        expect(world.scheduledTicks()).toEqual({
+          nextOrder: field === 'next' ? Number(v) : 2,
+          ticks: [{ x: -30_000_001, y: 40_000, z: -0x80000000, block: 0xffff, priority: 1, trigger, order }],
+        })
+      }
+    }
+    // 種類は空気 (0) のこともある (V02 §5.6)。
+    head = [1, 0, 0]
+    rec = [0x7fffffff, -40_000, 7, 0, 3, 0, 0, 0, 0]
+    expect(world.scheduledTicks().ticks).toEqual([{ x: 0x7fffffff, y: -40_000, z: 7, block: 0, priority: 3, trigger: 0, order: 0 }])
+    // 安全な整数の外は、どの欄かを言って断る。
+    const texts = { trigger: '発火 tick が安全な整数でない', order: '予約順が安全な整数でない', next: '予約順のカウンターが安全な整数でない' }
+    for (const v of [max + 1n, -max - 1n, (1n << 63n) - 1n, -(1n << 63n)]) {
+      for (const field of ['trigger', 'order', 'next'] as const) {
+        put(field, v)
+        expect(() => world.scheduledTicks()).toThrow(new RangeError(texts[field]))
+      }
+    }
+    world.dispose()
+  })
+
+  it('作業領域を、書かれる分だけ先に取る (一覧 12 バイト・要約 8 バイト)', () => {
+    const asked: number[] = []
+    const e = Engine.fromExports(
+      patchedExports(real => ({
+        rse_scratch: (len: number) => {
+          asked.push(len)
+          return real.rse_scratch(len)
+        },
+      })),
+      STATES,
+    )
+    const world = e.createWorld()
+    asked.length = 0
+    world.scheduledTicks()
+    world.stateSummary()
+    expect(asked).toEqual([12, 8])
+    world.dispose()
+  })
+
+  it('ハンドルの無い世界は EngineError (HANDLE)', () => {
+    const real = new WebAssembly.Instance(new WebAssembly.Module(WASM), {}).exports as unknown as RseExports
+    const gone = new RustWorld(new Core(real), 0xffff)
+    for (const name of ['scheduledTicks', 'stateSummary'] as const) {
+      expect(thrownStatus(() => gone[name]())).toBe(STATUS.HANDLE)
+      expect(() => gone[name]()).toThrow(new RegExp(`^${name}: HANDLE$`))
+    }
+  })
+
+  it('口の中で trap しても、呼んだ操作の名前で止まる', () => {
+    for (const [name, raw] of [
+      ['scheduledTicks', 'rse_scheduled_ticks'],
+      ['stateSummary', 'rse_state_summary'],
+    ] as const) {
+      const boom = () => {
+        throw new WebAssembly.RuntimeError('unreachable')
+      }
+      const e = Engine.fromExports(patchedExports(() => ({ [raw]: boom })), STATES)
+      const world = e.createWorld()
+      // 止まった後にもう 1 度呼ぶと、作業領域を取る所で同じ文になるので、1 回目の例外を見る。
+      const stopped = { name: 'EngineStoppedError', message: expect.stringMatching(new RegExp(`^${name}: wasm の中で trap が起きて`)) }
+      expect(() => world[name]()).toThrow(expect.objectContaining(stopped))
+      expect(e.stopped).toBe(true)
+    }
+  })
+
+  it('一覧を書く中で線形メモリが伸びても読める', async () => {
+    const e = await Engine.load(WASM, STATES)
+    const world = e.createWorld()
+    const [lit, stone] = [e.resolve('redstone_lamp[lit=true]'), e.resolve('stone')]
+    const n = 0x1_0001 // 件数を 16 ビットで切らない
+    const [x, z] = [(i: number) => i % 100, (i: number) => Math.floor(i / 100) * 2]
+    // 1,000 件ずつ読み込む (作業領域を広げすぎると、その隙間に列が入り、線形メモリが伸びない)。
+    const cells = new Int32Array(n * 4)
+    for (let i = 0; i < n; i++) cells.set([x(i), 0, z(i), lit], i * 4)
+    for (let i = 0; i < cells.length; i += 4_000) world.load(cells.subarray(i, i + 4_000))
+    world.changes()
+    // 点いたランプの上に石を置くと、消灯の予約が 1 件ずつ積まれる。
+    for (let i = 0; i < n; i++) world.place(x(i), 1, z(i), stone)
+    const before = e.memory.buffer
+    const got = world.scheduledTicks()
+    expect(e.memory.buffer).not.toBe(before)
+    expect(got.ticks).toHaveLength(n)
+    const last = { x: x(n - 1), y: 0, z: z(n - 1), block: e.resolve('redstone_lamp'), priority: 0, trigger: 4, order: got.nextOrder - 1 }
+    expect(got.ticks.at(-1)).toEqual(last)
+    world.dispose()
+  })
+})
+
 describe('変化の窓と線形メモリ', () => {
   // 変化は線形メモリの窓で読み、写しを作らない (19 §2.5)。窓は次に窓口を呼ぶと使えない。
   it('窓は線形メモリそのもので、次の呼び出しで古くなる', () => {
@@ -741,6 +997,8 @@ describe('安全網と trap', () => {
     expect(() => world.place(1, 1, 1, stone)).toThrow(/^place: /)
     expect(() => world.breakBlock(1, 1, 1)).toThrow(/^breakBlock: /)
     expect(() => world.gameTime()).toThrow(/^gameTime: /)
+    expect(() => world.scheduledTicks()).toThrow(/^scheduledTicks: /)
+    expect(() => world.stateSummary()).toThrow(/^stateSummary: /)
     expect(() => world.input('break', 'A', 1, 1, 1)).toThrow(/^input \(break\): /)
     // dispose は投げない (finally の中で、元の例外を隠さない)。安全網も呼ばない。
     expect(() => world.dispose()).not.toThrow()

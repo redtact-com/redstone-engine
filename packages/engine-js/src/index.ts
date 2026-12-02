@@ -17,4 +17,4 @@
 export * from './abi'
 export { Engine, loadEngineFromUrls, type ResolveResult, type WasmSource } from './engine'
 export { STATE_TABLE_FORMAT, StateTable, type BitName, type BlockInfo, type PropInfo, type StateTableJson } from './states'
-export { ChangeWindow, RustWorld, type Cell } from './world'
+export { ChangeWindow, RustWorld, type Cell, type ScheduledTick, type ScheduledTicks } from './world'

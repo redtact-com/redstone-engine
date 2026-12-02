@@ -1,4 +1,4 @@
-//! 作業領域: JS が名前と読み込みの列を書き、窓口が書き出しの値 (StateId・件数) を返す所。
+//! 作業領域: JS が名前と読み込みの列を書き、窓口が書き出しの値 (StateId・件数・予約の一覧の頭・状態の要約) を返す所。
 //!
 //! **unsafe のブロックはこのファイルだけに置く**。どれも線形メモリ (作業領域) の読み書きに閉じる。
 //!
@@ -97,6 +97,23 @@ impl Scratch {
         // 確かめた。ポインタは `&mut self` の Vec から取ったので、書く間にほかの参照は無い。
         // u32 は Drop を持たないので、前の値を読まずに上書きしてよい。
         unsafe { target.write(value) };
+        true
+    }
+
+    /// `addr` から u32 を `n` 個続けて書けるか (全部が作業領域の内で、4 バイトに揃っている)。
+    pub(crate) fn fits_u32s(&self, addr: usize, n: usize) -> bool {
+        self.offset(addr, n * size_of::<u32>(), align_of::<u32>())
+            .is_some()
+    }
+
+    /// `addr` から u32 を続けて書く。1 つでも作業領域の外か、4 バイトに揃っていなければ、何もせず偽。
+    pub(crate) fn put_u32s(&mut self, addr: usize, values: &[u32]) -> bool {
+        if !self.fits_u32s(addr, values.len()) {
+            return false;
+        }
+        for (i, v) in values.iter().enumerate() {
+            self.put_u32(addr + i * size_of::<u32>(), *v);
+        }
         true
     }
 }

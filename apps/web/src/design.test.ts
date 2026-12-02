@@ -8,7 +8,8 @@ import { ChangesUnreadError, MAX_MOVES, UnknownStatesError, applyMove, buildWorl
 
 /**
  * 設計図 (design.ts) の試験。エンジンは本物の wasm。`buildWorld` を直に呼び、「同じ手を、別の世界へ 1 手ずつ直に入れた物」と比べる
- * (直に入れる側は design.ts を通さない)。窓口にマスと予約を読む口は無いので、世界どうしは、毎 tick の変化の列で比べる。
+ * (直に入れる側は design.ts を通さない)。窓口にマスを読む口は無く (予約の一覧と要約の口は版 3 にある)、世界どうしは、
+ * 毎 tick の変化の列で比べる。
  */
 
 const WASM = readFileSync(new URL('rse_wasm.wasm', GENERATED_DIR))

@@ -7,9 +7,10 @@
 
 /**
  * 窓口の版。読み込んだ wasm の rse_abi_version と合わなければ断る。
- * 2 で、置く・壊すの入力 (INPUT_KIND の place と break) と、時計を読む rse_game_time を足した (#13)
+ * 2 で、置く・壊すの入力 (INPUT_KIND の place と break) と、時計を読む rse_game_time を足した (#13)。
+ * 3 で、世界を読むだけの rse_scheduled_ticks (予約の一覧) と rse_state_summary (状態の要約) を足した (#58)
  */
-export const ABI_VERSION = 2
+export const ABI_VERSION = 3
 
 /** wasm が書き出す物。ポインタは線形メモリの番地 (i32 で来るので `>>> 0` で読む) */
 export interface RseExports {
@@ -25,9 +26,13 @@ export interface RseExports {
   rse_changes(handle: number, lenOut: number): number
   /** i64 なので BigInt で来る。ハンドルが無ければ -1n */
   rse_game_time(handle: number): bigint
+  /** 予約の列の番地。out に、件数・予約順のカウンターの下と上を書く。ハンドルが無ければ 0 */
+  rse_scheduled_ticks(handle: number, out: number): number
+  /** 状態コード。out に、値 (64 ビット) の下と上を書く */
+  rse_state_summary(handle: number, out: number): number
 }
 
-/** 書き出す関数 (19 §2.5 の 7 関数 + 作業領域の 1 + 版の 1 + 時計の 1) */
+/** 書き出す関数 (19 §2.5 の 7 関数・作業領域・版・時計・予約の一覧・状態の要約) */
 export const EXPORTED_FUNCTIONS = [
   'rse_abi_version',
   'rse_scratch',
@@ -39,11 +44,16 @@ export const EXPORTED_FUNCTIONS = [
   'rse_input',
   'rse_changes',
   'rse_game_time',
+  'rse_scheduled_ticks',
+  'rse_state_summary',
 ] as const
 
 /** マスの記録 (x, y, z, state。どれも 32 ビット) の i32 の数とバイト数。読み込みと変化で同じ形 */
 export const CELL_WORDS = 4
 export const CELL_BYTES = 16
+
+/** 予約の記録 (x, y, z, block, priority, trigger の下と上, order の下と上。どれも 32 ビット) の i32 の数 */
+export const TICK_WORDS = 9
 
 /** 読み込みの型 (19 §4.2)。rebuild は席だけで、UNIMPLEMENTED を返す */
 export const LOAD_MODE = { settled: 0, rebuild: 1 } as const
