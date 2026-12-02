@@ -370,6 +370,9 @@ fn bad_queues_are_refused() {
             "欄 delay が 1 以上の整数でない",
         ),
         (with(r#""delay":2,"#, ""), "欄 delay が無い"),
+        (with(r#""pos":[0,1,0],"#, ""), "欄 pos が無い"),
+        (with(r#""priority":-1,"#, ""), "欄 priority が無い"),
+        (with(r#","order":0"#, ""), "欄 order が無い"),
         (
             with(r#""priority":-1"#, r#""priority":-4"#),
             "欄 priority が -3〜3 の整数でない",

@@ -1426,6 +1426,14 @@ function queueRefusals(): Case[] {
     [[], -1, '欄 orderTotal が 0 以上の整数でない'],
     [[], null, '欄 orderTotal が 0 以上の整数でない'],
     [[column(1, { ...one, order: -1 })], -1, '欄 order が 0 以上の整数でない'],
+    [[column(1, { ...one, pos: undefined })], 1, '欄 pos が無い'],
+    [[column(1, { ...one, delay: undefined })], 1, '欄 delay が無い'],
+    [[column(1, { ...one, priority: undefined })], 1, '欄 priority が無い'],
+    [[column(1, { ...one, order: undefined })], 1, '欄 order が無い'],
+    [[column(1, { ...one, block: '' })], 1, 'queue に状態表に無いブロック: '],
+    [[column(1, { ...one, block: undefined, fluid: 1 })], 1, '欄 fluid が文字列でない'],
+    [[column(1, { ...one, delay: '2' })], 1, '欄 delay が 1 以上の整数でない'],
+    [[], '0', '欄 orderTotal が 0 以上の整数でない'],
   ]
   const literal = (from: string, to: string) => (name: string) => json(name, [column(1, one)], 1).replace(from, () => to)
   const literals: [(name: string) => string, string][] = [
