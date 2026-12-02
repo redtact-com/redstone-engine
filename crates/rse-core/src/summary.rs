@@ -300,8 +300,8 @@ mod tests {
 
     // 書き手が途中で 1 回だけ失敗したら、どこで失敗しても Err が返り、その後は 1 字も書かない。初めから終わりまで失敗し続ける
     // 書き手では、握りつぶした節があっても、次の節でまた失敗して Err が返るので見えない。
-    // 件のある節 (マス・予約・ブロックイベント) は、この世界に件が無いと 1 回も書かれない。節を足す PR は、この世界にその節の件を
-    // 1 つ以上足す。
+    // 件のある節 (マス・予約・ブロックイベント・BE) は、この世界に件が無いと 1 回も書かれない。節を足す PR は、この世界にその節の件を
+    // 1 つ以上足す。BE は 2 つ入れる (1 件は頭・値・改行の 3 回で書くので、どの回を握りつぶしても、後の回か次の件が書かれて見える)。
     #[test]
     fn a_failing_writer_stops_with_an_error() {
         for safety in [None, Some(3)] {
@@ -316,6 +316,11 @@ mod tests {
                 lv.schedule_tick(p, REDSTONE_LAMP, 4, TickPriority::Normal);
                 lv.block_event(p, REDSTONE_LAMP, 1, 2);
             }
+            let comparator = crate::state::block::COMPARATOR.default_state();
+            for p in [Pos::new(0, 5, 0), Pos::new(3, 5, 0)] {
+                lv.set_state_raw(p, comparator);
+            }
+            assert_eq!(lv.block_entities().count(), 2);
             let write = |left| {
                 let mut out = FailOnce {
                     left,

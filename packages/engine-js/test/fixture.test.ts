@@ -544,6 +544,46 @@ describe('状態の要約と予約の一覧', () => {
     expect(wrong.map(([row, state]) => `${row}: wasm ${state} / golden ${want.get(row)}`)).toEqual([])
   })
 
+  // settled で読んだ点いていないコンパレーター (値 0 の BE が入る) の要約も、native と同じ。今の fixture には BE を持つブロックが
+  // 無く、上の golden の比べには BE の節が出ないので、wasm の毎 tick の値で golden の形の表を作り、native の `golden check`
+  // (trace なし = 状態の要約の列だけを比べる) に渡す。1 行の値を変えた表は、native がその tick を言って断る。
+  it('点いていないコンパレーターを読んだ世界の毎 tick の要約が、native と同じ', () => {
+    const name = 'be-summary'
+    const board = {
+      to: '1,1,0',
+      ticks: 4,
+      list: [['0,0,0', 'stone'], ['1,0,0', 'stone'], ['0,1,0', UNLIT_CMP], ['1,1,0', 'comparator[facing=west,mode=subtract,powered=false]']],
+    } satisfies Board
+    const [, json] = passes(name, board, 'tick 0〜4・20 マス')
+    const states: string[] = []
+    const report = runFixture(parseFixture(json, engine), engine, undefined, (_tick, world) => states.push(world.stateSummary()))
+    expect(formatReport(report)).toBe(`${name}: 一致 (tick 0〜4・20 マス)`)
+    expect(states).toHaveLength(5)
+    for (const state of states) expect(state).toMatch(/^[0-9a-f]{16}$/)
+    // 時刻が要約に入るので、tick ごとに値が違う。
+    expect(new Set(states).size).toBe(5)
+
+    const head = readFileSync(join(root, 'conformance', 'golden.tsv'), 'utf-8').split('\n').find(l => l.startsWith('fixture\t'))!
+    const columns = head.split('\t')
+    const table = (rows: readonly string[]) => {
+      const lines = rows.map((state, tick) => columns.map(c => (c === 'fixture' ? name : c === 't' ? `${tick}` : c === 'state' ? state : '0')).join('\t'))
+      return [head, ...lines, ''].join('\n')
+    }
+    const check = (file: string, rows: readonly string[]) => {
+      const golden = join(work, file)
+      writeFileSync(golden, table(rows))
+      const args = ['run', '-q', '-p', 'rse-cli', '--', 'golden', 'check', golden, ...writeCases([[name, json]])]
+      return spawnSync('cargo', args, { cwd: root, encoding: 'utf-8' })
+    }
+    const same = check('be-summary.tsv', states)
+    expect([same.status, same.stderr]).toEqual([0, ''])
+    expect(same.stdout).toContain('一致 (1 本・5 tick・')
+    const flipped = states.with(3, states[3].replace(/.$/, c => (c === '0' ? '1' : '0')))
+    const differs = check('be-summary-flipped.tsv', flipped)
+    expect(differs.status).toBe(1)
+    expect(differs.stderr).toContain(`${name}: tick 3 (golden の 5 行目) の状態の要約が違う: golden ${flipped[3]} / 実際 ${states[3]}`)
+  })
+
   // 26.3 のオラクルの記録。盤面・入力・expect は redstone-sim の conformance/26.3/priority-on-vs-self-off-lock.json
   // (928e805 の blob c5e82fd) の写しで、列と合計は redstone-sim#461 §1 の見本 1。#59 が、queue つきの fixture に替える。
   it('26.3 の記録と、毎 tick の予約の列と番号の合計が同じ', () => {
