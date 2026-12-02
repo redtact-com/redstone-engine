@@ -88,6 +88,15 @@ fn sample_matches_and_the_written_order_does_not_matter() {
     // 番号は基準を引いて比べる (撮ったままの番号でも同じ)。
     let raw = ROWS.map(|(t, p, d, pr, o)| (t, p, d, pr, o + 1000));
     assert_eq!(text_of(&sample1(&columns(&raw), "5")), PASSED);
+    // 次の tick に番号を使う所 (tick 6 に積む番号 4) の手前で切る。番号 1 と 3 は tick 4 に重複で捨てられた (redstone-sim#461 §1) ので、
+    // tick 5 までの合計は 4 (最後の tick の後に世界を進めてから合計を読むと 5 になる)。
+    let mut cut = Fixture::parse(&sample1(&columns(&ROWS[..4]), "4")).unwrap();
+    cut.ticks = 5;
+    cut.expect.retain(|(t, _)| *t <= 5);
+    assert_eq!(
+        cut.run().unwrap().to_string(),
+        "s1: 一致 (tick 0〜5・240 マス・予約 4 件・番号の合計 4)"
+    );
     // 欄が無ければ比べない。
     let json = sample1(&[], "0").replace(r#""queue":[],"orderTotal":0"#, r#""skipReason":"x""#);
     assert_eq!(text_of(&json), "s1: 一致 (tick 0〜34・1400 マス)");

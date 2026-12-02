@@ -1367,6 +1367,9 @@ function queueCases(): Case[] {
     // 2^32 だけ違う合計も違う (32 ビットに切って比べない)
     ['own-quiet-total-high', queued('own-quiet-total-high', quiet, [], 2 ** 32), naiveText('own-quiet-total-high', [], 0, [], 2 ** 32)],
     ['own-old', queued('own-old', { ...SAMPLE2.board, version: '1.21.1' }, [], 0), naiveText('own-old', SAMPLE2.queue, SAMPLE2.total, [], 0)],
+    // 見本 1 を、次の tick に番号を使う所 (tick 6 に積む番号 4) の手前で切る。番号 1 と 3 は tick 4 に重複で捨てられた (redstone-sim#461 §1) ので、
+    // tick 5 までの合計は 4。最後の tick の後に世界を進めてから合計を読む誤りが落ちる
+    ['sample-1-cut-5', queued('sample-1-cut-5', { ...SAMPLE1.board, ticks: 5, expect: SAMPLE1.board.expect?.filter(e => (e.tick as number) <= 5) }, SAMPLE1.queue.slice(0, 2), 4), 'sample-1-cut-5: 一致 (tick 0〜5・240 マス・予約 4 件・番号の合計 4)'],
   ]
 }
 const breakCasesOfQueue = (): Case[] =>
