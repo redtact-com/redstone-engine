@@ -473,6 +473,7 @@ mod tests {
             ("lever[face=floor]", false),
             ("repeater", false),
             ("comparator", false),
+            ("redstone_block", true),
         ] {
             let mut lv = floored();
             put(&mut lv, P.offset(Dir::Down), parse(below));

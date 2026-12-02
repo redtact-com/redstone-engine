@@ -761,10 +761,10 @@ describe('再生器 (player.ts)', () => {
     }
   })
 
-  it('押せる物: 全部の状態で Lever・Button・Repeater は target・Wire と Comparator は pass・Lamp と石は block。素通りの一覧と重なる押せる名前は repeater だけ', () => {
+  it('押せる物: 全部の状態で Lever・Button・Repeater は target・Wire と Comparator は pass・Lamp と RedstoneBlock と石は block。素通りの一覧と重なる押せる名前は repeater だけ', () => {
     const states = engine.states
     const role = pickRoleOf(states)
-    const BY_BEHAVIOR: Record<string, string> = { Lever: 'target', Button: 'target', Wire: 'pass', Lamp: 'block', Inert: 'block', Repeater: 'target', Comparator: 'pass' }
+    const BY_BEHAVIOR: Record<string, string> = { Lever: 'target', Button: 'target', Wire: 'pass', Lamp: 'block', Inert: 'block', Repeater: 'target', Comparator: 'pass', RedstoneBlock: 'block' }
     const targets = new Set<string>()
     for (let id = 0; id < states.size; id++) {
       const block = states.block(id)

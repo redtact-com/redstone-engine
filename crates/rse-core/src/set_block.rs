@@ -453,6 +453,12 @@ mod tests {
         assert_eq!(hooks(&lv.rules.log), ["remove", "place", "place"]);
         assert_eq!(count_nc(&lv.rules.log), 0);
         assert_eq!(count_su(&lv.rules.log), 0);
+        assert!(
+            !lv.rules
+                .log
+                .iter()
+                .any(|e| matches!(e, Ev::Indirect { .. }))
+        );
     }
 
     // 撤去フックの中で別のブロックに変わっていたら、設置フックも通知も無い (V04 §4.2 の手順 8)。

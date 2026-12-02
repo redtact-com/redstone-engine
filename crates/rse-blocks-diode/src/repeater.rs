@@ -398,6 +398,41 @@ mod tests {
         ));
     }
 
+    // レッドストーンブロック (V08 §4.3.1): 後ろにあれば入力 15 で、置いた所でも 1 gt の予約を積む。石を 1 つ挟むと入力にならない
+    // (強い信号が 0)。左右にあってもロックしない (V07 §4.3。限定しない読みなら 15 になる所)。
+    #[test]
+    fn redstone_block_is_an_input_but_never_a_lock() {
+        let block = parse("redstone_block");
+        for (spot, on) in [(BACK, true), (FRONT, false), (EAST, false), (WEST, false)] {
+            let mut lv = bench(repeater(1, false, false), false);
+            put(&mut lv, spot, block);
+            let state = lv.get_state(P);
+            assert_eq!(should_turn_on(&lv, P, state), on, "{spot:?}");
+            assert!(!is_locked(&lv, P, state), "{spot:?}");
+            for dir in [Dir::East, Dir::West] {
+                let side = if P.offset(dir) == spot { 15 } else { 0 };
+                assert_eq!(lv.control_input_signal(P.offset(dir), dir, false), side);
+                assert_eq!(lv.control_input_signal(P.offset(dir), dir, true), 0);
+            }
+            poke(&mut lv);
+            assert_eq!(queue(&lv).len(), usize::from(on), "{spot:?}");
+            assert_eq!(lv.get_state(P), repeater(1, false, false));
+        }
+        let mut lv = bench(repeater(1, false, false), false);
+        put(&mut lv, BACK, stone());
+        put(&mut lv, BACK.offset(Dir::North), block);
+        assert!(!should_turn_on(&lv, P, lv.get_state(P)));
+        // 置いた時: locked は偽のまま、後ろにあれば 1 gt・優先度 0。
+        let mut lv = floored();
+        for spot in [BACK, EAST, WEST] {
+            put(&mut lv, spot, block);
+        }
+        let out = place_at(&mut lv, P, parse("repeater[facing=north]"));
+        assert!(out.accepted && out.status.is_ok());
+        assert_eq!(queue(&lv), [(P, 1, TickPriority::Normal)]);
+        assert_eq!(lv.get_state(P), repeater(1, false, false));
+    }
+
     // 予約の判定 (V07 §4.7): ロック → 食い違い → 優先度。遅延は delay × 2。
     // 優先度は、前が別のダイオードの後ろか側面なら ON でも OFF でも -3。そうでなければ OFF にしたい時 -2・ON にしたい時 -1。
     #[test]
@@ -407,6 +442,7 @@ mod tests {
             (None, High, VeryHigh),
             (ahead("south"), High, VeryHigh),
             (Some("stone".into()), High, VeryHigh),
+            (Some("redstone_block".into()), High, VeryHigh),
             (ahead("north"), ExtremelyHigh, ExtremelyHigh),
             (ahead("east"), ExtremelyHigh, ExtremelyHigh),
             (ahead("west"), ExtremelyHigh, ExtremelyHigh),

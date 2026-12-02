@@ -371,6 +371,39 @@ mod tests {
         }
     }
 
+    // レッドストーンブロックは、限定しない時 (コンパレーターの側面) だけ、名指しで 15 (V05 §4.1 の手順 2)。試験用の Rules では
+    // 信号の口が弱も強も 0 を返すので、読めているのは名指しの 15 である。どの向きでも同じ。ダイオード限定では 0 (手順 1)。
+    // 導体越しには読まない。
+    #[test]
+    fn control_input_names_the_redstone_block() {
+        let block = block::REDSTONE_BLOCK.default_state();
+        for dir in Dir::ALL {
+            let mut lv = level();
+            let side = ORIGIN.offset(dir);
+            lv.set_state_raw(side, block);
+            assert_eq!((lv.signal(side, dir), lv.direct_signal(side, dir)), (0, 0));
+            assert_eq!(lv.control_input_signal(side, dir, false), 15, "{dir:?}");
+            assert_eq!(lv.control_input_signal(side, dir, true), 0, "{dir:?}");
+            lv.set_state_raw(side, block::STONE.default_state());
+            lv.set_state_raw(side.offset(dir), block);
+            assert_eq!(lv.control_input_signal(side, dir, false), 0, "{dir:?}");
+        }
+    }
+
+    // レッドストーンブロックは導体ではないので、強充電されても周りへ見せない (V08 §4.3.1)。試験用の Rules の信号は 0 なので、
+    // 0 でなければ中継である。
+    #[test]
+    fn redstone_block_does_not_relay() {
+        let mut lv = level();
+        lv.set_state_raw(ORIGIN, block::REDSTONE_BLOCK.default_state());
+        lv.set_state_raw(ORIGIN.offset(Up), powered_lever());
+        assert_eq!(lv.direct_signal_to(ORIGIN), 15);
+        for dir in Dir::ALL {
+            assert_eq!(lv.signal(ORIGIN, dir), 0, "{dir:?}");
+        }
+        assert!(!lv.is_conductor(ORIGIN));
+    }
+
     #[test]
     fn conductor_and_source_flags() {
         let mut lv = level();
