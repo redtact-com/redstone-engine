@@ -2,28 +2,32 @@
  * 棚 (#50)。編集の間の、道具・向き・開始の行は、折り返さない 1 行。道具や向きを替えても、棚の高さも canvas の場所も変わらない。
  *
  * 1 本目 (準備済みの棚):
- * - T1 準備を待つ間 (右の組が一番広い): 幅 320 でも頁があふれず、canvas の場所が同じ。編集に戻ると開始は画面の中で、編集に戻るは欠けない。
- *   余りのある幅 (600・760) では「準備を待っている」も欠けない
- * - T2 場所: 幅ごとに、道具 7 つと向きの全部を回して、canvas・道具の箱・開始の場所と大きさが全部同じ
+ * - T1 準備を待つ間 (右の組が一番広い): 開いた直後の最初の Tab は先頭の道具へ行く。開始を押すと箱だけが縮み (文書の幅は同じ)、
+ *   選んだ消しゴムは覆いに掛からず、続きの印も道具の形と合う。幅 320 でも頁があふれず、canvas の場所が同じ。編集に戻ると開始は画面の中で、
+ *   編集に戻るは欠けない。余りのある幅 (600・760) では「準備を待っている」も欠けない
+ * - T2 場所: 幅ごとに、道具 7 つと向きの全部を回して、canvas・道具の箱・開始の場所と大きさが全部同じ。幅が変わった後 (箱は動かさない) の
+ *   続きの印が、道具の形と合う
  * - T3 1 行: ボタンの上の端が 1 通り・ボタン 27・棚 40 (字を 2 倍では 44 と 57)。ボタンの行の高さは書体に任せない (計算値が normal でない)。
  *   頁のあふれが縦も横も 0
  * - T4 隠れない: 選んだ道具が端の覆いに掛からない。向きと開始は、左・真ん中・右の 3 点で押しを受けるのが自分。
- *   向きの前置きは全部出るか全く出ないかで、名前と矢印が入る幅では名前が欠けず、矢印はいつも縮まない。余りのある幅では何も欠けない。
- *   向きは 92 px 以上で、中身より伸びない
+ *   向きの前置きは全部出るか全く出ないかで、名前と矢印が入る幅では名前が欠けず、矢印はいつも縮まない。名前と矢印は字の段の中に見えている。
+ *   余りのある幅では何も欠けない。向きは 92 px 以上で、中身より伸びない
  * - T5 書いてある値: スクロールバーが場所を取らない・overscroll-behavior-x・道具の間 8・左の空き 10・右の空き 20・覆いの色と場所・scroll-padding。
  *   余りのある幅では、箱は動かない
- * - T6 横に動く: 縦の wheel (Ctrl では動かない・Shift と斜めはブラウザのまま)・指の横のなぞり。棚から盤面への縦のなぞりは、
- *   頁に取られず (pointercancel 0)、盤面に何も入らない。動かした棚は、盤面の押しでも、全部見えている道具の押しでも戻らない
- * - T7 続きの印は、端で切れている道具がある側にだけ出る。右端のぼかし (覆いと印を隠した絵と比べる)。
- *   16 px だけ見えている道具を押す (押している時間 120 ms) と、選ばれて全部見える
+ * - T6 横に動く: 縦の wheel (Ctrl では動かない・Shift と左右の斜めはブラウザのまま・行の単位は 1 行 16 px)・指の横のなぞり。
+ *   棚から盤面への縦のなぞりは、頁に取られず (pointercancel 0)、盤面に何も入らない。動かした棚は、盤面の押しでも、全部見えている道具の押しでも、
+ *   向きを回しても戻らない
+ * - T7 続きの印は、端で切れている道具がある側にだけ出る (閾の手前と先も、道具の形と合う)。矢じりは外を向く。端のぼかし (印を隠した絵と、
+ *   覆いと印を隠した絵を比べる)。16 px だけ見えている道具を押す (押している時間 120 ms) と、選ばれて全部見え、箱は覆いの内側まで最小だけ動く。
+ *   幅が変わった時も、選んだ道具の所へ最小だけ動く
  * - T8 Tab: 頁の頭から 7 つを順に回り、Shift+Tab で戻る。毎回、覆いに掛からない。箱そのものには止まらない
  * - T9 動かす時の行は今のまま (幅 320 でも 5 つとも画面の中・ボタンは 1 行の高さ)。1 段に収まる幅では、開始の前後で canvas が同じ。
- *   編集に戻ると、選んだ道具が見える
+ *   編集に戻ると、選んだ道具が見え、次の Tab は先頭の道具へ行く
  * 2 本目 (失敗の時): 幅 320 でも、読み直すと開始が画面の中で、canvas の場所も頁の幅も変わらない。
  *
  * - CI の書体 (DejaVu だけ) では、今の症状 (折り返し) が出る幅が少ない。それで、字の間を広げる・狭める・字を 2 倍にする仕込みで、
- *   どの書体でも同じことを見る
- * - Playwright は headless でスクロールバーを隠すので、この 1 本だけ隠さない起動にする (設定の起動の引数は広げて残す)
+ *   どの書体でも同じことを見る (ブラウザの最小の字の大きさは shelf-minfont.spec.ts が見る)
+ * - Playwright は headless でスクロールバーを隠すので、このファイルは隠さない起動にする (設定の起動の引数は広げて残す)
  * - 数は board の TOOLS と ORIENTATIONS から作る (道具を足す PR は、ここを直さなくてよい)
  */
 
@@ -53,7 +57,9 @@ const LOOK = ['8px', 'linear-gradient(toright,rgb(38,38,42),rgba(0,0,0,0)10px,rg
 
 /**
  * 今の幅で、道具 7 つと向きの全部を回し、canvas の場所・道具の箱と開始の場所・棚の高さ・隠れた物・欠けた字を集める。
- * 道具と向きは、ページの中で押す (1 回ごとに、描いて、箱の幅の見張りが知らせるまで待つ)
+ * 道具と向きは、ページの中で押す (1 回ごとに、描いて、箱の幅の見張りが知らせるまで待つ)。
+ * 初めに、幅が変わった後の続きの印を見る (`more`。合えば 'ok')。前の幅の終わりに先頭の道具を選んでおくので、箱は動かず、
+ * 印を見直すのは箱の幅の見張りだけになる
  */
 const sweep = (page: Page) => page.evaluate(async ({ BOX, fade, TURNS }) => {
   const el = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
@@ -106,6 +112,14 @@ const sweep = (page: Page) => page.evaluate(async ({ BOX, fade, TURNS }) => {
       if (b.width < 92 - 0.01) name.push('92 px より狭い')
       if (b.width > Math.max(92, textW(pre) + textW(label) + arrowW + 22) + 1) name.push('中身より伸びる')
       if (getComputedStyle(label).textOverflow !== 'ellipsis') name.push('省略の印が無い')
+      // 名前と矢印は、字の段 (1 行の高さ) の中にあり、真ん中の点で一番上にある (段の外へ出て隠れていない)。前置きは見ない
+      const line = o.firstElementChild!.getBoundingClientRect()
+      for (const e of [label, arrow]) {
+        if (e === null) continue
+        const r = e.getBoundingClientRect()
+        const inLine = r.top >= line.top - 0.5 && r.bottom <= line.bottom + 0.5
+        if (!inLine || document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2) !== e) name.push(`見えない:${e.textContent}`)
+      }
     }
     const tools = [...document.querySelectorAll('[data-testid^="tool-"]')].map(e => e.getBoundingClientRect())
     const bb = box.getBoundingClientRect()
@@ -133,9 +147,19 @@ const sweep = (page: Page) => page.evaluate(async ({ BOX, fade, TURNS }) => {
       line: [...new Set([...row().querySelectorAll('button')].map(b => (getComputedStyle(b).lineHeight === 'normal' ? 'normal' : 'set')))],
     }
   }
-  await frame()
+  /** 続きの印が、道具の形から決まる側 (最初の道具が箱の左端・最後の道具が箱の右端で切れている側) と合うか */
+  const more = () => {
+    const b = box.getBoundingClientRect()
+    const t = [...box.querySelectorAll('[data-testid^="tool-"]')].map(e => e.getBoundingClientRect())
+    const want = [t[0].left < b.left - 0.5 ? 'left' : '', t.at(-1)!.right > b.right + 0.5 ? 'right' : ''].filter(Boolean).join(' ')
+    const got = [...document.querySelectorAll<HTMLElement>('[data-more]')].map(e => e.dataset.more).join(' ')
+    return got === want ? 'ok' : `印 ${got || 'なし'} / 形 ${want || 'なし'}`
+  }
+  for (let i = 0; i < 3; i++) await frame()
+  const opened = more()
   const out = [look(document.querySelector<HTMLElement>('[aria-pressed="true"]')!)]
-  for (const tool of [...document.querySelectorAll<HTMLElement>('[data-testid^="tool-"]')]) {
+  const tools = [...document.querySelectorAll<HTMLElement>('[data-testid^="tool-"]')]
+  for (const tool of tools) {
     tool.click()
     await frame()
     for (let i = 0; i < TURNS[tool.dataset.testid!]; i++) {
@@ -144,7 +168,10 @@ const sweep = (page: Page) => page.evaluate(async ({ BOX, fade, TURNS }) => {
       await frame()
     }
   }
-  return out
+  // 次の幅で箱が動かないように、先頭の道具を選んでおく (押した直後の印は、描き直しの前の物なので比べない)
+  tools[0].click()
+  await frame()
+  return { more: opened, seen: out }
 }, { BOX, fade: FADE, TURNS })
 
 /** 仕込み (style を足す)。名前で選ぶ */
@@ -180,11 +207,26 @@ test('棚は 1 行: 幅 320〜1280 で、道具と向きを替えても、canvas
   await page.setViewportSize({ width: 320, height: 780 })
   await page.goto('/')
   await expect(viewer(page)).toHaveAttribute('data-viewer-status', 'ready', { timeout: 30_000 })
+  // 開いた直後の最初の Tab は、先頭の道具へ行く (箱の幅の見張りが、Tab の出発点を選んだ道具へ移さない)
+  await page.keyboard.press('Tab')
+  await expect(page.getByTestId(`tool-${TOOLS[0]}`), '開いた直後の Tab').toBeFocused()
+  await page.evaluate(() => document.querySelector<HTMLElement>('[data-testid="tool-eraser"]')!.click())
   // 字の幅は書体で変わるので、字の間を広げて、どの環境でも収まらない形を作る
   await css.add('[data-testid="btn-edit"], [data-testid="btn-start"] { letter-spacing: 6px }')
   const idle = await canvasOf(page).boundingBox()
   await page.getByTestId('btn-start').click()
   await expect(appRoot(page)).toHaveAttribute('data-player', 'starting')
+  // 開始を押すと、右の組に編集に戻るが増えて、箱だけが縮む (文書の幅は同じ)。選んだ消しゴムは覆いに掛からず、印も道具の形と合う
+  await expect.poll(() => page.evaluate(({ BOX, fade }) => {
+    const box = document.querySelector(BOX)!, b = box.getBoundingClientRect()
+    const t = document.querySelector('[data-testid="tool-eraser"]')!.getBoundingClientRect()
+    const seen = Math.min(t.right, b.right - fade.right) - Math.max(t.left, b.left + fade.left)
+    const clear = seen >= Math.min(t.width, b.width - fade.left - fade.right) - 1
+    const tools = [...box.querySelectorAll('[data-testid^="tool-"]')].map(e => e.getBoundingClientRect())
+    const want = [tools[0].left < b.left - 0.5 ? 'left' : '', tools.at(-1)!.right > b.right + 0.5 ? 'right' : ''].filter(Boolean).join(' ')
+    const got = [...document.querySelectorAll<HTMLElement>('[data-more]')].map(e => e.dataset.more).join(' ')
+    return `${clear ? '' : '消しゴムが覆いに掛かる・'}印 ${got || 'なし'} / 形 ${want || 'なし'}`
+  }, { BOX, fade: FADE }), '準備を待つ間に縮んだ箱').toMatch(/^印 (.+) \/ 形 \1$/)
   for (const tool of ['lever', 'dust']) {
     await page.evaluate(t => document.querySelector<HTMLElement>(`[data-testid="tool-${t}"]`)!.click(), tool)
     await twoFrames(page)
@@ -220,7 +262,8 @@ test('棚は 1 行: 幅 320〜1280 で、道具と向きを替えても、canvas
     const height = big ? 44 : 27
     for (const width of WIDTHS.filter(w => !big || w >= 600)) {
       await page.setViewportSize({ width, height: 780 })
-      const seen = await sweep(page)
+      const { more, seen } = await sweep(page)
+      expect(more, `${name}・幅 ${width}: 幅が変わった後の続きの印`).toBe('ok')
       expect(seen.length).toBe(SEEN)
       expect(new Set(seen.slice(1).map(s => s.what)).size, '見た組が全部違う').toBe(SEEN - 1)
       const { canvas, box, start } = seen[0]
@@ -252,7 +295,7 @@ test('棚は 1 行: 幅 320〜1280 で、道具と向きを替えても、canvas
     return Math.round(1280 - spare - pre.getBoundingClientRect().width / 2)
   })
   await page.setViewportSize({ width: half, height: 780 })
-  expect((await sweep(page)).filter(s => s.name.length > 0).map(s => `${s.what}: ${s.name}`), `前置きが半分の幅 ${half}`).toEqual([])
+  expect((await sweep(page)).seen.filter(s => s.name.length > 0).map(s => `${s.what}: ${s.name}`), `前置きが半分の幅 ${half}`).toEqual([])
 
   // ── T6 幅 360: 棚は横に動き、盤面には何も入らない (字の間を広げて、どの書体でもあふれる形で見る) ──
   await css.add(SETUPS.字の間を広げて)
@@ -268,7 +311,7 @@ test('棚は 1 行: 幅 320〜1280 で、道具と向きを替えても、canvas
   const before = await callsOf(page, 'rse_input')
   const at = (await page.getByTestId('tool-lever').boundingBox())!
   const y = at.y + at.height / 2
-  // 縦の wheel で横に動く (上へは戻る)。Ctrl では動かない。Shift と斜めは、ブラウザが横の分だけ動かす (2 倍にしない)
+  // 縦の wheel で横に動く (上へは戻る)。Ctrl では動かない。Shift と左右の斜めは、ブラウザが横の分だけ動かす (縦の分を足さない)
   await page.mouse.move(at.x + 10, y)
   await page.mouse.wheel(0, 60)
   await expect.poll(async () => (await scroll()).left, '縦の wheel 60').toBe(60)
@@ -286,15 +329,24 @@ test('棚は 1 行: 幅 320〜1280 で、道具と向きを替えても、canvas
   await twoFrames(page)
   expect((await scroll()).left, 'Shift + wheel は 1 回分').toBe(40)
   await page.mouse.wheel(4, 8)
-  await expect.poll(async () => (await scroll()).left, '斜めは横の分だけ').toBe(44)
+  await expect.poll(async () => (await scroll()).left, '右への斜めは横の分だけ').toBe(44)
   await twoFrames(page)
-  expect((await scroll()).left, '斜めは横の分だけ').toBe(44)
+  expect((await scroll()).left, '右への斜めは横の分だけ').toBe(44)
+  await page.mouse.wheel(-4, 8)
+  await expect.poll(async () => (await scroll()).left, '左への斜めは横の分だけ').toBe(40)
+  await twoFrames(page)
+  expect((await scroll()).left, '左への斜めは横の分だけ').toBe(40)
+  // 行の単位 (deltaMode 1) の縦の wheel は、1 行 16 px (実機のブラウザがこの単位で送るかは確かめていないので、形をここで固める)
+  await page.evaluate(BOX => {
+    document.querySelector(BOX)!.dispatchEvent(new WheelEvent('wheel', { deltaY: 3, deltaMode: 1, bubbles: true, cancelable: true }))
+  }, BOX)
+  expect((await scroll()).left, '行の単位の 3 行は 48 px').toBe(88)
   // 動かした棚は、盤面に置いて消しても戻らない
   await page.mouse.click(p.x, p.y)
   await expect.poll(() => callsOf(page, 'rse_input')).toBe(before + 1)
   await page.mouse.click(p.x, p.y, { button: 'right' })
   await twoFrames(page)
-  expect((await scroll()).left, '盤面に置いて消しても棚は動かない').toBe(44)
+  expect((await scroll()).left, '盤面に置いて消しても棚は動かない').toBe(88)
   const after = await callsOf(page, 'rse_input')
   // 覆いの内側に全部見えている道具を押しても、棚は動かない
   const seenTool = await page.evaluate(({ BOX, fade }) => {
@@ -334,58 +386,126 @@ test('棚は 1 行: 幅 320〜1280 で、道具と向きを替えても、canvas
   expect(await callsOf(page, 'rse_input')).toBe(after)
   expect(await pointOf(page, [7, 1, 7])).toEqual(p)
   await expect(page.getByTestId('tool-lever')).toHaveAttribute('aria-pressed', 'true')
+  // 動かした棚は、向きを回しても (R・向きのボタン) 選んだ道具の所へ戻らない
+  await scroll(0)
+  await page.mouse.move(at.x + 10, y)
+  await page.mouse.wheel(0, 60)
+  await expect.poll(async () => (await scroll()).left, '縦の wheel 60').toBe(60)
+  await page.keyboard.press('r')
+  await page.getByTestId('btn-orientation').click()
+  await twoFrames(page)
+  expect((await scroll()).left, '向きを回しても棚は動かない').toBe(60)
 
   // ── T7 続きの印: 端で切れている道具がある側にだけ、箱の端に 10 px で出る (押しは通す) ──
+  /** 印 (場所と大きさが合わない物には ? を付ける) と、道具の形から決まる側 (最初の道具が箱の左端・最後の道具が右端で切れている側) */
   const marks = () => page.evaluate(BOX => {
-    const b = document.querySelector(BOX)!.getBoundingClientRect()
+    const box = document.querySelector(BOX)!, b = box.getBoundingClientRect()
     const t = document.querySelector('[data-testid="tool-lever"]')!.getBoundingClientRect()
-    return [...document.querySelectorAll<HTMLElement>('[data-more]')].map(e => {
+    const got = [...document.querySelectorAll<HTMLElement>('[data-more]')].map(e => {
       const r = e.getBoundingClientRect()
       const edge = e.dataset.more === 'left' ? Math.abs(r.left - b.left) < 0.5 : Math.abs(r.right - b.right) < 0.5
       const fits = edge && Math.abs(r.width - 10) < 0.5 && r.top <= t.top && r.bottom >= t.bottom && getComputedStyle(e).pointerEvents === 'none'
       return `${e.dataset.more}${fits ? '' : '?'}`
     }).join(' ')
+    const tools = [...box.querySelectorAll('[data-testid^="tool-"]')].map(e => e.getBoundingClientRect())
+    const want = [tools[0].left < b.left - 0.5 ? 'left' : '', tools.at(-1)!.right > b.right + 0.5 ? 'right' : ''].filter(Boolean).join(' ')
+    return `${got}|${want}`
   }, BOX)
-  await scroll(0)
-  await expect.poll(marks, '左端').toBe('right')
+  // 閾 (左は動いた量が 10 を超える・右は残りが 20 を超える) の手前と先も見る。どの点でも、印は道具の形と合う
+  const max = (await scroll(0)).max
+  for (const [to, want] of [[0, 'right'], [5, 'right'], [30, 'left right'], [60, 'left right'], [max - 30, 'left right'], [max - 16, 'left'], [max, 'left']] as const) {
+    await scroll(to)
+    await expect.poll(marks, `動いた量 ${to} (動かせる量 ${max})`).toBe(`${want}|${want}`)
+  }
+  // 矢じりは外を向く: 印の帯の明るい画素の x の平均を行ごとに取り、真ん中の行が上下の端の行より右なら「›」、左なら「‹」
   await scroll(60)
-  await expect.poll(marks, '途中').toBe('left right')
-  await scroll(99999)
-  await expect.poll(marks, '右端').toBe('left')
+  await expect.poll(marks).toBe('left right|left right')
+  const pointing = async (side: string) => {
+    const r = (await page.locator(`[data-more="${side}"]`).boundingBox())!
+    const png = readPng(await page.screenshot({ clip: { x: Math.round(r.x), y: Math.round(r.y), width: 10, height: Math.round(r.height) } }))
+    const rows: number[] = []
+    for (let yy = 0; yy < png.height; yy++) {
+      const xs: number[] = []
+      for (let xx = 0; xx < png.width; xx++) if (png.data[(yy * png.width + xx) * 4] > 150) xs.push(xx)
+      if (xs.length > 0) rows.push(xs.reduce((a, b) => a + b, 0) / xs.length)
+    }
+    if (rows.length < 3) return '描かれていない'
+    const mid = rows[Math.floor(rows.length / 2)], ends = (rows[0] + rows.at(-1)!) / 2
+    return mid > ends ? '›' : mid < ends ? '‹' : '?'
+  }
+  expect([await pointing('left'), await pointing('right')], '矢じりの向き').toEqual(['‹', '›'])
 
-  // ── T7 右端で切れている道具: 端は背景に溶け、印が描かれている。見えている端を押すと、選ばれて全部見える (押している間に動いて取りこぼさない) ──
-  const cut = await page.evaluate(BOX => {
-    const s = document.querySelector(BOX)!
-    s.scrollLeft = 0
-    const box = s.getBoundingClientRect()
-    const b = [...document.querySelectorAll<HTMLElement>('[data-testid^="tool-"]')].find(e => e.getBoundingClientRect().left > box.right)!
-    // 見えている幅を 16 にそろえる (書体で変わらないように)
-    s.scrollLeft = b.getBoundingClientRect().left - (box.right - 16)
-    return { id: b.dataset.testid!, x: box.right - 6, right: box.right, seen: box.right - b.getBoundingClientRect().left }
-  }, BOX)
-  expect(Math.abs(cut.seen - 16)).toBeLessThan(2)
-  await expect.poll(marks).toBe('left right')
-  await twoFrames(page)
-  // 右端の 2 px の列: 覆いと印を隠すと道具が見え (背景との差が大きい)、隠さないと背景に近い
+  // ── T7 端のぼかし: 印を隠すと覆いのぼかしだけが残り (背景に近い)、覆いも隠すと道具が見える (背景との差が大きい) ──
+  /** 列の画素の、背景 (棚の色) との差の和 */
   const contrast = async (clip: { x: number; y: number; width: number; height: number }) => {
     const png = readPng(await page.screenshot({ clip }))
     let n = 0
     for (let i = 0; i < png.data.length; i += 4) n += Math.abs(png.data[i] - 38) + Math.abs(png.data[i + 1] - 38) + Math.abs(png.data[i + 2] - 42)
     return n
   }
-  const edge = { x: Math.floor(cut.right) - 2, y: y - 16, width: 2, height: 32 }
-  const faded = await contrast(edge)
+  /** 印だけを隠した絵と、覆いと印を隠した絵の、列の差の和 */
+  const fadeOf = async (clip: { x: number; y: number; width: number; height: number }) => {
+    const noMark = await page.addStyleTag({ content: '[data-more] { visibility: hidden !important }' })
+    const faded = await contrast(clip)
+    const off = await page.addStyleTag({ content: `${BOX} ~ span { visibility: hidden !important }` })
+    const plain = await contrast(clip)
+    for (const e of [off, noMark]) await e.evaluate(e => (e as Element).remove())
+    return { faded, plain }
+  }
+  // 左端: 動いた量 10 (左の印は出ず、先頭の道具の縁が箱の左端に来る) の、左端の 2 px の列
+  await scroll(10)
+  await expect.poll(marks).toBe('right|right')
+  const boxLeft = await page.evaluate(BOX => document.querySelector(BOX)!.getBoundingClientRect().left, BOX)
+  const leftEdge = await fadeOf({ x: Math.ceil(boxLeft), y: y - 16, width: 2, height: 32 })
+  expect(leftEdge.plain, '左端の列 (覆いと印を隠して)').toBeGreaterThan(500)
+  expect(leftEdge.faded, `左端の列: 覆いだけ ${leftEdge.faded} / 何も無し ${leftEdge.plain}`).toBeLessThan(leftEdge.plain / 4)
+
+  // ── T7 右端で切れている道具: 端は背景に溶け、印が描かれている。見えている端を押すと、選ばれて全部見え、箱は覆いの内側まで最小だけ動く ──
+  const cut = await page.evaluate(({ BOX, fade }) => {
+    const s = document.querySelector(BOX)!
+    s.scrollLeft = 0
+    const box = s.getBoundingClientRect()
+    const b = [...document.querySelectorAll<HTMLElement>('[data-testid^="tool-"]')].find(e => e.getBoundingClientRect().left > box.right)!
+    // 見えている幅を 16 にそろえる (書体で変わらないように)
+    s.scrollLeft = b.getBoundingClientRect().left - (box.right - 16)
+    const r = b.getBoundingClientRect()
+    // 押した後の動いた量: その道具の右端が、覆いの内側の右端 (箱の右端 − 20) に来る値 (動かせる量で止まる)
+    const to = Math.min(s.scrollLeft + r.right - (box.right - fade.right), s.scrollWidth - s.clientWidth)
+    return { id: b.dataset.testid!, x: box.right - 6, right: box.right, seen: box.right - r.left, to }
+  }, { BOX, fade: FADE })
+  expect(Math.abs(cut.seen - 16)).toBeLessThan(2)
+  await expect.poll(marks).toBe('left right|left right')
+  await twoFrames(page)
+  const rightEdge = await fadeOf({ x: Math.floor(cut.right) - 2, y: y - 16, width: 2, height: 32 })
   // 印の帯 (右端の 10 px) には、明るい線 (「›」) が描かれている
   const drawn = await contrast({ x: Math.floor(cut.right) - 10, y: y - 8, width: 10, height: 16 })
-  const off = await page.addStyleTag({ content: `${BOX} ~ span { visibility: hidden !important }` })
-  const plain = await contrast(edge)
-  await off.evaluate(e => (e as Element).remove())
-  expect(plain).toBeGreaterThan(500)
-  expect(faded).toBeLessThan(plain / 4)
+  expect(rightEdge.plain, '右端の列 (覆いと印を隠して)').toBeGreaterThan(500)
+  expect(rightEdge.faded, `右端の列: 覆いだけ ${rightEdge.faded} / 何も無し ${rightEdge.plain}`).toBeLessThan(rightEdge.plain / 4)
   expect(drawn, '印が描かれている').toBeGreaterThan(1000)
   await page.mouse.click(cut.x, y, { delay: 120 })
   await expect(page.getByTestId(cut.id)).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByTestId(cut.id)).toBeInViewport({ ratio: 1 })
+  expect(Math.abs((await scroll()).left - cut.to), `押した後の動いた量 (${cut.to} のはず)`).toBeLessThanOrEqual(1)
+
+  // ── T7 幅が変わった時も、選んだ道具を覆いの内側へ動かす量は最小 (真ん中の道具で見る。端の道具は動かせる量の端で止まり、見分けられない) ──
+  await page.getByTestId('tool-repeater').click()
+  await page.setViewportSize({ width: 1280, height: 780 })
+  await twoFrames(page)
+  expect((await scroll()).max, '幅 1280 では箱が動かない').toBe(0)
+  await page.setViewportSize({ width: 320, height: 780 })
+  await twoFrames(page)
+  await twoFrames(page)
+  const shrunk = await page.evaluate(({ BOX, fade }) => {
+    const s = document.querySelector(BOX)!, b = s.getBoundingClientRect()
+    const t = document.querySelector('[data-testid="tool-repeater"]')!.getBoundingClientRect()
+    // 幅が変わる前 (動いた量 0) から、右端を覆いの内側の右端へ寄せる値
+    const want = Math.max(0, Math.min(t.right + s.scrollLeft - b.left - (b.width - fade.right), s.scrollWidth - s.clientWidth))
+    return { left: s.scrollLeft, want }
+  }, { BOX, fade: FADE })
+  expect(Math.abs(shrunk.left - shrunk.want), `幅 1280 → 320 の後の動いた量 (${shrunk.want} のはず)`).toBeLessThanOrEqual(1)
+  // 幅を戻す (箱の幅の見張りが選んだ道具の所へ動かし終えてから、次へ進む)
+  await page.setViewportSize({ width: 360, height: 780 })
+  await twoFrames(page)
 
   // ── T8 Tab: 頁の頭から 7 つを順に回り、帰りも、毎回覆いに掛からない (余分な停まりが無い) ──
   const unfaded = (t: string) => page.evaluate(({ BOX, fade, t }) => {
@@ -435,9 +555,12 @@ test('棚は 1 行: 幅 320〜1280 で、道具と向きを替えても、canvas
   await page.getByTestId('btn-edit').click()
   await expect(page.getByTestId('tool-eraser')).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByTestId('tool-eraser')).toBeInViewport({ ratio: 1 })
+  // 編集に戻った直後の Tab も、先頭の道具へ行く (箱ができ直した時の見張りが、Tab の出発点を選んだ道具へ移さない)
+  await page.keyboard.press('Tab')
+  await expect(page.getByTestId(`tool-${TOOLS[0]}`), '編集に戻った直後の Tab').toBeFocused()
 
   expect(log.errors).toEqual([])
-  // 外を塞ぐ起動の引数が残っている (この 1 本は起動の引数を差し替えるので、広げ忘れると、テクスチャの取得が外へ出る)
+  // 外を塞ぐ起動の引数が残っている (このファイルは起動の引数を差し替えるので、広げ忘れると、テクスチャの取得が外へ出る)
   expect(hostsOf(log.outside).length).toBeGreaterThan(0)
   await expect.poll(() => log.outsideFailed.length).toBe(log.outside.length)
   expect([...new Set(log.outsideFailed.map(f => f.error))]).toEqual(['net::ERR_NAME_NOT_RESOLVED'])

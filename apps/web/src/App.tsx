@@ -47,9 +47,24 @@ const FACING_ARROWS: Readonly<Record<Facing, string>> = { north: '↑', east: '�
 
 /**
  * 道具を、箱の端の覆いに掛からない所まで動かす (箱の scroll-padding の内側へ。全部見えていれば動かさない)。
- * ブラウザは、一部でも見えている物にフォーカスや押しが来ても動かさないので、自分で呼ぶ
+ * 覆いの内側に一部でも入っている物は、ブラウザはフォーカスや押しで動かさない (覆いの下だけに見えている物は、
+ * Chromium がフォーカスで真ん中へ動かす) ので、自分で呼ぶ
  */
 const reveal = (e: Element | null) => e?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+
+/**
+ * 箱の幅が変わった時に、選んだ道具を覆いの内側へ動かす (入らない道具は左の端をそろえる)。
+ * scrollIntoView を使わないのは、Chromium が Tab の出発点をその道具へ移すため (開いた直後の Tab が、選んだ道具の次へ行く)
+ */
+function keepInside(box: HTMLElement, tool: Element | null): void {
+  if (tool === null) return
+  const b = box.getBoundingClientRect()
+  const t = tool.getBoundingClientRect()
+  const left = t.left - (b.left + TOOLS_LEFT)
+  const right = t.right - (b.right - TOOLS_RIGHT)
+  if (left < 0 || t.width > b.width - TOOLS_LEFT - TOOLS_RIGHT) box.scrollLeft += left
+  else if (right > 0) box.scrollLeft += right
+}
 
 /**
  * 道具の箱の上の縦の wheel を、横の動きに替える (スクロールバーを隠すので、マウスだけでも動かせるように)。
@@ -156,7 +171,7 @@ export function App({ editor, player, viewRef }: AppProps) {
     const box = toolsRef.current
     if (box === null) return
     const ro = new ResizeObserver(() => {
-      reveal(box.querySelector('[aria-pressed="true"]'))
+      keepInside(box, box.querySelector('[aria-pressed="true"]'))
       lookEnds()
     })
     ro.observe(box)
