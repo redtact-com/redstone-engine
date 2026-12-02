@@ -204,11 +204,14 @@ pub fn placement_state<R: RedstoneRules>(lv: &Level<R>, pos: Pos) -> StateId {
 }
 
 /// 形状更新 (V06 §4.6。RedstoneWireBlock.updateShape)。`dir` はダストから、変わった隣へ向かう方向。
-/// `other` は形状更新が運んできた隣の状態で、積んだ時点の物である。今の世界の状態とは限らない (V04 §5.5)。
+/// `other` は、形状更新を出した側が渡した状態で、走る時に世界を読み直さない。書き込みの 6 方向なら、書いた新しい状態
+/// (積む時にも読み直さない。V04 §4.6・§5.5)。斜めの通知なら、出した時の世界の状態 (V06 §4.7)。
 ///
 /// - 下: 運ばれた状態が支えにならなければ空気を返す (骨格が壊す)。世界の今の真下は読まない
 ///   (V06 §4.6 の「下の段で見る状態」)。近隣更新の経路は逆で、世界の今の真下を読む ([`can_survive`])。
-///   2 つが食い違うのは、積んだ更新が走る前に真下がまた書き換わった時だけである。
+///   2 つが食い違うのは、真下を書いてから、その書き込みの上への形状更新が走るまでの間に、真下がまた書き換わり、
+///   支えになるかが変わった時だけである。入れ子で積まれて待つ間のほか、1 回の書き込みでも、最外でも起きうる
+///   (上への形状更新は 6 方向の最後なので、先に走る NC と形状更新の連鎖が真下を書き換えうる。フラグ 1 の有無に依らない)。
 /// - 上: 持っている形を入力にして、全部を計算し直す (点の保持が効く)。
 /// - 水平 d: d の生の接続 s を求める。「接続か」が持っている形と同じで、持っている形が十字でなければ、
 ///   d だけを s に置き換える。それ以外は、点でない入力で全部を計算し直す。
@@ -463,7 +466,8 @@ fn update_neighbors_of_neighboring_wires<R: RedstoneRules>(lv: &mut Level<R>, po
 /// 2. 上 → 下の順に、それぞれを起点に NC を出す。
 /// 3. 隣のダストの周りを更新する。
 ///
-/// 手順 1 で power が変わると、外側の書き込みは NC も SU も出さない (骨格が読み直して確かめる。V06 §4.14 の落とし穴)。
+/// UNVERIFIED(V06-§4.14): 手順 1 で power が変わると、外側の書き込みは NC も SU も出さない (骨格が読み直して確かめる。
+/// V06 §4.14 の落とし穴)。読みのとおりに書いてある。観測できる差が出るかが [要実機]。
 pub fn on_place<R: RedstoneRules>(lv: &mut Level<R>, pos: Pos, state: StateId, old: StateId) {
     if is_wire(old) {
         return;
@@ -855,6 +859,95 @@ mod tests {
         assert_eq!(shape_at(&lv, p(2, 1, 0)), "ssss");
     }
 
+    // 置いた瞬間に給電されるダスト (東隣にレッドストーンブロック) と、されないダストで、周りへ届く更新が違う (V06 §4.14 の落とし穴。
+    // 仮置き。on_place の注)。されない時は、外側の書き込みの NC 6 件 (送り元は空気) と SU 6 件が届く。される時は、外側の NC も SU も
+    // 無く、届くのは power の書き込みの SU 6 件と、評価器・設置フックの NC (送り元はダスト) だけ。
+    // 西の石の上にダストがある盤面では、斜めの通知 (V06 §4.7) の数も見る。そのダストは、初めから落ち着いた値にする (自分では書かない)。
+    #[test]
+    fn wire_placed_on_power_gets_no_outer_updates() {
+        let c = p(1, 1, 1);
+        let high = c.offset(Dir::West).offset(Dir::Up);
+        for (powered, climb) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut lv = level();
+            floor(&mut lv, 0..=2, 0..=2);
+            let source = if powered {
+                block::REDSTONE_BLOCK
+            } else {
+                block::STONE
+            };
+            put(&mut lv, c.offset(Dir::East), source.default_state());
+            if climb {
+                put(&mut lv, c.offset(Dir::West), stone());
+                let line = parse("redstone_wire[east=side,west=side]");
+                put(
+                    &mut lv,
+                    high,
+                    line.with_value(POWER, if powered { 14 } else { 0 }),
+                );
+            }
+            let state = block::REDSTONE_WIRE.default_state();
+            let out = lv.input(InputSection::A, Input::Place { pos: c, state });
+            assert!(out.accepted && out.status.is_ok());
+            assert_eq!(power_at(&lv, c), if powered { 15 } else { 0 });
+            let outer: Vec<Pos> = lv
+                .rules
+                .nc_log
+                .iter()
+                .filter(|(_, src)| *src == block::AIR)
+                .map(|(pos, _)| *pos)
+                .collect();
+            let around = Dir::NC_ORDER.map(|d| c.offset(d));
+            assert_eq!(outer, if powered { &[][..] } else { &around[..] });
+            let (diagonal, near): (Vec<_>, Vec<_>) =
+                lv.rules.su_log.iter().partition(|(pos, _, _)| *pos == high);
+            let shapes: Vec<(Pos, Dir)> = near.iter().map(|(pos, dir, _)| (*pos, *dir)).collect();
+            assert_eq!(shapes, Dir::SU_ORDER.map(|d| (c.offset(d), d.opposite())));
+            // 斜めの通知: 給電される時は power の書き込みの前と後の 2 件、されない時は外側の書き込みの後の 1 件。
+            let expect = usize::from(climb) * if powered { 2 } else { 1 };
+            assert_eq!(diagonal.len(), expect);
+            // SU が届いた時の NC の数: 給電される時は 0 (power の書き込みの SU)、されない時は NC の後 (外側の書き込みの SU)。
+            let total = lv.rules.nc_log.len();
+            for (_, _, seen) in near {
+                assert_eq!(seen, if powered { 0 } else { total });
+            }
+            // NC の総数は 26.3 で撮った値と同じ (9 束と 3 束)。
+            if !climb {
+                assert_eq!(total, if powered { 54 } else { 18 });
+            }
+        }
+    }
+
+    // 隣のダストの周りの更新 (V06 §4.14 の手順 3 の 2): 横が導体ならその真上、導体でなければその真下で角の確認をする。
+    // レッドストーンブロックは面を支えるが導体ではないので、真下である。どちらに届いたかは、角の 3 マス先 (ほかの更新の届かない所) で見る。
+    #[test]
+    fn corner_check_goes_below_a_redstone_block() {
+        let c = p(1, 5, 1);
+        for (side, below) in [(block::REDSTONE_BLOCK, true), (block::STONE, false)] {
+            let mut lv = level();
+            let near = c.offset(Dir::East);
+            put(&mut lv, c.offset(Dir::Down), stone());
+            put(&mut lv, near, side.default_state());
+            // 上と下のダストは、初めから落ち着いた値 (自分の 7 起点を出さない)。
+            let power = if below { 15 } else { 0 };
+            let still = block::REDSTONE_WIRE
+                .default_state()
+                .with_value(POWER, power);
+            for pos in [Dir::Up, Dir::Down].map(|d| near.offset(d)) {
+                put(&mut lv, pos, still);
+            }
+            put(&mut lv, near.offset(Dir::Down).offset(Dir::Down), stone());
+            let state = block::REDSTONE_WIRE.default_state();
+            let out = lv.input(InputSection::A, Input::Place { pos: c, state });
+            assert!(out.accepted && out.status.is_ok());
+            let reached = |dir: Dir| {
+                let far = near.offset(dir).offset(dir).offset(dir);
+                lv.rules.nc_log.contains(&(far, block::REDSTONE_WIRE))
+            };
+            assert_eq!(reached(Dir::Down), below, "{}", side.name());
+            assert_eq!(reached(Dir::Up), !below, "{}", side.name());
+        }
+    }
+
     // 信号の出力 (V06 §4.8 の表): 真下へは power、真上へは 0、水平は接続している側だけ。
     // 接続は持っている形ではなく、計算し直した形で決まる (V06 §5.2)。
     #[test]
@@ -959,7 +1052,7 @@ mod tests {
     }
 
     // 下からの形状更新は、運ばれた状態で支えを判定する。世界の今の真下は読まない (V06 §4.6)。
-    // 2 つが食い違うのは、積んだ更新が走る前に真下がまた書き換わった時 (V04 §5.5)。
+    // 2 つが食い違うのは、真下を書いてから、その書き込みの上への形状更新が走るまでの間に、真下がまた書き換わった時 (V06 §4.6)。
     #[test]
     fn shape_update_from_below_uses_the_carried_state() {
         const LINE: &str = "redstone_wire[east=side,north=none,power=0,south=none,west=side]";
@@ -991,6 +1084,8 @@ mod tests {
             line,
             "支える状態が運ばれたら、世界の真下が空気でも残る"
         );
+        let rb = block::REDSTONE_BLOCK.default_state();
+        assert_eq!(update_shape(&lv, wire, line, Dir::Down, rb), line);
         // 2 件目 (空気) で消える。
         assert_eq!(
             update_shape(&lv, wire, line, Dir::Down, StateId::AIR),
@@ -1005,7 +1100,8 @@ mod tests {
         assert_eq!(update_shape(&lv, wire, line, Dir::Down, stone()), line);
     }
 
-    // 骨格を通した時も、書いた状態が運ばれて届く。1 回の書き込みでは、運ばれた状態と世界は同じ (V06 §4.6)。
+    // 骨格を通した時も、書いた状態が運ばれて届く。ここの盤面には、間に真下を書き換える物が無いので、運ばれた状態と世界は同じ
+    // (V06 §4.6)。
     #[test]
     fn shape_update_from_below_through_the_queue() {
         // フラグ 2 だけ (NC を出さない) で真下を別の支えに書き換える。形状更新の経路だけが走り、残る。
@@ -1219,5 +1315,69 @@ mod tests {
         assert!(!lv.has_neighbor_signal(lamp));
         // ランプは石の先にあり、ダストの隣ではない。届いたのは手順 6 の NC である。
         assert_eq!(lv.scheduled_tick_count(), 1);
+    }
+
+    // 隣のダストの値 (V06 §4.10): 上りを切るのは真上の導体だけ、上りを読むのは横が導体の時だけ。面の支え・満杯・legacy solid・
+    // 空気でないことでは決まらない (リピーターとコンパレーターは下面で支えるが導体でない。レッドストーンブロックは 6 面とも)。
+    #[test]
+    fn only_conductors_cover_and_carry_the_climb() {
+        for (name, conducts) in [
+            ("air", false),
+            ("stone", true),
+            ("redstone_lamp", true),
+            ("redstone_block", false),
+            ("repeater", false),
+            ("comparator", false),
+            ("lever[face=ceiling]", false),
+        ] {
+            let (low, east) = (p(0, 1, 0), p(1, 1, 0));
+            let power = |n| block::REDSTONE_WIRE.default_state().with_value(POWER, n);
+            // 真上: 導体なら、東の石の上の 10 を読まない。
+            let mut lv = level();
+            put(&mut lv, east, stone());
+            put(&mut lv, east.offset(Dir::Up), power(10));
+            put(&mut lv, low.offset(Dir::Up), parse(name));
+            assert_eq!(
+                incoming_wire_signal(&lv, low),
+                if conducts { 0 } else { 9 },
+                "真上 {name}"
+            );
+            // 横: 導体なら上の 10、導体でなければ下の 5。
+            let mut lv = level();
+            put(&mut lv, east, parse(name));
+            put(&mut lv, east.offset(Dir::Up), power(10));
+            put(&mut lv, east.offset(Dir::Down), power(5));
+            assert_eq!(
+                incoming_wire_signal(&lv, low),
+                if conducts { 9 } else { 4 },
+                "横 {name}"
+            );
+        }
+    }
+
+    // 使うの手順 6 は「接続の有無が変わった方向の横が導体なら」(V06 §4.16)。レッドストーンブロックは面を支えるが導体ではないので、
+    // 越えない。石は越える。接続の有無が変わらない方向は、石でも越えない。
+    // 横が RB の点は、更新なしで置いた形でだけできる (手で置けば、SU で線になる)。
+    #[test]
+    fn use_does_not_pass_a_redstone_block() {
+        use block::{AIR, REDSTONE_BLOCK as RB, STONE};
+        // 東・西・持っている形・使った後の形・東の先へ・西の先へ
+        for (east, west, held, after, e, w) in [
+            (RB, AIR, Shape::DOT, "-s-s", false, false),
+            (STONE, AIR, Shape::DOT, "ssss", true, false),
+            (RB, STONE, Shape::CROSS, "-s-s", false, false),
+        ] {
+            let mut lv = level();
+            let c = p(1, 1, 1);
+            put(&mut lv, c.offset(Dir::Down), stone());
+            put(&mut lv, c.offset(Dir::East), east.default_state());
+            put(&mut lv, c.offset(Dir::West), west.default_state());
+            put(&mut lv, c, held.apply(block::REDSTONE_WIRE.default_state()));
+            assert!(lv.input(InputSection::A, Input::Use { pos: c }).accepted);
+            assert_eq!(shape_at(&lv, c), after, "{} {}", east.name(), west.name());
+            let got = |pos: Pos| lv.rules.nc_log.contains(&(pos, block::REDSTONE_WIRE));
+            let reached = (got(p(3, 1, 1)), got(p(-1, 1, 1)));
+            assert_eq!(reached, (e, w), "{} {}", east.name(), west.name());
+        }
     }
 }

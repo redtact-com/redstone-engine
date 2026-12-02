@@ -162,6 +162,7 @@ impl Rules for Bench {
         match state.behavior() {
             Behavior::Repeater => repeater::signal(state, dir),
             Behavior::Lever if state == lever(true) => 15,
+            Behavior::RedstoneBlock => 15,
             _ => 0,
         }
     }

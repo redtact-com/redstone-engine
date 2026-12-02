@@ -250,7 +250,7 @@ describe('wasm の読み込み', () => {
 describe('状態表', () => {
   it('全部の StateId が、名前を通して往復する (表でも wasm でも)', () => {
     const t = engine.states
-    expect(t.size).toBe(1 + 1 + 24 + 1296 + 2 + 64 + 24 + 24 + 16)
+    expect(t.size).toBe(1 + 1 + 24 + 1296 + 2 + 64 + 24 + 24 + 16 + 1)
     for (let id = 0; id < t.size; id++) {
       const name = t.name(id)
       expect(t.id(name)).toBe(id)

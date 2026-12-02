@@ -157,7 +157,8 @@ export function blockNamesOf(board: Board): string[] {
 
 /**
  * 全部切れか (試験用)。点いている物が 1 つも無ければ true:
- * レバー・ボタン・リピーターは `powered=true` でない・ダストは `power` が 0 か無い・ランプは `lit=true` でない。ほかのブロックは見ない。
+ * レバー・ボタン・リピーターは `powered=true` でない・ダストは `power` が 0 か無い・ランプは `lit=true` でない・レッドストーンブロックが無い
+ * (いつも 15 を出すので、全部切れと言えない。V08 §4.3.1)。ほかのブロックは見ない。
  * リピーターの `locked` は見ない (側面から決まる表示の値で、点いている印ではない。V07 §3.1)
  */
 export function isAllOff(board: Board): boolean {
@@ -174,6 +175,8 @@ export function isAllOff(board: Board): boolean {
         if (power !== undefined && power !== '0') return false
         break
       }
+      case 'redstone_block':
+        return false
       case 'redstone_lamp':
         if (propOf(state, 'lit') === 'true') return false
         break
