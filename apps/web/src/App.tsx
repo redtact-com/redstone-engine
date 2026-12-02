@@ -15,13 +15,17 @@
  *   1 回だけで、押し始めかは描く側 (`onBlockClick` の `start`) が知らせる。ここでは見分けない (editor.ts が使う)
  * - 開始が準備を待つ間 (starting) も「編集に戻る」を出し、待っている開始を取り消せる。盤面を押されたら理由を状態の行に出す
  * - ボタンと tick の表示に data-testid、エンジンの準備と状態コードに data 属性を付ける (7 本目の e2e が使う)
+ * - 棚 (編集の間の、道具・向き・開始の行) は折り返さない 1 行 (#50)。道具や向きを替えても、棚の高さも canvas の場所も変わらない。
+ *   道具だけを横に動く箱に入れ、向きの場所 (いつも 92 px 以上) と開始の組は右に固定する。行の高さは字の大きさの比で決め、
+ *   書体に任せない。箱は、押した道具・キーボードで来た道具・箱の幅が変わった時の選んだ道具を、端の覆いに掛からない所まで動かす。
+ *   端で切れている道具がある側には、続きの印を出す
  * - 状態の行の場所は、文の長さによらず 1 行分。文は折り返し、1 行に収まらない分は上 (canvas の下の端) へ重ねて、全部出す。
  *   重なった所の押しは canvas に届く。場所ごと増やすと、幅の狭い画面では 1 回押すたびに canvas の高さが変わり、盤面が約 1 マスずれて、
  *   同じ点の次の押しが隣のマスに入る。隠すと、断りの理由や落ちた物の後ろが、スマホの縦の幅では読めない (#36 の見直し)
  * - 画面の流れは redstone-sim の app/src/EditorPage.tsx を参考にした (編集は 2D・動かす時は 3D・開始・連続 100 ms・編集に戻る)
  */
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type * as React from 'react'
 import {
   EDIT_Y, TOOLS, defaultOrientation, nextOrientation,
@@ -40,6 +44,22 @@ const ENGINE_LABELS: Readonly<Record<EngineState, string>> = { loading: '読み�
 
 /** 向きの矢印 (真上の 2D で、北が画面の上。どの側へ向けるかは `arrowSideOf`) */
 const FACING_ARROWS: Readonly<Record<Facing, string>> = { north: '↑', east: '→', south: '↓', west: '←' }
+
+/**
+ * 道具を、箱の端の覆いに掛からない所まで動かす (箱の scroll-padding の内側へ。全部見えていれば動かさない)。
+ * ブラウザは、一部でも見えている物にフォーカスや押しが来ても動かさないので、自分で呼ぶ
+ */
+const reveal = (e: Element | null) => e?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+
+/**
+ * 道具の箱の上の縦の wheel を、横の動きに替える (スクロールバーを隠すので、マウスだけでも動かせるように)。
+ * Ctrl (拡大)・Shift (ブラウザが横に替える) が押されている時と、横の成分がある時 (タッチパッドのなぞり) は、ブラウザに任せる
+ */
+function wheelSideways(e: React.WheelEvent<HTMLDivElement>): void {
+  if (e.ctrlKey || e.shiftKey || e.deltaX !== 0) return
+  // deltaMode 0 は px。行・頁の単位 (1・2) は、1 つを 16 px にする
+  e.currentTarget.scrollLeft += e.deltaMode === 0 ? e.deltaY : e.deltaY * 16
+}
 
 /** R キーで回すか (修飾つき・繰り返し・文字を打つ所への入力は受けない) */
 function isRotateKey(e: KeyboardEvent): boolean {
@@ -119,6 +139,30 @@ export function App({ editor, player, viewRef }: AppProps) {
     return () => window.removeEventListener('keydown', onKey)
   }, [running, rotate])
 
+  // 道具の箱 (編集の間だけある) と、端で切れている道具がある側 (続きの印を出す側)
+  const toolsRef = useRef<HTMLDivElement | null>(null)
+  const [cutLeft, setCutLeft] = useState(false)
+  const [cutRight, setCutRight] = useState(false)
+  const lookEnds = useCallback(() => {
+    const box = toolsRef.current
+    if (box === null) return
+    setCutLeft(box.scrollLeft > TOOLS_LEFT)
+    setCutRight(box.scrollWidth - box.clientWidth - box.scrollLeft > TOOLS_RIGHT)
+  }, [])
+  // 箱の幅が変わった時 (画面の回転・編集に戻って箱ができ直した時) は、選んだ道具を見える所へ動かし、印を見直す。
+  // 箱は動かす間は外れるので、running が替わるたびに張り直す。描くたびには張り直さない (張った直後の知らせで、
+  // wheel や指で動かした箱が、選んだ道具の所へ戻ってしまう)
+  useEffect(() => {
+    const box = toolsRef.current
+    if (box === null) return
+    const ro = new ResizeObserver(() => {
+      reveal(box.querySelector('[aria-pressed="true"]'))
+      lookEnds()
+    })
+    ro.observe(box)
+    return () => ro.disconnect()
+  }, [running, lookEnds])
+
   const onStart = useCallback(() => {
     void player.start(editor.design)
   }, [editor, player])
@@ -140,7 +184,7 @@ export function App({ editor, player, viewRef }: AppProps) {
         <span data-testid="disclaimer" style={{ color: '#a3a3a3', fontSize: 12 }}>{DISCLAIMER}</span>
       </header>
 
-      <div style={bar}>
+      <div style={running ? runBar : shelf}>
         {running ? (
           <>
             <button data-testid="btn-edit" onClick={() => player.stop()}>編集に戻る</button>
@@ -151,39 +195,79 @@ export function App({ editor, player, viewRef }: AppProps) {
           </>
         ) : (
           <>
-            {TOOLS.map(t => (
-              <button
-                key={t}
-                data-testid={`tool-${t}`}
-                aria-pressed={tool === t}
-                onClick={() => setTool(t)}
-                style={tool === t ? selected : undefined}
+            <div style={toolsWrap}>
+              <div
+                ref={toolsRef}
+                role="group"
+                aria-label="道具"
+                tabIndex={-1}
+                onScroll={lookEnds}
+                // マウスの押しで来たフォーカスでは動かさない (押している間に動くと、離した所が別の道具になって押しが消える)
+                onFocus={e => { if (e.target.matches(':focus-visible')) reveal(e.target) }}
+                onWheel={wheelSideways}
+                style={tools}
               >
-                {TOOL_LABELS[t]}
-              </button>
-            ))}
-            {orientation !== null && (
+                {TOOLS.map(t => (
+                  <button
+                    key={t}
+                    data-testid={`tool-${t}`}
+                    aria-pressed={tool === t}
+                    onClick={e => {
+                      setTool(t)
+                      reveal(e.currentTarget)
+                    }}
+                    style={tool === t ? selected : undefined}
+                  >
+                    {TOOL_LABELS[t]}
+                  </button>
+                ))}
+                <span aria-hidden style={toolsEnd} />
+              </div>
+              <span aria-hidden style={fade} />
+              {cutLeft && (
+                <span aria-hidden data-more="left" style={{ ...mark, left: 0 }}>
+                  <span style={{ ...chevron, transform: 'rotate(225deg)', marginLeft: 3 }} />
+                </span>
+              )}
+              {cutRight && (
+                <span aria-hidden data-more="right" style={{ ...mark, right: 0 }}>
+                  <span style={{ ...chevron, transform: 'rotate(45deg)', marginRight: 3 }} />
+                </span>
+              )}
+            </div>
+            {orientation === null ? (
+              // 向きの無い道具 (消しゴム) でも場所は空ける (道具を替えても、道具の箱と開始の場所が動かない)
+              <span aria-hidden style={noOrientation} />
+            ) : (
               <button
                 data-testid="btn-orientation"
                 data-face={orientation.face}
                 data-facing={orientation.facing}
                 title={orientation.face === undefined ? '信号の流れる向きを回す (R)' : '向きを回す (R)'}
                 onClick={rotate}
+                style={orientationButton}
               >
-                向き (R): {orientationLabel(orientation)}{arrowSide === null ? '' : ` ${FACING_ARROWS[arrowSide]}`}
+                <span style={orientationLine}>
+                  <span style={keep}>向き (R): </span>
+                  <span style={orientationName}>
+                    <span style={ellipsis}>{orientationLabel(orientation)}</span>
+                    {arrowSide !== null && <span style={keep}>{` ${FACING_ARROWS[arrowSide]}`}</span>}
+                  </span>
+                </span>
               </button>
             )}
-            <span style={{ flex: 1 }} />
-            {ed.engine === 'failed' && (
-              <button data-testid="btn-retry" onClick={() => void editor.recover().catch(() => {})}>読み直す</button>
-            )}
-            {pl.phase === 'starting' && (
-              // 待っている開始を取り消す (player.stop)
-              <button data-testid="btn-edit" onClick={() => player.stop()}>編集に戻る</button>
-            )}
-            <button data-testid="btn-start" onClick={onStart} disabled={pl.phase === 'starting'}>
-              {pl.phase === 'starting' ? '準備を待っている' : '開始'}
-            </button>
+            <div style={pl.phase === 'starting' ? shelfEndWaiting : shelfEnd}>
+              {ed.engine === 'failed' && (
+                <button data-testid="btn-retry" onClick={() => void editor.recover().catch(() => {})}>読み直す</button>
+              )}
+              {pl.phase === 'starting' && (
+                // 待っている開始を取り消す (player.stop)
+                <button data-testid="btn-edit" onClick={() => player.stop()}>編集に戻る</button>
+              )}
+              <button data-testid="btn-start" onClick={onStart} disabled={pl.phase === 'starting'} style={ellipsis}>
+                {pl.phase === 'starting' ? '準備を待っている' : '開始'}
+              </button>
+            </div>
           </>
         )}
       </div>
@@ -216,6 +300,93 @@ const bar: React.CSSProperties = {
   background: '#26262a', borderBottom: '1px solid #3a3a40', flexWrap: 'wrap',
 }
 const selected: React.CSSProperties = { background: '#3d6a3d', borderColor: '#6aa06a' }
+
+// ── 棚 (#50) ──────────────────────────────────────────────────────────────
+
+/**
+ * 棚と動かす時の行の、行の高さ (字の 13 px で 17 px。ボタン 27・棚 40)。字の大きさの比で決め、書体に任せない
+ * (normal では、1 字でも別の書体 (矢印・書体に無い字) で描かれると、その書体の高さで行が伸びる)。
+ * px で書かないのは、ブラウザの「最小の字の大きさ」を上げた時に、字が切れずに行が伸びるように (状態の行と同じ)。
+ * 17/13 と書かないのは、WebKit が 16.98 に切り捨てて、棚が 39.984 px になるため
+ */
+const LINE = 1.308
+/** 道具の箱の左の空き (箱の余白)・右の空き (列の終わりの空き 12 + 間 8)。端の覆いの幅と、動かす時に空ける幅 (scroll-padding) も同じ */
+const TOOLS_LEFT = 10
+const TOOLS_RIGHT = 20
+/** 向きの場所の最小の幅 (狭い幅でも、名前の頭と矢印が見える。Android の書体で「壁付き… ↑」) */
+const ORIENTATION_MIN = 92
+
+/** 動かす時の行。折り返しは今のまま (横に動かすと、止めるが画面の外へ出る)。行の高さだけ棚とそろえる */
+const runBar: React.CSSProperties = { ...bar, lineHeight: LINE }
+/** 棚。折り返さない 1 行。上下の余白は道具の箱が持つ (箱の overflow が、道具のフォーカスの枠を切らないように) */
+const shelf: React.CSSProperties = { ...runBar, flexWrap: 'nowrap', whiteSpace: 'nowrap', padding: '0 10px 0 0' }
+/**
+ * 道具の箱を包む入れ物 (端の覆いと印の位置の基準)。棚が狭い時に縮むのは、まずこれだけ (重み 1000000。1000 では、
+ * 向きの名前と「準備を待っている」も 0.02 px ほど縮んで「…」が出た)。右の −8 は棚の間を打ち消す (箱の右の空き 20 が、
+ * 消しゴムと向きの間になる)
+ */
+const toolsWrap: React.CSSProperties = { position: 'relative', display: 'flex', minWidth: 0, flex: '0 1000000 auto', marginRight: -8 }
+/**
+ * 道具の箱。横に動く (スクロールバーは隠す)。端まで動かした後に履歴の「戻る」へ流れない (overscroll-behavior-x。
+ * 効くのは Chromium と Firefox)。縦のなぞりは頁に渡さない (頁がなぞりを取ると、引っ張って更新になりうる)。
+ * 背景を塗るのは、覆いの下で棚と同じ色にするため。
+ * 右の余白は 0 にして、列の終わりの空き (`toolsEnd`) で空ける。余白で空けると、WebKit は、あふれが余白より小さい時に
+ * 「あふれなし」として動かせない (選んだ消しゴムが覆いに掛かったままになる)
+ */
+const tools: React.CSSProperties = {
+  display: 'flex', gap: 8, padding: `6px 0 6px ${TOOLS_LEFT}px`, minWidth: 0, background: bar.background,
+  overflowX: 'auto', overflowY: 'hidden', scrollbarWidth: 'none', overscrollBehaviorX: 'contain',
+  touchAction: 'pan-x pinch-zoom', scrollPaddingInline: `${TOOLS_LEFT}px ${TOOLS_RIGHT}px`,
+}
+/**
+ * 道具の列の終わりの空き (間 8 と合わせて 20)。flex-basis (`0 0 12px`) だけで書くと、WebKit と Firefox が箱の自然な幅に
+ * 数えず、余りのある幅でも箱が 12 px 動く (CI の Chromium では見分けられない)
+ */
+const toolsEnd: React.CSSProperties = { flex: 'none', width: TOOLS_RIGHT - 8 }
+/**
+ * 端の覆い: 箱の左 10・右 20 を、棚の背景色から透明へぼかす (押しは通す)。mask にしないのは、箱が別の層に描かれ、
+ * Windows で道具の字の LCD の描き方が外れて、細い灰色になるため
+ */
+const fade: React.CSSProperties = {
+  position: 'absolute', inset: 0, pointerEvents: 'none',
+  background: `linear-gradient(to right, ${bar.background}, transparent ${TOOLS_LEFT}px, transparent calc(100% - ${TOOLS_RIGHT}px), ${bar.background})`,
+}
+/**
+ * 続きの印: 端で切れている道具がある側にだけ、覆いの上に 10 px の帯を重ね、枠線で「‹」「›」を描く (押しは通す)。
+ * 覆いだけでは、スマホの幅で続きがほぼ見えない (開いた直後の右端のコントラスト比 1.5〜1.9)。字で描かないのは、
+ * 書体によって 10 px をはみ出すため
+ */
+const mark: React.CSSProperties = {
+  position: 'absolute', top: 0, bottom: 0, width: 10, display: 'grid', placeContent: 'center', pointerEvents: 'none', background: bar.background,
+}
+const chevron: React.CSSProperties = { width: 4, height: 4, borderTop: '2px solid #ededed', borderRight: '2px solid #ededed' }
+/** 向きの無い道具で空ける場所 */
+const noOrientation: React.CSSProperties = { flex: `0 0 ${ORIENTATION_MIN}px` }
+/** 向きのボタン。92 px 以上で、余った幅の分だけ、中身の幅まで伸びる */
+const orientationButton: React.CSSProperties = {
+  display: 'flex', flex: `1 0 ${ORIENTATION_MIN}px`, minWidth: ORIENTATION_MIN, maxWidth: 'max-content', justifyContent: 'center',
+}
+/**
+ * 向きの字の段。前置き「向き (R): 」と「名前 + 矢印」を、1 行の高さの、下から積む折り返しの箱に入れる。全部入る時は 1 段、
+ * 入らない時は前置きが下の段へ折れて隠れる (切れ端も残らない)。高さを em でなく 1lh で書くのは、ブラウザの最小の字の
+ * 大きさを上げても、ほかのボタンと同じ高さになるように (lh の無いブラウザは対象にしない)
+ */
+const orientationLine: React.CSSProperties = {
+  display: 'flex', flexWrap: 'wrap-reverse', alignContent: 'flex-end', justifyContent: 'center', minWidth: 0, height: '1lh', overflow: 'hidden',
+}
+/** 名前 + 矢印。ボタンの幅を超えず、中で名前だけが縮む (矢印は縮まない) */
+const orientationName: React.CSSProperties = { display: 'flex', flex: 'none', maxWidth: '100%' }
+/** 縮まない字 (前置きの後・矢印の前の空白も残す) */
+const keep: React.CSSProperties = { flex: 'none', whiteSpace: 'pre' }
+/** 縮むと「…」になる字 (向きの名前・準備を待っている) */
+const ellipsis: React.CSSProperties = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'pre' }
+/** 開始の組 (読み直す・編集に戻る・開始)。右に寄せ、縮まない */
+const shelfEnd: React.CSSProperties = { display: 'flex', gap: 8, marginLeft: 'auto', flexShrink: 0 }
+/** 準備を待つ間 (編集に戻るが増え、組が一番広い) だけは、道具の箱の次に縮む。縮むのは「準備を待っている」だけ */
+const shelfEndWaiting: React.CSSProperties = { ...shelfEnd, flexShrink: 1, minWidth: 0 }
+
+// ──────────────────────────────────────────────────────────────────────────
+
 /** 状態の行の場所。いつも 1 行分 (下の文の 1 行の高さ 12 × 1.5 = 18 + 上下の余白 6 ずつ) */
 const statusBar: React.CSSProperties = { position: 'relative', flexShrink: 0, height: 30, background: bar.background }
 /**
