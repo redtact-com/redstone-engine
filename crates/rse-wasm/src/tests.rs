@@ -1210,6 +1210,8 @@ fn each_world_keeps_its_own_list() {
             let high = [cell(0, 400, 0, "stone")];
             assert_eq!(load(a, &high, 0), status::OUT_OF_WORLD);
             assert_eq!(rse_load(a, core::ptr::null(), 1, 0), status::ARGUMENT);
+            let lit = [cell(0, 1, 0, "comparator[powered=true]")];
+            assert_eq!(load(a, &lit, 0), Status::UNIMPLEMENTED.0);
         }),
         ("a の断られた種類と区間", &|| {
             let one = [cell(0, 0, 0, "stone")];
@@ -1658,8 +1660,17 @@ fn reloading_a_lit_comparator_keeps_its_value() {
     }
     assert_eq!(summary(h), before);
     assert_eq!(rse_step(h, 1), 0);
+    // tick をまたいでも値は残る (L13 は値を書き換えない)。
+    assert_eq!(be_output(h, at), Some(9));
     // 点いていない物で終わる列は読める。上書きなので、値は既定の 0 に戻る。
     assert_eq!(load(h, &[stone, unlit], load_mode::SETTLED), 0);
+    assert_eq!(be_output(h, at), Some(0));
+    // 同じ種類の別の状態 (点いていない物) を、値 9 の点いた物の上へ直に読む: 読めて、値は保たず既定の 0 に戻る (§5 の e)。
+    with_world(h, |w| {
+        assert!(w.set_state_raw(at, StateId(same.state as u16)));
+        *w.block_entity_mut(at).expect("BE が無い") = BlockEntity::Comparator { output: 9 };
+    });
+    assert_eq!(load(h, &[unlit], load_mode::SETTLED), 0);
     assert_eq!(be_output(h, at), Some(0));
     assert_eq!(rse_world_free(h), 0);
 }

@@ -530,22 +530,8 @@ function queueOf(json: string): { report: Report; queue: { tick: number; entries
 
 // 窓口の版 3 の 2 つの口 (状態の要約・予約の一覧) を、golden と 26.3 の記録に合わせる (#58)。
 describe('状態の要約と予約の一覧', () => {
-  // 19 §7.1 の層 6 (native と wasm)。盤面の比べだけでは見えない差 (予約の優先度・番号・期限) も、要約には出る。
-  it('全 fixture の毎 tick の要約が、golden の state 列と同じ', () => {
-    const want = goldenStates()
-    const got = new Map<string, string>()
-    for (const { name, json } of FIXTURES) {
-      const f = parseFixture(json, engine)
-      runFixture(f, engine, undefined, (tick, world) => got.set(`${name} ${tick}`, world.stateSummary()))
-    }
-    // 行の顔ぶれを先に比べる (golden の書き忘れと、wasm だけの差を見分ける)。
-    expect([...want.keys()].sort(), 'golden.tsv の行の顔ぶれ (fixture を足したら golden write)').toEqual([...got.keys()].sort())
-    const wrong = [...got].filter(([row, state]) => want.get(row) !== state)
-    expect(wrong.map(([row, state]) => `${row}: wasm ${state} / golden ${want.get(row)}`)).toEqual([])
-  })
-
   // settled で読んだ点いていないコンパレーター (値 0 の BE が入る) の要約も、native と同じ。今の fixture には BE を持つブロックが
-  // 無く、上の golden の比べには BE の節が出ないので、wasm の毎 tick の値で golden の形の表を作り、native の `golden check`
+  // 無く、下の golden の比べには BE の節が出ないので、wasm の毎 tick の値で golden の形の表を作り、native の `golden check`
   // (trace なし = 状態の要約の列だけを比べる) に渡す。1 行の値を変えた表は、native がその tick を言って断る。
   it('点いていないコンパレーターを読んだ世界の毎 tick の要約が、native と同じ', () => {
     const name = 'be-summary'
@@ -582,6 +568,20 @@ describe('状態の要約と予約の一覧', () => {
     const differs = check('be-summary-flipped.tsv', flipped)
     expect(differs.status).toBe(1)
     expect(differs.stderr).toContain(`${name}: tick 3 (golden の 5 行目) の状態の要約が違う: golden ${flipped[3]} / 実際 ${states[3]}`)
+  })
+
+  // 19 §7.1 の層 6 (native と wasm)。盤面の比べだけでは見えない差 (予約の優先度・番号・期限) も、要約には出る。
+  it('全 fixture の毎 tick の要約が、golden の state 列と同じ', () => {
+    const want = goldenStates()
+    const got = new Map<string, string>()
+    for (const { name, json } of FIXTURES) {
+      const f = parseFixture(json, engine)
+      runFixture(f, engine, undefined, (tick, world) => got.set(`${name} ${tick}`, world.stateSummary()))
+    }
+    // 行の顔ぶれを先に比べる (golden の書き忘れと、wasm だけの差を見分ける)。
+    expect([...want.keys()].sort(), 'golden.tsv の行の顔ぶれ (fixture を足したら golden write)').toEqual([...got.keys()].sort())
+    const wrong = [...got].filter(([row, state]) => want.get(row) !== state)
+    expect(wrong.map(([row, state]) => `${row}: wasm ${state} / golden ${want.get(row)}`)).toEqual([])
   })
 
   // 26.3 のオラクルの記録。盤面・入力・expect は redstone-sim の conformance/26.3/priority-on-vs-self-off-lock.json

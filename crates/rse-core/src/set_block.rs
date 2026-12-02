@@ -900,6 +900,19 @@ mod tests {
         assert_eq!(pre_removes(&lv.rules.log).len(), 1);
         assert_eq!(hooks(&lv.rules.log), ["remove"]);
         assert!(lv.take_status().is_ok());
+
+        // 書き戻す先が BE を持つ同じ種類でも同じ: 内側の手順 10 は表に残った古い BE を保ち、外側の手順 6 がそれを外す。
+        // 手順 8 で「無し」になり手順 10 に来ないので、BE の印のある状態が、表に BE の無いまま残る (今の口は空で、この形に
+        // ならない。[`Level::block_entity`] の注の例外)。
+        let mut lv = level_with_be(7);
+        lv.rules
+            .on_pre_remove
+            .insert(P, vec![Act::Set(P, comparator(), UpdateFlags(816))]);
+        assert!(!lv.set_block(P, stone(), UpdateFlags::ALL));
+        assert_eq!(lv.get_state(P), comparator());
+        assert_eq!(be_value(&lv, P), None);
+        assert_eq!(pre_removes(&lv.rules.log).len(), 1);
+        assert!(lv.take_status().is_ok());
     }
 
     // 手順 8 の CU を出すのは、新しい状態がアナログ出力を持つ時だけ (V04 §4.1)。持たない状態の書き込みでは、隣のコンパレーターに

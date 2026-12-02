@@ -994,8 +994,12 @@ mod tests {
             }
         }
         assert_eq!((with_be, made), (16, 16));
-        // 外す前の口は何もしない。
+        // 外す前の口は何もしない。東と、石越しの西に受け手のコンパレーターを置く (受け手の腕がまだ無いので、CU が届くと
+        // UNIMPLEMENTED が立つ。PR 11 で腕が入ったら、trace の CU の件数で見る形に替える)。
         world.set_state_raw(spot, comparator);
+        world.set_state_raw(Pos::new(1, 1, 0), comparator);
+        world.set_state_raw(Pos::new(-1, 1, 0), block::STONE.default_state());
+        world.set_state_raw(Pos::new(-2, 1, 0), comparator);
         world.drain_changes();
         Engine::pre_remove_side_effects(&mut world, spot, comparator);
         assert!(world.drain_changes().is_empty());
