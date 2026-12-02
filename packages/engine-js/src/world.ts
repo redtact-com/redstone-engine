@@ -2,8 +2,9 @@
  * 世界 1 つのハンドル (RustWorld) と、変化の窓 (ChangeWindow)。
  *
  * - 盤面を読み込む (load)・進める (step)・入力 (use・place・breakBlock・input)・時計を読む (gameTime)・
- *   変化を読む (changes)・捨てる (dispose)。
- * - 窓口を呼ぶ操作は、どれも前に作った変化の窓を古くする (時計を読む gameTime も)。変化を読み切ってから時計を読む。
+ *   残っている予約を読む (scheduledTicks)・状態の要約を読む (stateSummary)・変化を読む (changes)・捨てる (dispose)。
+ * - 窓口を呼ぶ操作は、どれも前に作った変化の窓を古くする (世界を読むだけの gameTime・scheduledTicks・stateSummary も)。
+ *   変化を読み切ってから、時計・予約の一覧・要約を読む。
  * - 窓口の状態コード (上の 16 ビット) は使い方の誤りなので、EngineError を投げる。
  *   エンジンの状態コード (下の 16 ビット) は「実機と違う結果になりうる」の知らせなので、値で返す。
  *   どちらも黙って捨てない (19 §2.5)。
@@ -24,6 +25,7 @@ import {
   type LoadMode,
   SECTION,
   type Section,
+  TICK_WORDS,
 } from './abi'
 import type { Core } from './engine'
 
@@ -33,6 +35,32 @@ export interface Cell {
   readonly y: number
   readonly z: number
   readonly state: number
+}
+
+/** 残っている予約 1 件 (V02 §3.1)。予約が持つ物そのまま */
+export interface ScheduledTick {
+  readonly x: number
+  readonly y: number
+  readonly z: number
+  /**
+   * 予約した種類 (そのブロックの既定の StateId)。今そこにあるブロックとは限らない。名前は `states.block(block).name`
+   * (fixture の block は名前の文字列で、こちらは番号)
+   */
+  readonly block: number
+  /** 優先度 (−3〜3。小さいほど先) */
+  readonly priority: number
+  /** 発火するゲーム時刻。残り遅延は `trigger − gameTime()` (期限切れなら 0 以下) */
+  readonly trigger: number
+  /** 予約順の番号 */
+  readonly order: number
+}
+
+/** 残っている予約の全部と、予約順のカウンター */
+export interface ScheduledTicks {
+  /** 予約順のカウンター (次に積む予約が受け取る番号)。予約が 1 件も無くても読める */
+  readonly nextOrder: number
+  /** 発火 tick・優先度・予約順の昇順。同点の続きは約束しない。期限切れがあると、走る順とは限らない (V02 §5.4) */
+  readonly ticks: readonly ScheduledTick[]
 }
 
 interface Held {
@@ -68,6 +96,13 @@ function int32(v: number, what: string): number {
 function pick<T extends Record<string, number>>(table: T, key: unknown, what: string): number {
   if (typeof key !== 'string' || !Object.hasOwn(table, key)) throw new RangeError(`${what}でない: ${String(key)}`)
   return table[key as keyof T]
+}
+
+/** 32 ビット 2 つ (下と、符号つきの上) を number に直す。安全な整数 (絶対値 2^53 − 1 まで) でなければ RangeError */
+function int64(lo: number, hi: number, what: string): number {
+  const v = (hi | 0) * 2 ** 32 + (lo >>> 0)
+  if (!Number.isSafeInteger(v)) throw new RangeError(`${what}が安全な整数でない`)
+  return v
 }
 
 /** マスの列を、マスの記録 (x, y, z, state) の並びに詰める */
@@ -230,6 +265,50 @@ export class RustWorld {
     const buffer = this.#core.buffer
     const count = new Uint32Array(buffer, lenOut, 1)[0]
     return new ChangeWindow(this.#core, this, new Int32Array(buffer, ptr, count * CELL_WORDS), count)
+  }
+
+  /**
+   * 残っている予約の全部と、予約順のカウンター。世界を変えない。写しを返すので、次に窓口を呼んでも使える。
+   *
+   * 窓口を呼ぶので、前に作った変化の窓は使えなくなる。変化を読み切ってから読む。
+   * 発火 tick・予約順・カウンターは 64 ビットなので、number に直す。安全な整数 (絶対値 2^53 − 1 まで) でなければ RangeError。
+   */
+  scheduledTicks(): ScheduledTicks {
+    this.#live('scheduledTicks')
+    const out = this.#core.scratch(12, 'scheduledTicks')
+    const ptr = this.#core.call('scheduledTicks', x => x.rse_scheduled_ticks(this.#handle, out)) >>> 0
+    // 頭の書き先は作業領域から取ったので、null はハンドルが無い時だけ。
+    if (ptr === 0) throw new EngineError('scheduledTicks', ABI_STATUS.HANDLE)
+    // rse_scheduled_ticks は列を伸ばすので、線形メモリが伸びたかもしれない。窓はここで作る。
+    const buffer = this.#core.buffer
+    const [count, lo, hi] = new Int32Array(buffer, out, 3)
+    const nextOrder = int64(lo, hi, '予約順のカウンター')
+    const words = new Int32Array(buffer, ptr, (count >>> 0) * TICK_WORDS)
+    const ticks: ScheduledTick[] = []
+    for (let i = 0; i < words.length; i += TICK_WORDS) {
+      const [x, y, z, block, priority, triggerLo, triggerHi, orderLo, orderHi] = words.subarray(i, i + TICK_WORDS)
+      const trigger = int64(triggerLo, triggerHi, '発火 tick ')
+      const order = int64(orderLo, orderHi, '予約順')
+      ticks.push({ x, y, z, block, priority, trigger, order })
+    }
+    return { nextOrder, ticks }
+  }
+
+  /**
+   * 状態の要約: 世界の全状態の字 (crates/rse-core の summary.rs) の FNV-1a (64 ビット) を、16 桁の小文字の 16 進で返す。
+   * golden (conformance/golden.tsv) の state 列と同じ形。世界を変えない。
+   *
+   * - 値は、同じコミットで組んだ物 (別の世界・native・同じ木の golden.tsv) とだけ比べる。保存しない (20 §2.4 の digest とは別の物)。
+   * - 入らない物がある (summary.rs の冒頭)。要約が同じでも、続きが同じとは言い切らない (docs/wasm-abi.md §1)。
+   * - 窓口を呼ぶので、前に作った変化の窓は使えなくなる。変化を読み切ってから読む。
+   */
+  stateSummary(): string {
+    this.#live('stateSummary')
+    const out = this.#core.scratch(8, 'stateSummary')
+    this.#check('stateSummary', this.#core.call('stateSummary', x => x.rse_state_summary(this.#handle, out)))
+    // 要約を作る中で割り当てるので、線形メモリが伸びたかもしれない。窓はここで作る。
+    const [lo, hi] = new Uint32Array(this.#core.buffer, out, 2)
+    return [hi, lo].map(v => v.toString(16).padStart(8, '0')).join('')
   }
 
   /**

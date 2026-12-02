@@ -10,7 +10,7 @@
 #![allow(unsafe_code)]
 
 use crate::registry::with;
-use crate::{ABI_VERSION, CellRec};
+use crate::{ABI_VERSION, CellRec, TickRec};
 
 /// 窓口の版を返す。
 #[unsafe(no_mangle)]
@@ -118,4 +118,25 @@ pub extern "C" fn rse_changes(handle: u32, len_out: *mut u32) -> *const CellRec 
 #[unsafe(no_mangle)]
 pub extern "C" fn rse_game_time(handle: u32) -> i64 {
     with(|r| r.game_time(handle))
+}
+
+/// 残っている予約 (入れ物にある物。V02 §3.3) の全部を、予約の記録の列にして、先頭を返す。世界を変えない。
+///
+/// `out` から u32 を 3 つ書く: 件数・予約順のカウンター (次に積む予約が受け取る番号。V02 §3.6) の下 32 ビット・上 32 ビット。
+/// 並びは発火 tick・優先度・予約順の昇順。同点の続きは約束しない。期限切れがあると、走る順とは限らない (V02 §5.4)。
+/// `out..out + 12` は作業領域の内で、4 バイトに揃うこと。外なら null を返し、何も書かない。ハンドルが無ければ null を返し、
+/// 3 つに 0 を書く。0 件でも null を返さない。列は、次にこの世界の `rse_scheduled_ticks` を呼ぶか、世界を捨てるまで動かない
+/// (番地の誤りで断った呼び出しでは動かない)。ただし線形メモリが伸びると、JS の窓は作り直しになる。
+#[unsafe(no_mangle)]
+pub extern "C" fn rse_scheduled_ticks(handle: u32, out: *mut u32) -> *const TickRec {
+    with(|r| r.scheduled_ticks(handle, out.addr()))
+}
+
+/// 状態の要約 (rse-core の summary.rs の字の FNV-1a。64 ビット) を、`out` に下 32 ビット・上 32 ビットの順で書く。世界を変えない。
+///
+/// `out..out + 8` は作業領域の内で、4 バイトに揃うこと (外なら ARGUMENT)。ハンドルが無ければ HANDLE。失敗した時は `out` に書かない。
+/// 値は、同じコミットで組んだ物とだけ比べる (字の中身は版に入らない。docs/wasm-abi.md §1)。
+#[unsafe(no_mangle)]
+pub extern "C" fn rse_state_summary(handle: u32, out: *mut u32) -> u32 {
+    with(|r| r.state_summary(handle, out.addr()))
 }

@@ -275,6 +275,71 @@ mod tests {
         assert_eq!(marked, [StateId::AIR]);
     }
 
+    /// `left` 回目の書き込みだけ失敗し、ほかは通す書き手。書けた回数と、失敗の後に来た回数も数える。
+    struct FailOnce {
+        left: usize,
+        failed: bool,
+        wrote: usize,
+        after: usize,
+    }
+
+    impl Write for FailOnce {
+        fn write_str(&mut self, _: &str) -> fmt::Result {
+            if self.failed {
+                self.after += 1;
+                return Ok(());
+            }
+            if self.wrote == self.left {
+                self.failed = true;
+                return Err(fmt::Error);
+            }
+            self.wrote += 1;
+            Ok(())
+        }
+    }
+
+    // 書き手が途中で 1 回だけ失敗したら、どこで失敗しても Err が返り、その後は 1 字も書かない。初めから終わりまで失敗し続ける
+    // 書き手では、握りつぶした節があっても、次の節でまた失敗して Err が返るので見えない。
+    // 件のある節 (マス・予約・ブロックイベント) は、この世界に件が無いと 1 回も書かれない。節を足す PR は、この世界にその節の件を
+    // 1 つ以上足す。
+    #[test]
+    fn a_failing_writer_stops_with_an_error() {
+        for safety in [None, Some(3)] {
+            let mut lv = level_with(Config {
+                block_event_safety: safety,
+                ..Config::default()
+            });
+            let (a, b) = (Pos::new(1, 2, -3), Pos::new(2, 0, 4));
+            lv.set_state_raw(a, lit_lamp());
+            lv.set_state_raw(b, STONE.default_state());
+            for p in [a, b] {
+                lv.schedule_tick(p, REDSTONE_LAMP, 4, TickPriority::Normal);
+                lv.block_event(p, REDSTONE_LAMP, 1, 2);
+            }
+            let write = |left| {
+                let mut out = FailOnce {
+                    left,
+                    failed: false,
+                    wrote: 0,
+                    after: 0,
+                };
+                (lv.write_state_summary(&mut out), out)
+            };
+            let (whole, out) = write(usize::MAX);
+            assert_eq!(whole, Ok(()));
+            let total = out.wrote;
+            assert!(total > 8, "{total}");
+            for k in 0..total {
+                let (result, out) = write(k);
+                assert_eq!(
+                    (result, out.after),
+                    (Err(fmt::Error), 0),
+                    "{k} 回目の書き込み"
+                );
+            }
+        }
+    }
+
     // FNV-1a (64 ビット) の公開の試験値 (「a」の 1 字)。
     #[test]
     fn hash_is_fnv1a_64() {

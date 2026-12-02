@@ -29,6 +29,8 @@
  *   整数の字面でない数を印 (NOT_INTEGER) に替える。印は数でも文字列でもオブジェクトでもないので、どの欄でも native
  *   (serde_json が浮動小数として読み、整数として取り出せない) と同じ文で断られる。
  * - `ticks` を超える tick の入力と期待は、回す前に断る (native の Fixture.run と同じ所・同じ文)。
+ * - 毎 tick、状態を読む時点 (tick t の相と、tick t の入力の後。native の run_observed と同じ) で `observe` を呼ぶ。予約の一覧と状態の
+ *   要約を読む試験が使う。変化は読み切ってあるので、窓口を呼んでよい。報告には入らない。
  * - 毎 tick、比べた後に世界の時計 (gameTime) を読んで報告に残す。合否には入れない (native の報告に無い)。
  *   時計を読むと変化の窓が古くなるので、変化を読み切った後に読む。
  * - 初めの盤面の組み方は差し替えられる (既定は blocks を load の settled で置く)。置く入力で組む試験が使う。
@@ -102,6 +104,9 @@ export interface Report {
 
 /** 初めの盤面を、空の世界に組む。組んだ変化は読まずに残す (実行器が変化の窓で写しを作る) */
 export type Build = (world: RustWorld, f: Fixture, engine: Engine) => void
+
+/** 毎 tick、状態を読む時点で呼ぶ関数 (冒頭の注) */
+export type Observe = (tick: number, world: RustWorld) => void
 
 export function passed(r: Report): boolean {
   return r.mismatches.length === 0 && r.statuses.length === 0 && r.places.length === 0
@@ -438,7 +443,7 @@ export function requestOf(record: number, engine: Engine): number {
  * 読んだ時でなく、ここで盤面を進める前に断る
  * (ticks → 領域 → 初めの盤面 (置けないマス → 点いたコンパレーター) → place の高さと枠の順。読んだ後に写しを変えた試験でも、黙って残さない)
  */
-export function runFixture(f: Fixture, engine: Engine, build: Build = loadBlocks): Report {
+export function runFixture(f: Fixture, engine: Engine, build: Build = loadBlocks, observe: Observe = () => {}): Report {
   checkTicks(f)
   checkRegion(f)
   const air = engine.states.name(0)
@@ -490,6 +495,7 @@ export function runFixture(f: Fixture, engine: Engine, build: Build = loadBlocks
       for (const input of inputsAt(f, t)) status |= apply(t, input)
       if (status !== 0) report.statuses.push([t, status])
       sync()
+      observe(t, world)
       for (const e of f.expect) {
         if (e.tick !== t) continue
         for (const c of e.changes) {

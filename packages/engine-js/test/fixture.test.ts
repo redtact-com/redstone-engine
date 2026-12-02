@@ -12,6 +12,7 @@ import {
   type Fixture,
   type Report,
   formatReport,
+  loadBlocks,
   parseFixture,
   passed,
   requestOf,
@@ -475,6 +476,175 @@ describe('wasm の実行器の数え方 (native と同じ)', () => {
     )
     expect(passed(runFixtureJson(base('[]', '[]'), engine))).toBe(true)
     expect(() => runFixtureJson('{', engine)).toThrow('JSON が読めない')
+  })
+})
+
+/**
+ * golden (conformance/golden.tsv) の「fixture tick」→ 状態の要約。列は頭の行の名前で引く (事象の種類を足すと列が増えるので、
+ * 番号で引くと、ずれた時に黙って別の列を読む)
+ */
+function goldenStates(): Map<string, string> {
+  const lines = readFileSync(join(root, 'conformance', 'golden.tsv'), 'utf-8').split('\n')
+  const [head, ...rows] = lines.filter(l => l !== '' && !l.startsWith('#')).map(l => l.split('\t'))
+  const [name, t, state] = ['fixture', 't', 'state'].map(column => head.indexOf(column))
+  expect([name, t, state], `golden.tsv の頭の行: ${head.join(' ')}`).not.toContain(-1)
+  return new Map(rows.map(r => [`${r[name]} ${r[t]}`, r[state]]))
+}
+
+/** 予約 1 件を、26.3 の記録 (redstone-sim#461 の queue) と同じ形にした物。並びはキューの鍵の順 */
+interface QueueEntry {
+  pos: [number, number, number]
+  block: string
+  delay: number
+  priority: number
+  order: number
+}
+
+/**
+ * 毎 tick の予約の列 (空の tick は書かない) と、使った番号の合計を、窓口の口だけから作る。形と数え方は redstone-sim#461 §1:
+ * delay は残り遅延、order は「初めて空でなくなった列の最小の番号」を引いた差、合計は回し終えと回し始めのカウンターの差
+ */
+function queueOf(json: string): { report: Report; queue: { tick: number; entries: QueueEntry[] }[]; orderTotal: number } {
+  const queue: { tick: number; entries: QueueEntry[] }[] = []
+  let base: number | undefined
+  let [start, end] = [0, 0]
+  const build: Build = (world, f, e) => {
+    loadBlocks(world, f, e)
+    const before = world.scheduledTicks()
+    expect(before.ticks).toEqual([])
+    start = before.nextOrder
+  }
+  const report = runFixture(parseFixture(json, engine), engine, build, (tick, world) => {
+    const now = world.gameTime()
+    const { nextOrder, ticks } = world.scheduledTicks()
+    end = nextOrder
+    if (ticks.length === 0) return
+    const first = (base ??= Math.min(...ticks.map(t => t.order)))
+    const entries = ticks.map(({ x, y, z, block, priority, trigger, order }): QueueEntry => {
+      return { pos: [x, y, z], block: engine.states.block(block).name, delay: trigger - now, priority, order: order - first }
+    })
+    queue.push({ tick, entries })
+  })
+  return { report, queue, orderTotal: end - start }
+}
+
+// 窓口の版 3 の 2 つの口 (状態の要約・予約の一覧) を、golden と 26.3 の記録に合わせる (#58)。
+describe('状態の要約と予約の一覧', () => {
+  // 19 §7.1 の層 6 (native と wasm)。盤面の比べだけでは見えない差 (予約の優先度・番号・期限) も、要約には出る。
+  it('全 fixture の毎 tick の要約が、golden の state 列と同じ', () => {
+    const want = goldenStates()
+    const got = new Map<string, string>()
+    for (const { name, json } of FIXTURES) {
+      const f = parseFixture(json, engine)
+      runFixture(f, engine, undefined, (tick, world) => got.set(`${name} ${tick}`, world.stateSummary()))
+    }
+    // 行の顔ぶれを先に比べる (golden の書き忘れと、wasm だけの差を見分ける)。
+    expect([...want.keys()].sort(), 'golden.tsv の行の顔ぶれ (fixture を足したら golden write)').toEqual([...got.keys()].sort())
+    const wrong = [...got].filter(([row, state]) => want.get(row) !== state)
+    expect(wrong.map(([row, state]) => `${row}: wasm ${state} / golden ${want.get(row)}`)).toEqual([])
+  })
+
+  // 26.3 のオラクルの記録。盤面・入力・expect は redstone-sim の conformance/26.3/priority-on-vs-self-off-lock.json
+  // (928e805 の blob c5e82fd) の写しで、列と合計は redstone-sim#461 §1 の見本 1。#59 が、queue つきの fixture に替える。
+  it('26.3 の記録と、毎 tick の予約の列と番号の合計が同じ', () => {
+    const floor = [-17, -16, -15, -14, -13].flatMap(x => [-4, -3, -2, -1].map(z => ({ pos: [x, 0, z], block: 'stone' })))
+    const change = (pos: number[], block: string) => ({ pos, block })
+    const json = JSON.stringify({
+      name: 'priority-on-vs-self-off-lock',
+      mcVersion: '26.3',
+      ticks: 34,
+      region: { from: [-17, 0, -4], to: [-13, 1, -1] },
+      blocks: [
+        ...floor,
+        { pos: [-16, 1, -3], block: 'lever[face=floor,facing=north,powered=false]' },
+        { pos: [-15, 1, -3], block: 'repeater[delay=1,facing=west,locked=false,powered=false]' },
+        { pos: [-14, 1, -3], block: 'repeater[delay=2,facing=south,locked=false,powered=false]' },
+        { pos: [-14, 1, -2], block: 'lever[face=floor,facing=north,powered=false]' },
+      ],
+      inputs: [
+        { tick: 4, pos: [-16, 1, -3], action: 'use' },
+        { tick: 4, pos: [-14, 1, -2], action: 'use' },
+        { tick: 5, pos: [-16, 1, -3], action: 'use' },
+      ],
+      expect: [
+        {
+          tick: 4,
+          changes: [
+            change([-14, 1, -2], 'lever[face=floor,facing=north,powered=true]'),
+            change([-16, 1, -3], 'lever[face=floor,facing=north,powered=true]'),
+          ],
+        },
+        { tick: 5, changes: [change([-16, 1, -3], 'lever[face=floor,facing=north,powered=false]')] },
+        {
+          tick: 6,
+          changes: [
+            change([-14, 1, -3], 'repeater[delay=2,facing=south,locked=true,powered=false]'),
+            change([-15, 1, -3], 'repeater[delay=1,facing=west,locked=false,powered=true]'),
+          ],
+        },
+        {
+          tick: 8,
+          changes: [
+            change([-14, 1, -3], 'repeater[delay=2,facing=south,locked=false,powered=true]'),
+            change([-15, 1, -3], 'repeater[delay=1,facing=west,locked=false,powered=false]'),
+          ],
+        },
+      ],
+    })
+    const side = (delay: number, priority: number, order: number): QueueEntry => {
+      return { pos: [-15, 1, -3], block: 'repeater', delay, priority, order }
+    }
+    const body = (delay: number): QueueEntry => ({ pos: [-14, 1, -3], block: 'repeater', delay, priority: -1, order: 2 })
+    const { report, queue, orderTotal } = queueOf(json)
+    expect(passed(report), formatReport(report)).toBe(true)
+    expect(queue).toEqual([
+      { tick: 4, entries: [side(2, -3, 0), body(4)] },
+      { tick: 5, entries: [side(1, -3, 0), body(3)] },
+      { tick: 6, entries: [side(2, -2, 4), body(2)] },
+      { tick: 7, entries: [side(1, -2, 4), body(1)] },
+    ])
+    expect(orderTotal).toBe(5)
+  })
+
+  // redstone-sim#461 §1 の見本 2 (予約の種類が、今のブロックと違う物) の、setblock (air) の記録の入力を break に替えた物。
+  // **26.3 の記録そのものではない** (実行器が setblock を読まないため)。#59 が、queue つきの物に替える。
+  it('予約の種類が今のブロックと違っても、種類は予約した物のまま', () => {
+    const json = JSON.stringify({
+      name: 'kind-of-the-tick',
+      mcVersion: '26.3',
+      ticks: 10,
+      region: { from: [0, 0, 0], to: [1, 1, 0] },
+      blocks: [
+        { pos: [0, 0, 0], block: 'stone' },
+        { pos: [1, 0, 0], block: 'stone' },
+        { pos: [0, 1, 0], block: 'lever[face=floor,facing=north,powered=false]' },
+        { pos: [1, 1, 0], block: 'redstone_lamp[lit=false]' },
+      ],
+      inputs: [
+        { tick: 1, pos: [0, 1, 0], action: 'use' },
+        { tick: 3, pos: [0, 1, 0], action: 'use' },
+        { tick: 5, pos: [1, 1, 0], action: 'break' },
+      ],
+      expect: [
+        {
+          tick: 1,
+          changes: [
+            { pos: [0, 1, 0], block: 'lever[face=floor,facing=north,powered=true]' },
+            { pos: [1, 1, 0], block: 'redstone_lamp[lit=true]' },
+          ],
+        },
+        { tick: 3, changes: [{ pos: [0, 1, 0], block: 'lever[face=floor,facing=north,powered=false]' }] },
+        { tick: 5, changes: [{ pos: [1, 1, 0], block: 'air' }] },
+      ],
+    })
+    const at = (tick: number, delay: number) => {
+      return { tick, entries: [{ pos: [1, 1, 0], block: 'redstone_lamp', delay, priority: 0, order: 0 }] }
+    }
+    const { report, queue, orderTotal } = queueOf(json)
+    expect(passed(report), formatReport(report)).toBe(true)
+    expect(queue).toEqual([at(3, 4), at(4, 3), at(5, 2), at(6, 1)])
+    // 番号 1 は、重複で捨てられた予約が使ったので、列に出ない (V02 §3.6)。
+    expect(orderTotal).toBe(2)
   })
 })
 
