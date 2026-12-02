@@ -578,7 +578,7 @@ impl Fixture {
     ///
     /// `ticks` を超える tick・領域の外の place と break・高さか格子の枠の外の place は、読んだ時でなく、ここで盤面を進める前に断る
     /// (ticks → 領域 → 初めの盤面 → 高さと枠の順)。回す所で確かめるので、読んだ後に写しを変えた試験でも、
-    /// tick の繰り返しが届かない入力・期待・予約の列や、比べない所への入力を黙って残さない。golden と events もここを通る。
+    /// tick の繰り返しが届かない入力と期待や、比べない所への入力を黙って残さない。golden と events もここを通る。
     pub fn run(&self) -> Result<Report, String> {
         self.run_observed(|_, _| {})
     }
