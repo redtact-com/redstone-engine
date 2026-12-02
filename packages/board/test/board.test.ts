@@ -501,6 +501,7 @@ describe('見る (名前の一覧・全部切れか)', () => {
     expect(isAllOff(boardWith({ '1,1,0': DUST_LINE(1) }))).toBe(false)
     expect(isAllOff(boardWith({ '1,1,0': DUST_LINE(15) }))).toBe(false)
     expect(isAllOff(boardWith({ '2,1,0': LAMP(true) }))).toBe(false)
+    for (const s of ['redstone_block', 'minecraft:redstone_block']) expect(isAllOff(boardWith({ '1,1,0': s }))).toBe(false)
     expect(isAllOff(boardWith({ '2,1,0': 'minecraft:redstone_lamp[lit=true]' }))).toBe(false)
   })
 

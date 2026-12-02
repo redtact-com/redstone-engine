@@ -34,7 +34,9 @@ pub use rse_core::{
 #[cfg(feature = "diode")]
 use rse_blocks_diode::repeater;
 #[cfg(feature = "redstone")]
-use rse_blocks_redstone::{RedstoneRules, RedstoneState, attached, button, lamp, lever, wire};
+use rse_blocks_redstone::{
+    RedstoneRules, RedstoneState, attached, button, lamp, lever, redstone_block, wire,
+};
 use rse_core::{Level, Orientation, Rules};
 
 /// 配る版の世界。
@@ -72,14 +74,16 @@ impl Rules for Engine {
         moved: bool,
     ) {
         // 縦切りの 3 素子・ボタン・リピーターは、送り元・Orientation・「ピストンで動いたか」を読まない (V06 §4.11・V11 §4.1・V07 §4.6)。
+        // レッドストーンブロックは、NC に反応しない。
         let _ = (pos, src, ori, moved);
         match state.behavior() {
             Behavior::Inert => {}
             #[cfg(feature = "redstone")]
             Behavior::Wire => wire::neighbor_changed(lv, pos, state),
             // レバーとボタンは NC に反応しない。取り付けは SU で確かめる (V09 §4.1。ボタンも同じ親を使う)。
+            // レッドストーンブロックは、フックを 1 つも持たない。下のどの口でも何もしない (V08 §2.4・§4.3.2)。
             #[cfg(feature = "redstone")]
-            Behavior::Lever | Behavior::Button => {}
+            Behavior::Lever | Behavior::Button | Behavior::RedstoneBlock => {}
             #[cfg(feature = "redstone")]
             Behavior::Lamp => lamp::neighbor_changed(lv, pos, state),
             #[cfg(feature = "diode")]
@@ -96,7 +100,7 @@ impl Rules for Engine {
         other_pos: Pos,
         other: StateId,
     ) -> StateId {
-        // 運ばれた相手の状態 (積んだ時点の物。V04 §5.5) を使うのは、ダストとリピーターの下の腕だけ。
+        // 運ばれた相手の状態 (出した側が渡した物。V04 §5.5) を使うのは、ダストとリピーターの下の腕だけ。
         // - ダストの下 (支えの判定): 運ばれた状態で判定し、世界の今の真下は読まない (V06 §4.6)。
         // - ダストの水平と上: 自分で周りを読むので、運ばれた状態は判定に使わない (V06 §4.6・§4.7)。
         // - レバーとボタン: 運ばれた状態は使わず、世界の今の支えを読む (V09 §4.1)。
@@ -109,9 +113,9 @@ impl Rules for Engine {
             Behavior::Wire => wire::update_shape(lv, pos, state, dir, other),
             #[cfg(feature = "redstone")]
             Behavior::Lever | Behavior::Button => attached::update_shape(lv, pos, state, dir),
-            // ランプは形を持たない。受電は SU では決まらない (V11 §5.2)。
+            // ランプとレッドストーンブロックは形を持たない。ランプの受電は SU では決まらない (V11 §5.2)。
             #[cfg(feature = "redstone")]
-            Behavior::Lamp => state,
+            Behavior::Lamp | Behavior::RedstoneBlock => state,
             #[cfg(feature = "diode")]
             Behavior::Repeater => repeater::update_shape(lv, pos, state, dir, other),
             _ => {
@@ -135,7 +139,7 @@ impl Rules for Engine {
             #[cfg(feature = "redstone")]
             Behavior::Wire => wire::update_indirect_shapes(lv, pos, state, flags, left),
             #[cfg(feature = "redstone")]
-            Behavior::Lever | Behavior::Button | Behavior::Lamp => {}
+            Behavior::Lever | Behavior::Button | Behavior::Lamp | Behavior::RedstoneBlock => {}
             #[cfg(feature = "diode")]
             Behavior::Repeater => {}
             _ => lv.raise(Status::UNIMPLEMENTED),
@@ -148,9 +152,9 @@ impl Rules for Engine {
             Behavior::Inert => {}
             #[cfg(feature = "redstone")]
             Behavior::Wire => wire::on_place(lv, pos, state, old),
-            // レバー・ボタン・ランプは設置フックを持たない (V09 §4.1・§5・V11 §4.1)。
+            // レバー・ボタン・ランプ・レッドストーンブロックは設置フックを持たない (V09 §4.1・§5・V11 §4.1・V08 §4.3.2)。
             #[cfg(feature = "redstone")]
-            Behavior::Lever | Behavior::Button | Behavior::Lamp => {}
+            Behavior::Lever | Behavior::Button | Behavior::Lamp | Behavior::RedstoneBlock => {}
             // 古い状態を見ずに、いつも前方更新を出す (V07 §4.12)。
             #[cfg(feature = "diode")]
             Behavior::Repeater => repeater::on_place(lv, pos, state),
@@ -168,7 +172,7 @@ impl Rules for Engine {
             #[cfg(feature = "redstone")]
             Behavior::Lever | Behavior::Button => attached::on_remove(lv, pos, old, moved),
             #[cfg(feature = "redstone")]
-            Behavior::Lamp => {}
+            Behavior::Lamp | Behavior::RedstoneBlock => {}
             #[cfg(feature = "diode")]
             Behavior::Repeater => repeater::on_remove(lv, pos, old, moved),
             _ => lv.raise(Status::UNIMPLEMENTED),
@@ -179,9 +183,9 @@ impl Rules for Engine {
         let _ = pos;
         match state.behavior() {
             Behavior::Inert => {}
-            // ダストとレバーは予約 tick を使わない (V06 §3.3・V09 §4.1)。届いても何もしない。
+            // ダストとレバーとレッドストーンブロックは予約 tick を使わない (V06 §3.3・V09 §4.1・V08 §2.4)。届いても何もしない。
             #[cfg(feature = "redstone")]
-            Behavior::Wire | Behavior::Lever => {}
+            Behavior::Wire | Behavior::Lever | Behavior::RedstoneBlock => {}
             #[cfg(feature = "redstone")]
             Behavior::Lamp => lamp::scheduled_tick(lv, pos, state),
             // ボタンは、押した時に積んだ予約で戻る (V09 §4.2)。
@@ -197,9 +201,13 @@ impl Rules for Engine {
         let _ = (pos, a, b);
         match state.behavior() {
             Behavior::Inert => false,
-            // redstone の族の 4 素子はブロックイベントを使わない。
+            // redstone の族の 5 素子はブロックイベントを使わない。
             #[cfg(feature = "redstone")]
-            Behavior::Wire | Behavior::Lever | Behavior::Button | Behavior::Lamp => false,
+            Behavior::Wire
+            | Behavior::Lever
+            | Behavior::Button
+            | Behavior::Lamp
+            | Behavior::RedstoneBlock => false,
             // ダイオードはブロックイベントを出さない (V07 §4.17)。
             #[cfg(feature = "diode")]
             Behavior::Repeater => false,
@@ -222,7 +230,7 @@ impl Rules for Engine {
             #[cfg(feature = "redstone")]
             Behavior::Button => button::use_block(lv, pos, state),
             #[cfg(feature = "redstone")]
-            Behavior::Lamp => false,
+            Behavior::Lamp | Behavior::RedstoneBlock => false,
             // delay を回す (V07 §4.14)。
             #[cfg(feature = "diode")]
             Behavior::Repeater => repeater::use_block(lv, pos, state),
@@ -252,6 +260,9 @@ impl Rules for Engine {
             // ランプは、置く位置が受電していれば点いて置かれる (V11 §4.1)。
             #[cfg(feature = "redstone")]
             Behavior::Lamp => Placement::State(lamp::placement_state(lv, pos)),
+            // 状態が 1 つで、置く状態は既定のまま (V04 §4.13 の手順 4 の既定)。
+            #[cfg(feature = "redstone")]
+            Behavior::RedstoneBlock => Placement::State(requested),
             // リピーターは facing を要求のまま使い、locked はその場で読む。powered は偽 (V07 §4.13)。
             // delay は 1 のまま (仮置き。repeater の placement_state の注)。
             #[cfg(feature = "diode")]
@@ -269,9 +280,9 @@ impl Rules for Engine {
             Behavior::Wire => wire::can_survive(lv, pos),
             #[cfg(feature = "redstone")]
             Behavior::Lever | Behavior::Button => attached::can_survive(lv, pos, state),
-            // ランプも上書きしない。宙にも置ける (V11 §4.1)。
+            // ランプとレッドストーンブロックも上書きしない。宙にも置ける (V11 §4.1・V08 §4.3.1)。
             #[cfg(feature = "redstone")]
-            Behavior::Lamp => true,
+            Behavior::Lamp | Behavior::RedstoneBlock => true,
             // 真下の上面が RIGID (V07 §3.3)。
             #[cfg(feature = "diode")]
             Behavior::Repeater => rse_blocks_diode::can_survive(lv, pos),
@@ -286,9 +297,13 @@ impl Rules for Engine {
         match state.behavior() {
             // 材料は Block の既定 (空) のまま (V04 §4.13 の表)。
             Behavior::Inert => {}
-            // レバー・ボタン・ダスト・ランプも上書きしない (同じ表)。
+            // レバー・ボタン・ダスト・ランプ・レッドストーンブロックも上書きしない (同じ表)。
             #[cfg(feature = "redstone")]
-            Behavior::Wire | Behavior::Lever | Behavior::Button | Behavior::Lamp => {}
+            Behavior::Wire
+            | Behavior::Lever
+            | Behavior::Button
+            | Behavior::Lamp
+            | Behavior::RedstoneBlock => {}
             // 点くべきなら、1 gt の予約を積む (V07 §4.13 の手順 4)。
             #[cfg(feature = "diode")]
             Behavior::Repeater => repeater::set_placed_by(lv, pos, state),
@@ -304,6 +319,9 @@ impl Rules for Engine {
             Behavior::Wire => wire::signal(lv, pos, state, dir),
             #[cfg(feature = "redstone")]
             Behavior::Lever | Behavior::Button => attached::signal(state),
+            // 向きを見ずに 15 (V08 §4.3.1)。
+            #[cfg(feature = "redstone")]
+            Behavior::RedstoneBlock => redstone_block::signal(),
             #[cfg(feature = "diode")]
             Behavior::Repeater => repeater::signal(state, dir),
             // 材料・ランプは自分の信号を持たない。未実装の種類もここへ落ちる (冒頭の注)。
@@ -318,6 +336,9 @@ impl Rules for Engine {
             Behavior::Wire => wire::direct_signal(lv, pos, state, dir),
             #[cfg(feature = "redstone")]
             Behavior::Lever | Behavior::Button => attached::direct_signal(state, dir),
+            // 強い信号は出さない (V08 §4.3.1)。
+            #[cfg(feature = "redstone")]
+            Behavior::RedstoneBlock => redstone_block::direct_signal(),
             #[cfg(feature = "diode")]
             Behavior::Repeater => repeater::direct_signal(state, dir),
             _ => 0,
@@ -1095,6 +1116,311 @@ mod tests {
             assert_eq!(got, expect, "{here} {carried}");
         }
         assert!(world.take_status().is_ok());
+    }
+
+    // レッドストーンブロック (V08 §4.3): 13 の口 (NC・SU・間接・設置・撤去・予約 tick・イベント・使う・置いた時の状態・支え・置いた後・
+    // 弱い信号・強い信号) のどれも振り分けを通して動き、状態コードは 1 つも立たない。
+    #[cfg(feature = "redstone")]
+    #[test]
+    fn redstone_block_is_dispatched() {
+        let mut world = new_world(Config::default());
+        let spot = Pos::new(0, 5, 0);
+        let rb = block::REDSTONE_BLOCK.default_state();
+        let none = StateId::AIR;
+        // 宙に置ける。置いた後も壊した後も、予約は無い。
+        let place = Input::Place {
+            pos: spot,
+            state: rb,
+        };
+        assert_eq!(
+            world.input(InputSection::A, place),
+            InputOutcome {
+                accepted: true,
+                status: Status::OK
+            }
+        );
+        for dir in Dir::ALL {
+            assert_eq!(world.signal(spot, dir), 15);
+            assert_eq!(world.direct_signal(spot, dir), 0);
+            assert_eq!(world.control_input_signal(spot, dir, false), 15);
+            assert_eq!(world.control_input_signal(spot, dir, true), 0);
+        }
+        assert!(world.is_signal_source(rb) && !world.is_conductor(spot));
+        // 使う・NC・SU・予約 tick・イベントは何もしない。
+        let used = world.input(InputSection::A, Input::Use { pos: spot });
+        assert!(!used.accepted && used.status.is_ok());
+        world.neighbor_changed(spot, block::STONE, None);
+        let flags = UpdateFlags::ALL;
+        world.neighbor_shape_changed(Dir::Down, none, spot, spot.offset(Dir::Down), flags, 8);
+        Engine::on_place(&mut world, spot, rb, none, false);
+        Engine::on_remove(&mut world, spot, rb, false);
+        Engine::update_indirect_shapes(&mut world, spot, rb, flags, 8);
+        Engine::set_placed_by(&mut world, spot, rb);
+        assert!(!Engine::block_event(&mut world, spot, rb, 0, 0));
+        assert!(Engine::can_survive(&world, spot, rb));
+        assert_eq!(
+            Engine::placement_state(&world, spot, rb),
+            Placement::State(rb)
+        );
+        assert!(world.take_status().is_ok());
+        assert_eq!(world.sub_tick(), 0);
+        world.schedule_tick(
+            spot,
+            block::REDSTONE_BLOCK,
+            1,
+            rse_core::TickPriority::Normal,
+        );
+        assert!(world.tick().is_ok());
+        assert_eq!(world.get_state(spot), rb);
+        let broke = world.input(InputSection::A, Input::Break { pos: spot });
+        assert!(broke.accepted && broke.status.is_ok());
+    }
+
+    // 設置フックも撤去フックも無く、2 段送信は無い (V08 §4.3.2): 置いても壊しても、距離 2 の 18 マスへは NC が届かない。
+    // 距離 2 に、点いたまま受電していないランプを置く。NC が届けば消灯の予約を積む。6 隣の石は強充電されないので、受電もしない。
+    #[cfg(feature = "redstone")]
+    #[test]
+    fn redstone_block_updates_stop_at_the_six_neighbors() {
+        let spot = Pos::new(0, 5, 0);
+        let mut world = new_world(Config::default());
+        let mut far = Vec::new();
+        for a in Dir::ALL {
+            world.set_state_raw(spot.offset(a), block::STONE.default_state());
+            for b in Dir::ALL {
+                let pos = spot.offset(a).offset(b);
+                if pos != spot && !far.contains(&pos) {
+                    far.push(pos);
+                }
+            }
+        }
+        assert_eq!(far.len(), 18);
+        for pos in &far {
+            world.set_state_raw(*pos, parse("redstone_lamp[lit=true]"));
+        }
+        let state = block::REDSTONE_BLOCK.default_state();
+        for moved in [false, true] {
+            let place = Input::Place { pos: spot, state };
+            assert!(world.input(InputSection::A, place).accepted);
+            assert_eq!(world.sub_tick(), 0, "置く");
+            if moved {
+                assert!(world.remove_block(spot, true));
+            } else {
+                assert!(
+                    world
+                        .input(InputSection::A, Input::Break { pos: spot })
+                        .accepted
+                );
+            }
+            assert_eq!(world.sub_tick(), 0, "壊す (移動 {moved})");
+        }
+        assert!(world.take_status().is_ok());
+        // 見張りに歯があること: NC が 1 件届けば積む。
+        world.neighbor_changed(far[0], block::STONE, None);
+        assert_eq!(world.sub_tick(), 1);
+    }
+
+    // 信号と、置く入力の 2 つを除いた 9 つの口は、直に呼んでも何も出さない (V08 §4.3.2・§2.4)。族の Bench でなく、配る版の腕を見る。
+    // 移動の引数のある 3 つは真と偽の両方で呼ぶので、12 通り。ほかの引数 (NC の送り元・SU の相手・設置の前の状態・間接のフラグと
+    // 残り回数・イベントの 2 つの値) は、1 通りの中で回す。1 つごとに新しい世界で、予約順のカウンター・変化の列・待っているブロック
+    // イベントの数・状態コード・答えを見る。trace ありの組み立てでは、更新の記録が 1 件も増えないことも見る。盤面は 4 つ:
+    // (a) そのマスは空気。周り 24 マスが、点いたまま受電していないランプ (NC が届けば消灯を積む)。
+    // (b) そのマスは空気。6 隣が、そのマスに付いたレバー (SU が届けば支えを失って消える)。
+    // (c) そのマスは RB。6 隣が、消えたまま受電しているランプ (NC が届けばその場で点く)。
+    // (d) そのマスは空気。水平の 4 隣が、腕の無いコンパレーター (CU・NC・SU のどれが届いても UNIMPLEMENTED が立つ)。コンパレーターの
+    //     腕が入る時 (#45 の PR 11) に替える。
+    #[cfg(feature = "redstone")]
+    #[test]
+    fn redstone_block_hooks_send_nothing() {
+        let spot = Pos::new(0, 5, 0);
+        let (rb, none, flags) = (
+            block::REDSTONE_BLOCK.default_state(),
+            StateId::AIR,
+            UpdateFlags::ALL,
+        );
+        type Call<'a> = (&'a str, &'a dyn Fn(&mut World));
+        let kinds = || (0..rse_core::state::BLOCK_COUNT as u16).map(|b| BlockId(b).default_state());
+        let calls: [Call<'_>; 12] = [
+            ("設置", &|w| {
+                for old in kinds() {
+                    Engine::on_place(w, spot, rb, old, false);
+                }
+            }),
+            ("設置 (移動)", &|w| {
+                for old in kinds() {
+                    Engine::on_place(w, spot, rb, old, true);
+                }
+            }),
+            ("撤去", &|w| Engine::on_remove(w, spot, rb, false)),
+            ("撤去 (移動)", &|w| Engine::on_remove(w, spot, rb, true)),
+            ("置いた後", &|w| Engine::set_placed_by(w, spot, rb)),
+            ("間接", &|w| {
+                for (f, left) in [(3, 8), (10, 511), (2, 511), (2, 0)] {
+                    Engine::update_indirect_shapes(w, spot, rb, UpdateFlags(f), left);
+                }
+            }),
+            ("NC", &|w| {
+                for src in kinds() {
+                    Engine::neighbor_changed(w, spot, rb, src.block(), None, false);
+                }
+            }),
+            ("NC (移動)", &|w| {
+                for src in kinds() {
+                    Engine::neighbor_changed(w, spot, rb, src.block(), None, true);
+                }
+            }),
+            ("SU", &|w| {
+                for other in kinds() {
+                    for d in Dir::ALL {
+                        let same = Engine::update_shape(w, spot, rb, d, spot.offset(d), other);
+                        assert_eq!(same, rb);
+                    }
+                }
+            }),
+            ("予約", &|w| Engine::scheduled_tick(w, spot, rb)),
+            ("イベント", &|w| {
+                for (a, b) in [(0, 0), (1, 0), (0, 1)] {
+                    assert!(!Engine::block_event(w, spot, rb, a, b));
+                }
+            }),
+            ("使う", &|w| assert!(!Engine::use_block(w, spot, rb))),
+        ];
+        let board = |kind: usize| {
+            let mut world = new_world(Config::default());
+            if kind == 2 {
+                world.set_state_raw(spot, rb);
+            }
+            for a in Dir::ALL {
+                let near = spot.offset(a);
+                match kind {
+                    0 => {
+                        for pos in Dir::ALL.map(|b| near.offset(b)) {
+                            if pos != spot {
+                                world.set_state_raw(pos, parse("redstone_lamp[lit=true]"));
+                            }
+                        }
+                        world.set_state_raw(near, parse("redstone_lamp[lit=true]"));
+                    }
+                    1 => {
+                        let props = match a {
+                            Dir::Up => "face=floor,facing=east",
+                            Dir::Down => "face=ceiling,facing=east",
+                            Dir::North => "face=wall,facing=north",
+                            Dir::South => "face=wall,facing=south",
+                            Dir::West => "face=wall,facing=west",
+                            Dir::East => "face=wall,facing=east",
+                        };
+                        world.set_state_raw(near, parse(&format!("lever[{props}]")));
+                    }
+                    2 => {
+                        world.set_state_raw(near, parse("redstone_lamp[lit=false]"));
+                    }
+                    _ if Dir::HORIZONTAL.contains(&a) => {
+                        world.set_state_raw(near, block::COMPARATOR.default_state());
+                    }
+                    _ => {}
+                }
+            }
+            world.drain_changes();
+            world
+        };
+        for kind in 0..4 {
+            for (what, call) in calls {
+                let mut world = board(kind);
+                #[cfg(feature = "trace")]
+                world.take_trace();
+                call(&mut world);
+                #[cfg(feature = "trace")]
+                assert!(world.trace().is_empty(), "{kind} {what}");
+                assert_eq!(world.pending_block_events(), 0, "{kind} {what}");
+                assert_eq!(world.sub_tick(), 0, "{kind} {what}");
+                assert!(world.drain_changes().is_empty(), "{kind} {what}");
+                assert!(world.take_status().is_ok(), "{kind} {what}");
+            }
+        }
+        // 見張りに歯があること: (a) は NC 1 件で予約を積み、(b) は SU 1 件で消え、(c) は NC 1 件で点き、(d) は CU 1 件で UNIMPLEMENTED が立つ。
+        let near = spot.offset(Dir::East);
+        let mut world = board(0);
+        world.neighbor_changed(near, block::STONE, None);
+        assert_eq!(world.sub_tick(), 1);
+        let mut world = board(1);
+        world.neighbor_shape_changed(Dir::West, none, near, spot, flags, 8);
+        assert_eq!(world.drain_changes().len(), 1);
+        let mut world = board(2);
+        world.neighbor_changed(near, block::STONE, None);
+        assert_eq!(world.drain_changes().len(), 1);
+        let mut world = board(3);
+        world.update_neighbour_for_output_signal(spot, block::REDSTONE_BLOCK);
+        assert_eq!(world.take_status(), Status::UNIMPLEMENTED);
+    }
+
+    // 族を外した組み立て: レッドストーンブロックは状態表に行があるが、振る舞いの腕が無い。ダイオードの族があっても無くても、
+    // 置く・使う・NC・SU・予約 tick・壊すは UNIMPLEMENTED を返し、置く時は何も書かない。信号は 0。
+    // 信号源の印・非導体・ダイオード限定でない側面の 15 は、状態表と骨格だけで決まるので残る。
+    #[cfg(not(feature = "redstone"))]
+    #[test]
+    fn redstone_block_is_unimplemented_without_the_feature() {
+        let mut world = new_world(Config::default());
+        let unimplemented = InputOutcome {
+            accepted: false,
+            status: Status::UNIMPLEMENTED,
+        };
+        let spot = Pos::new(0, 5, 0);
+        let rb = block::REDSTONE_BLOCK.default_state();
+        let none = StateId::AIR;
+        let place = Input::Place {
+            pos: spot,
+            state: rb,
+        };
+        assert_eq!(world.input(InputSection::A, place), unimplemented);
+        assert_eq!(world.get_state(spot), none);
+        assert!(world.drain_changes().is_empty());
+        world.set_state_raw(spot, rb);
+        world.drain_changes();
+        assert!(world.take_status().is_ok());
+        for dir in Dir::ALL {
+            assert_eq!(world.signal(spot, dir), 0);
+            assert_eq!(world.direct_signal(spot, dir), 0);
+            assert_eq!(world.control_input_signal(spot, dir, false), 15);
+            assert_eq!(world.control_input_signal(spot, dir, true), 0);
+        }
+        assert!(world.is_signal_source(rb) && !world.is_conductor(spot));
+        assert!(world.take_status().is_ok());
+        let used = world.input(InputSection::A, Input::Use { pos: spot });
+        assert_eq!(used, unimplemented);
+        let flags = UpdateFlags::ALL;
+        let mut raised = |what: &str, call: &dyn Fn(&mut World)| {
+            call(&mut world);
+            assert_eq!(world.take_status(), Status::UNIMPLEMENTED, "{what}");
+        };
+        raised("NC", &|w| {
+            Engine::neighbor_changed(w, spot, rb, block::STONE, None, false);
+        });
+        raised("SU", &|w| {
+            assert_eq!(
+                Engine::update_shape(w, spot, rb, Dir::Down, spot.offset(Dir::Down), none),
+                rb
+            );
+        });
+        raised("間接", &|w| {
+            Engine::update_indirect_shapes(w, spot, rb, flags, 8)
+        });
+        raised("設置", &|w| Engine::on_place(w, spot, rb, none, false));
+        raised("撤去", &|w| Engine::on_remove(w, spot, rb, false));
+        raised("予約", &|w| Engine::scheduled_tick(w, spot, rb));
+        raised("イベント", &|w| {
+            assert!(!Engine::block_event(w, spot, rb, 0, 0));
+        });
+        raised("使う", &|w| assert!(!Engine::use_block(w, spot, rb)));
+        raised("置いた後", &|w| Engine::set_placed_by(w, spot, rb));
+        assert_eq!(
+            Engine::placement_state(&world, spot, rb),
+            Placement::Unimplemented
+        );
+        assert!(!Engine::can_survive(&world, spot, rb));
+        let broke = world.input(InputSection::A, Input::Break { pos: spot });
+        assert!(broke.accepted);
+        assert_eq!(broke.status, Status::UNIMPLEMENTED);
+        assert_eq!(world.get_state(spot), none);
     }
 
     // 材料 (石・空気) は、どちらの組み立てでも何も立てない。
