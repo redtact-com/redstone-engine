@@ -52,5 +52,6 @@
   読んだ顔ぶれがこの表の 1 列目と同じかも確かめる。手で回す時は `cargo run -p rse-cli -- fixture conformance/fixtures/*.json`。
 - ここの全部を、wasm でも回す (packages/engine-js/test/fixture.test.ts。`npm test` で回る)。数え方と断り方は native の実行器と同じで、
   実際の盤面は変化の列 (rse_changes) だけで直した写しを比べる。native の実行器に全部を渡し、報告の文 (合わない時の全文と、断る時の文も) が同じになることも確かめる。
+  毎 tick の状態の要約も、golden (conformance/golden.tsv) の state 列と比べる。fixture を足したら、表の 1 行と golden write。
 - 1.21.1 で撮った fixture の、同じ tick の入力は、`inputs` に書いてある並びのまま適用する (redstone-sim の docs/vanilla の V01 §2.4)。
 - fixture を足す時は、この表に 1 行足す (書き忘れると、native と wasm の試験が落ちる)。

@@ -70,7 +70,8 @@ fn pos_key(pos: Pos) -> PosKey {
 }
 
 /// キューの鍵。発火 tick → 優先度 → 予約順 (V02 §2.4)。
-/// 残りの成分は予約の中身を運ぶだけで、順には効かない (1 つの入れ物の中で予約順は重ならない)。
+/// 残りの成分は予約の中身を運ぶだけで、走る順には効かない (1 つの入れ物の中で予約順は重ならない)。
+/// 同点 (読み込んだ予約でだけ起きる。V02 §5.5) の時の [`LevelTicks::scheduled`] の並びでは効く。
 type QueueItem<K> = Reverse<(i64, TickPriority, i64, PosKey, K)>;
 
 /// 集める段の候補。チャンクの先頭の (優先度, 予約順) と、チャンクの座標。
@@ -171,24 +172,25 @@ impl<K: Copy + Ord> LevelTicks<K> {
     }
 
     /// 入れ物にある予約の全部を、キューの鍵の順 (発火 tick・優先度・予約順。1 つの入れ物から取り出す順。V02 §2.4) で返す。
-    /// 予約順は世界の中で重ならないので、並びは中身だけで決まる。今 tick 分の列は含まない (tick の境目では空。V02 §4.4)。
-    /// 読むだけで、挙動には使わない (状態の要約が読む)。
+    /// 並びは中身だけで決まる: 同点の予約 (読み込んだ物でだけ起きる。V02 §5.5) も、鍵の残りの成分で決まり、積んだ順や入れ物の
+    /// 内部の並びに依らない。期限切れがあると、走る順 (V02 §5.4) とは限らない。今 tick 分の列は含まない (tick の境目では空。V02 §4.4)。
+    /// 読むだけで、挙動には使わない (状態の要約と、窓口の予約の一覧が読む)。入れ物の写しから 1 件ずつ取り出すので、整列のコードが要らない。
     pub fn scheduled(&self) -> Vec<ScheduledTick<K>> {
-        let mut out: Vec<ScheduledTick<K>> = self
+        let mut all: BinaryHeap<QueueItem<K>> = self
             .chunks
             .values()
-            .flat_map(|c| c.queue.iter())
-            .map(
-                |Reverse((trigger, priority, sub, key, kind))| ScheduledTick {
-                    kind: *kind,
-                    pos: Pos::new(key.0, key.1, key.2),
-                    trigger: *trigger,
-                    priority: *priority,
-                    sub: *sub,
-                },
-            )
+            .flat_map(|c| c.queue.iter().copied())
             .collect();
-        out.sort_by_key(|t| (t.trigger, t.priority, t.sub));
+        let mut out = Vec::with_capacity(all.len());
+        while let Some(Reverse((trigger, priority, sub, key, kind))) = all.pop() {
+            out.push(ScheduledTick {
+                kind,
+                pos: Pos::new(key.0, key.1, key.2),
+                trigger,
+                priority,
+                sub,
+            });
+        }
         out
     }
 
@@ -856,6 +858,30 @@ mod tests {
         }
         assert_eq!(ticks.collect(1, 65_536), Status::LOADED_ORDER_TIE);
         assert_eq!(ticks.run_now.len(), 2);
+    }
+
+    // 読み出し (scheduled) の並びは中身だけで決まる。鍵が同じ予約 (読み込んだ物でだけ起きる) も、積んだ順に依らない。
+    #[test]
+    fn listing_order_depends_on_the_contents_only() {
+        let at = |x: i32| ScheduledTick {
+            kind: LAMP,
+            pos: Pos::new(x, 0, 0),
+            trigger: 1,
+            priority: Normal,
+            sub: -1,
+        };
+        let listed = |xs: &[i32]| {
+            let mut ticks: LevelTicks<BlockId> = LevelTicks::new();
+            for x in xs {
+                assert!(ticks.schedule(at(*x)));
+            }
+            ticks.scheduled()
+        };
+        let first = listed(&[0, 3, 16, -1, 5]);
+        assert_eq!(first.len(), 5);
+        for xs in [[5, -1, 16, 3, 0], [3, 5, 0, 16, -1], [16, 0, -1, 5, 3]] {
+            assert_eq!(listed(&xs), first, "{xs:?}");
+        }
     }
 
     // 同点でない時は立たない。

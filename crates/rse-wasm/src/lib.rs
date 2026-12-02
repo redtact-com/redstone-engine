@@ -14,10 +14,13 @@
 //! | `rse_input` | tick の外の入力を 1 件入れる (使う・置く・壊す。区間の印つき。19 §4.1) |
 //! | `rse_changes` | 前に取り出した後の正味の変化を、マスの記録の列で返す (19 §3.8) |
 //! | `rse_game_time` | 世界のゲーム時刻 (L5 で進む時計。V01 §2.3) を返す (版 2 で足した) |
+//! | `rse_scheduled_ticks` | 残っている予約の全部を、予約の記録の列 ([`TickRec`]) で返す (版 3 で足した) |
+//! | `rse_state_summary` | 状態の要約 (rse-core の `Level::state_summary`) の値を書く (版 3 で足した) |
 //!
 //! 決まり:
 //! - JS が書いてよい所は作業領域だけにする。ポインタの引数は、作業領域の内でなければ
-//!   [`status::ARGUMENT`] を返し、何も読み書きしない。JS の誤りでエンジンの値を壊さない。
+//!   [`status::ARGUMENT`] を返し (番地を返す `rse_changes` と `rse_scheduled_ticks` は null を返し)、何も読み書きしない。
+//!   JS の誤りでエンジンの値を壊さない。
 //! - エラーは状態コード (ビットの集合) で返し、黙って捨てない。下の 16 ビットはエンジンの状態コード
 //!   (rse-core の `Status`)、上の 16 ビットは窓口の状態コード ([`status`])。文は JS 側の表で引く。
 //! - unsafe のブロックは scratch.rs だけに置く (作業領域の読み書き)。exports.rs は
@@ -30,6 +33,9 @@
     clippy::undocumented_unsafe_blocks,
     clippy::multiple_unsafe_ops_per_block
 )]
+
+use rse_engine::rse_core::state::BlockId;
+use rse_engine::rse_core::ticks::ScheduledTick;
 
 mod exports;
 mod registry;
@@ -53,7 +59,8 @@ const _: () = assert!(
 ///
 /// - 1: 19 §2.5 の 7 関数と作業領域 (#9)。
 /// - 2: 置く・壊すの入力 (`input_kind` の 2 と 3) と、時計を読む `rse_game_time` (#13)。
-pub const ABI_VERSION: u32 = 2;
+/// - 3: 世界を読むだけの `rse_scheduled_ticks` (予約の一覧) と `rse_state_summary` (状態の要約) (#58)。
+pub const ABI_VERSION: u32 = 3;
 
 /// マスの記録 (16 バイト)。読み込みの列 (`rse_load`) と変化の列 (`rse_changes`) で同じ形を使う。
 ///
@@ -70,6 +77,59 @@ pub struct CellRec {
 
 const _: () = assert!(core::mem::size_of::<CellRec>() == 16);
 const _: () = assert!(core::mem::align_of::<CellRec>() == 4);
+
+/// 予約の記録 (36 バイト)。予約の一覧 (`rse_scheduled_ticks`) の 1 件で、予約 1 件 (V02 §3.1) が持つ物をそのまま運ぶ。
+///
+/// 9 つとも 32 ビットの整数で、詰め物は無い。JS は `Int32Array` の窓で 9 つずつ読む。64 ビットの 2 つは、下の 32 ビット (符号なし) と
+/// 上の 32 ビット (符号つき) に割る (i64 の欄にすると 8 バイト揃えになり、窓がもう 1 つ要る)。
+///
+/// - `block`: 予約した種類。そのブロックの既定の StateId で渡す (境界を越える番号を StateId だけにする)。今そこにあるブロックとは限らない
+///   (V02 §5.3・§5.6)。
+/// - `priority`: 優先度の値 (−3〜3。V02 §3.2)。
+/// - `trigger`: 発火するゲーム時刻 (絶対)。残り遅延にしないので、期限切れ (V02 §5.4) もそのまま見える。
+/// - `order`: 予約順の番号 (V02 §3.6)。
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct TickRec {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub block: u32,
+    pub priority: i32,
+    pub trigger_lo: u32,
+    pub trigger_hi: i32,
+    pub order_lo: u32,
+    pub order_hi: i32,
+}
+
+impl TickRec {
+    /// 予約 1 件を記録に詰める。
+    pub(crate) fn of(tick: &ScheduledTick<BlockId>) -> TickRec {
+        TickRec {
+            x: tick.pos.x,
+            y: tick.pos.y,
+            z: tick.pos.z,
+            block: tick.kind.default_state().0 as u32,
+            priority: tick.priority as i32,
+            trigger_lo: tick.trigger as u32,
+            trigger_hi: (tick.trigger >> 32) as i32,
+            order_lo: tick.sub as u32,
+            order_hi: (tick.sub >> 32) as i32,
+        }
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<TickRec>() == 36);
+const _: () = assert!(core::mem::align_of::<TickRec>() == 4);
+// 欄の位置も境界を越えるので固定する (入れ替えると組めない)。
+const _: () = {
+    use core::mem::offset_of;
+    assert!(offset_of!(TickRec, x) == 0 && offset_of!(TickRec, y) == 4);
+    assert!(offset_of!(TickRec, z) == 8 && offset_of!(TickRec, block) == 12);
+    assert!(offset_of!(TickRec, priority) == 16);
+    assert!(offset_of!(TickRec, trigger_lo) == 20 && offset_of!(TickRec, trigger_hi) == 24);
+    assert!(offset_of!(TickRec, order_lo) == 28 && offset_of!(TickRec, order_hi) == 32);
+};
 
 /// 窓口の状態コード (上の 16 ビット)。エンジンの状態コード (下の 16 ビット) とは重ならない。
 pub mod status {
