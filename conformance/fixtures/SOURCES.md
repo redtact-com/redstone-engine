@@ -38,7 +38,7 @@
 
 ## 決まり
 
-- **expect と、place の block (26.3 の記録) を、エンジンに合わせて書き換えない**。合わない時は、エンジンかメモ (redstone-sim の docs/vanilla) を疑う (docs/architecture.md §6)。
+- **expect・queue・orderTotal と、place の block (26.3 の記録) を、エンジンに合わせて書き換えない**。合わない時は、エンジンかメモ (redstone-sim の docs/vanilla) を疑う (docs/architecture.md §6)。
 - 形式は redstone-sim の tools/mc-harness/README.md のとおり。`expect` は変化のあった tick の差分で、tick 0 から `ticks` までを撮ってある。
   規約は「state[t] は tick t の全相の後、tick t の入力の直後」(同じ README の「tick 規約」)。
   初めの盤面は tick −1 の状態で、tick 0 は「tick を進めずに tick 0 の入力を入れた直後」である
@@ -48,11 +48,12 @@
 - 読む入力は use・place・break。place は `{tick, pos, action: "place", block}` (pos は置いた先のマス、block は 26.3 で置いた直後に読み直した状態)、
   break は `{tick, pos, action: "break"}` で、クリエイティブの偽プレイヤーで壊した記録である (redstone-sim の docs/vanilla の V04 §8 と redstone-sim#458)。撮る側の欄 (hand) と、断られた place は書かない。
   place の block は期待で、エンジンには名前と face・facing だけを渡し、置いた後のマスを全部の値で比べる (docs/architecture.md §6)。
+- queue (予約の列) と orderTotal (番号の合計) は 1 組。形の正は redstone-sim#461 の conformance/26.3/README.md「予約の列」。書いてなければ、予約を比べない。
 - startGameTime (撮った時の tick 0 の gameTime。書いてなくてもよい) は、0 以上 2^53 − 1 以下の整数の字面であることだけを確かめて、持つだけ。時計は 0 から始まり、比べ方は変わらない。
 - skipUntil と skipReason は読む。skipUntil は redstone-sim の TS の CI でその fixture を it.skip にする印で、skipReason はその理由の文である
   (単独では飛ばない)。どちらも実機の正解ではなく、比べ方は変えない (tick 0 から `ticks` までの毎回、領域の全マス。合わなければ合わないと出す)。
   文字列であることだけを確かめる。dust-block-repeater の skipReason は、skipUntil を外した後に残った、前の TS の不一致の記録である。
-- 数は整数の字面だけを読む (`8.0`・`-0`・`1e1` は断る)。`ticks` を超える tick の入力と期待も、読み飛ばさずに断る。
+- 数は整数の字面だけを読む (`8.0`・`-0`・`1e1` は断る)。`ticks` を超える tick の入力・期待・予約の列も、読み飛ばさずに断る。
 - 実行器 (crates/rse-cli の fixture) は、毎 tick、`region` の全マスの blockstate の文字列を比べる。`cargo test -p rse-cli` が、このフォルダの全部 (`*.json`) を試験の時に読んで回し、
   読んだ顔ぶれがこの表の 1 列目と同じかも確かめる。手で回す時は `cargo run -p rse-cli -- fixture conformance/fixtures/*.json`。
 - ここの全部を、wasm でも回す (packages/engine-js/test/fixture.test.ts。`npm test` で回る)。数え方と断り方は native の実行器と同じで、
@@ -60,3 +61,5 @@
   毎 tick の状態の要約も、golden (conformance/golden.tsv) の state 列と比べる。fixture を足したら、表の 1 行と golden write。
 - 1.21.1 で撮った fixture の、同じ tick の入力は、`inputs` に書いてある並びのまま適用する (redstone-sim の docs/vanilla の V01 §2.4)。
 - fixture を足す時は、この表に 1 行足す (書き忘れると、native と wasm の試験が落ちる)。
+- 26.3 の物は、redstone-sim の conformance/26.3/README.md の表で「合否に使える」物だけを、`git show` で取り出した字のまま写す (queue と orderTotal も 1 字も変えず、整形し直さない)。
+  判定はここに写さない (向こうの表が正)。撮り直した物 (queue を足した物も) は、commit と blob の列を書き換える。

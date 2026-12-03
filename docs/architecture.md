@@ -229,7 +229,7 @@ rse-java → rse-core → rse-blocks-*  ┐
 - Node は 22 の 22.12 以上・24・26 以上が要る (ルートの engines。vitest 5 の engines と同じ範囲で、Vite 8 の `^20.19.0 || >=22.12.0` はこれを全部含む。#23)。
 - vite はルートの 1 つにまとめ、vitest と apps/web が同じ物を使う (試験の変換と束の vite を食い違わせない。#23)。
   ルートと apps/web の devDependencies の両方に同じ版を書くので、上げる時は一緒に上げる。分かれても `npm ls --all` は通り、tools/browser-typecheck.test.ts の (a) が落とす。
-- fixture は毎 tick、領域の全ブロックの blockstate の文字列を期待と比べる。fixture の expect と、place の block (26.3 の記録) を、エンジンに合わせて書き換えない。
+- fixture は毎 tick、領域の全ブロックの blockstate の文字列を期待と比べる。queue を持つ fixture は、予約の列と番号の合計も比べる。fixture の expect・queue・orderTotal と、place の block (26.3 の記録) を、エンジンに合わせて書き換えない。
 - 実行器が読む入力は use・place・break で、どれも区間 A。同じ tick の中は書いてある順に当てる。setblock・strict・範囲ほかの入力と、
   撮る側の欄 (hand) は断る。形は `{tick, pos, action: "place", block}` と `{tick, pos, action: "break"}` (V04 §8 と redstone-sim#458)。
   - place の block は 26.3 の記録 (置いた直後に読み直した状態)。エンジンに渡すのは名前と face・facing だけにし、置いた後のマスを block と
@@ -245,6 +245,10 @@ rse-java → rse-core → rse-blocks-*  ┐
   - 断る順は、2 つの実行器で同じ: `ticks` を超える tick → 領域の外の入力 → 初めの盤面 (置けないマス → 点いたコンパレーター) →
     place の高さと枠。
   - startGameTime (撮った時の tick 0 の gameTime) は持つだけで、時計は 0 から始まる。
+  - queue (予約の列) と orderTotal (番号の合計) は 1 組で、形の正は redstone-sim#461 の conformance/26.3/README.md「予約の列」。書いてなければ比べない。
+    毎 tick、expect と同じ境目に、世界に残っている予約の全部 (領域の外も) を、鍵 (位置, 種類) の集合で比べる (残り遅延・優先度・番号)。書いていない tick は 0 件。
+    番号は、両側とも初めて空でなくなった列の最小の番号を引く (世界の側のその番号は、回し始めのカウンターでもある)。番号の合計は、回し終えと回し始めのカウンターの差。
+    負の tick・流体の予約・表に無い種類・鍵か tick の重なり・片方だけの欄は、読む所で断る。世界の側の鍵の重なり (V02 §4.2) は、畳まずに合わないとする。
 - golden (conformance/golden.tsv) は、全 fixture の毎 tick の順序の指紋 (事象の列のハッシュと種類ごとの件数) と状態の要約 (全状態。マス・時刻と予約順のカウンター・
   設定・予約 tick の中身・ブロックイベントの列・BE。中身と並びは crates/rse-core/src/summary.rs の冒頭) を、1 つのファイルに持つ
   (fixture ごとに分けない。1 本 30 ファイルの決まりのため)。事象の選び方・区間の印・ハッシュの作り方は crates/rse-core/src/trace.rs の冒頭にある。
@@ -253,7 +257,7 @@ rse-java → rse-core → rse-blocks-*  ┐
   - 事象の列には、積んだ予約 (`sched`。重複で捨てた物も) が、積んだ瞬間の位置に並ぶ。`be` は BE の tick の席で、出す所はまだ無い (いつも 0)。
   - sched・order の列は自分の記録で、26.3 とは比べない。予約で 26.3 と比べるのは、queue と orderTotal を持つ fixture の、tick の境目の
     予約の列 (残り遅延・優先度・番号の差) と、番号の合計 (エンジンでは、fixture 1 本の sched の合計と同じ) だけである (redstone-sim#461)。
-    2 つの欄を読むのは段 3 (#45) の PR 8 の実行器からで、それより前の実行器は断る。A1 は、queue つきの写しに替わった物から。
+    2 つの欄は、実行器 2 つが読む (書いてなければ比べない)。A1 は、queue つきの写しに替わった物から。
     連鎖のどこで積んだか (order) は、どちらにも出ない。
   - 状態の要約の書き手は rse-core の summary (`Level::state_summary`) で、trace の feature に依らない。世界の空気でないマスの全部を
     y・z・x の順に回る。世界を読むだけで、変化の列も動かさない。BE の節は末尾にあり、BE の表を y・z・x の順に回る
