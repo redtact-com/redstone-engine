@@ -31,7 +31,7 @@
 | `rse_world_new()` | — | ハンドル。席が尽きたら 0 | — |
 | `rse_world_free(h)` | ハンドル | 状態コード | HANDLE (無い・2 回目) |
 | `rse_resolve(ptr, len, out)` | UTF-8 の名前の番地と長さ・結果の番地 | 状態コード。成功なら `out` に StateId を u32 で書く | ARGUMENT・UNKNOWN_BLOCK・UNKNOWN_PROPERTY・UNKNOWN_VALUE・SYNTAX |
-| `rse_load(h, recs, n, mode)` | ハンドル・マスの記録の番地と件数・読み込みの型 | 状態コード | HANDLE・ARGUMENT・OUT_OF_WORLD・UNIMPLEMENTED (REBUILD) |
+| `rse_load(h, recs, n, mode)` | ハンドル・マスの記録の番地と件数・読み込みの型 | 状態コード | HANDLE・ARGUMENT・OUT_OF_WORLD・UNIMPLEMENTED (REBUILD と、SETTLED で BE の値が決められないマスがある時) |
 | `rse_step(h, n)` | ハンドル・tick の数 | その間に立ったエンジンの状態コード | HANDLE・エンジンの全部 |
 | `rse_input(h, kind, section, x, y, z, arg)` | ハンドル・入力の種類・区間の印・座標・種類ごとの値 | 連鎖を回し切った後の状態コード | HANDLE・ARGUMENT・OUT_OF_WORLD (置く)・エンジンの全部 |
 | `rse_changes(h, len_out)` | ハンドル・件数の番地 | 変化の列 (マスの記録) の先頭の番地。失敗したら 0 | (0 を返す時は HANDLE か、`len_out` が作業領域の外) |
@@ -52,6 +52,13 @@
 - `rse_load` は、StateId が表の外 (ARGUMENT) か、高さの外・格子の枠の外 (OUT_OF_WORLD) のマスがあれば、**1 つも置かない**。
   格子の枠は、置く前に rse-core (`Level::can_set_all_raw`) で、今の格子と列の座標を合わせた箱が 1 辺 256 セクションに収まるかを確かめる
   (空気のマスは格子を広げないので数えない)。断った読み込みは、マスの状態も、格子の広がりもセクションも残さない。置いたマスは変化の列に載る。
+  - SETTLED でも、BE の値が決められないマスがあれば、UNIMPLEMENTED を返して **1 つも置かない** (#60)。今の表で当たるのは、
+    点いたコンパレーターだけである (値を運ぶ欄がまだ無い。理由は docs/architecture.md §6)。
+    - 断るのは、その件を書く時点の状態と違う時だけ。同じ状態の上に書く件は断らないので、同じ盤面の読み直しは何も動かさない
+      (状態コード 0・変化 0 件)。「書く時点の状態」は、列の前に同じ位置の件があればその最後の状態、無ければ今の世界である。
+    - 確かめの順は ARGUMENT → OUT_OF_WORLD → UNIMPLEMENTED。この UNIMPLEMENTED は返すだけで、世界には残らない。
+    - エンジンの状態コードなので、engine-js の `load` は投げずに値で返す。呼び手は返り値を見ること。
+    - 点いていないコンパレーターは、値 0 の BE と一緒に入る。BE の出し入れは変化の列に載らない。
 - `rse_input`: 区間の印は順を変えない (呼んだ順に適用する)。受け付けたか (accepted) は返さない。変わったマスは変化の列で分かる。
   fixture の実行器は、place の前後で変化の列を読み切り、そのマスが変わったかを見る。変わらないのは、断られた時と、置いた物がその入力の連鎖で消えた時である。
   種類ごとの断りは下の表のとおり。

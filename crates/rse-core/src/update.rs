@@ -934,7 +934,6 @@ mod tests {
 
     // 積んだ時点の状態で呼ぶ (V04 §4.8・§5.6)。1 つの NC の中で CU を積み、その後に受け手を別の状態・石・空気に替えても、
     // 積んだ時の状態で届く (壊されていても呼ばれる)。CU は、その NC が戻った後に走る。
-    // コンパレーターを書くので、BE の席が UNIMPLEMENTED を立てる。状態コードは見ない。
     #[test]
     fn cu_carries_the_state_at_the_time_it_was_queued() {
         let queued = StateId::parse("comparator[facing=east,mode=subtract,powered=true]").unwrap();
@@ -976,7 +975,7 @@ mod tests {
     // - 最外: 1 件を積むたびに連鎖を回し切る (V04 §4.3 の手順 6・§4.4)。ある方向の受け手の中で次の方向の隣か先が替わると、
     //   次の方向は、替わった後の世界で決まる。
     // - 入れ子: 積むだけで走らないので、4 方向とも、替わる前の世界で決まる。
-    // 続く 2 方向の 3 組で見る。コンパレーターを書くので、BE の席が UNIMPLEMENTED を立てる。状態コードは見ない。
+    // 続く 2 方向の 3 組で見る。
     #[test]
     fn cu_finishes_each_side_before_reading_the_next() {
         let (old, other) = (

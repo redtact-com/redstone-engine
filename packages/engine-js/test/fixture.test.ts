@@ -530,6 +530,46 @@ function queueOf(json: string): { report: Report; queue: { tick: number; entries
 
 // 窓口の版 3 の 2 つの口 (状態の要約・予約の一覧) を、golden と 26.3 の記録に合わせる (#58)。
 describe('状態の要約と予約の一覧', () => {
+  // settled で読んだ点いていないコンパレーター (値 0 の BE が入る) の要約も、native と同じ。今の fixture には BE を持つブロックが
+  // 無く、下の golden の比べには BE の節が出ないので、wasm の毎 tick の値で golden の形の表を作り、native の `golden check`
+  // (trace なし = 状態の要約の列だけを比べる) に渡す。1 行の値を変えた表は、native がその tick を言って断る。
+  it('点いていないコンパレーターを読んだ世界の毎 tick の要約が、native と同じ', () => {
+    const name = 'be-summary'
+    const board = {
+      to: '1,1,0',
+      ticks: 4,
+      list: [['0,0,0', 'stone'], ['1,0,0', 'stone'], ['0,1,0', UNLIT_CMP], ['1,1,0', 'comparator[facing=west,mode=subtract,powered=false]']],
+    } satisfies Board
+    const [, json] = passes(name, board, 'tick 0〜4・20 マス')
+    const states: string[] = []
+    const report = runFixture(parseFixture(json, engine), engine, undefined, (_tick, world) => states.push(world.stateSummary()))
+    expect(formatReport(report)).toBe(`${name}: 一致 (tick 0〜4・20 マス)`)
+    expect(states).toHaveLength(5)
+    for (const state of states) expect(state).toMatch(/^[0-9a-f]{16}$/)
+    // 時刻が要約に入るので、tick ごとに値が違う。
+    expect(new Set(states).size).toBe(5)
+
+    const head = readFileSync(join(root, 'conformance', 'golden.tsv'), 'utf-8').split('\n').find(l => l.startsWith('fixture\t'))!
+    const columns = head.split('\t')
+    const table = (rows: readonly string[]) => {
+      const lines = rows.map((state, tick) => columns.map(c => (c === 'fixture' ? name : c === 't' ? `${tick}` : c === 'state' ? state : '0')).join('\t'))
+      return [head, ...lines, ''].join('\n')
+    }
+    const check = (file: string, rows: readonly string[]) => {
+      const golden = join(work, file)
+      writeFileSync(golden, table(rows))
+      const args = ['run', '-q', '-p', 'rse-cli', '--', 'golden', 'check', golden, ...writeCases([[name, json]])]
+      return spawnSync('cargo', args, { cwd: root, encoding: 'utf-8' })
+    }
+    const same = check('be-summary.tsv', states)
+    expect([same.status, same.stderr]).toEqual([0, ''])
+    expect(same.stdout).toContain('一致 (1 本・5 tick・')
+    const flipped = states.with(3, states[3].replace(/.$/, c => (c === '0' ? '1' : '0')))
+    const differs = check('be-summary-flipped.tsv', flipped)
+    expect(differs.status).toBe(1)
+    expect(differs.stderr).toContain(`${name}: tick 3 (golden の 5 行目) の状態の要約が違う: golden ${flipped[3]} / 実際 ${states[3]}`)
+  })
+
   // 19 §7.1 の層 6 (native と wasm)。盤面の比べだけでは見えない差 (予約の優先度・番号・期限) も、要約には出る。
   it('全 fixture の毎 tick の要約が、golden の state 列と同じ', () => {
     const want = goldenStates()
@@ -733,6 +773,8 @@ interface Board {
   to?: string
   from?: string
   blocks?: Cells
+  /** blocks を、並びのまま書く時 (同じマスを 2 度書く列。`blocks` より先に見る) */
+  list?: [pos: string, block: string][]
   inputs?: Item[]
   expect?: Item[]
   /** 最上位に足す欄 (skipReason ほか) */
@@ -746,7 +788,7 @@ function board(name: string, b: Board = {}): string {
     mcVersion: b.version ?? '26.3',
     ticks: b.ticks ?? 0,
     region: { from: posOf(b.from ?? '0,0,0'), to: posOf(b.to ?? '2,1,1') },
-    blocks: cellsOf(b.blocks ?? ON_FLOOR),
+    blocks: b.list?.map(([pos, block]) => ({ pos: posOf(pos), block })) ?? cellsOf(b.blocks ?? ON_FLOOR),
     inputs: b.inputs ?? [],
     expect: b.expect ?? [],
   })
@@ -1118,6 +1160,53 @@ function keyCases(): Case[] {
   ]
 }
 
+const LIT_CMP = 'comparator[facing=north,mode=compare,powered=true]'
+const UNLIT_CMP = 'comparator[facing=north,mode=compare,powered=false]'
+const unloadable = (pos: string) => `(${posOf(pos).join(', ')}) の点いたコンパレーターを読み込めない (BE の値を運ぶ欄がまだ無い)`
+const unplaceable = (pos: string) => `(${posOf(pos).join(', ')}) に置けない (高さか格子の枠の外)`
+
+// 初めの盤面の点いたコンパレーターは、盤面を進める前に断る。点いていない物は読み込めて、動かない。
+// 断りの順は「ticks → 領域 → 初めの盤面 (置けないマス → 点いたコンパレーター) → place の高さと枠」
+// (native の lit_comparator_in_blocks_is_refused_before_running・unplaceable_cell_is_reported_before_the_lit_comparator と同じ写し)。
+function beCases(): Case[] {
+  const small = { to: '0,1,0' }
+  const lit: [string, string] = ['0,1,0', LIT_CMP]
+  const of = (name: string, list: [string, string][], text: string, rest: Board = {}): Case =>
+    refuses(name, { ...small, ticks: 1, ...rest, list }, text)
+  const states = ['north', 'south', 'west', 'east'].flatMap(facing =>
+    ['compare', 'subtract'].map(mode => `comparator[facing=${facing},mode=${mode},powered=true]`),
+  )
+  return [
+    of('be-lit', [['0,0,0', 'stone'], lit], unloadable('0,1,0')),
+    ...states.map((state, i) => of(`be-lit-${i}`, [['0,0,0', 'stone'], ['0,1,0', state]], unloadable('0,1,0'))),
+    of('be-two', [['0,0,0', 'stone'], ['0,1,0', UNLIT_CMP], ['0,5,-3', LIT_CMP], lit], unloadable('0,5,-3')),
+    passes(
+      'be-unlit',
+      { ...small, ticks: 8, list: [['0,0,0', 'stone'], ['0,1,0', UNLIT_CMP]] },
+      'tick 0〜8・18 マス',
+    ),
+    // 置けないマスが先 (空気でも、高さの外は置けない)。2 つあれば、書いてある先の方。
+    of('be-air-high', [['0,400,0', 'air']], unplaceable('0,400,0')),
+    of('be-lit-air-high', [lit, ['0,400,0', 'air']], unplaceable('0,400,0')),
+    of('be-air-low-lit', [['0,-65,0', 'air'], lit], unplaceable('0,-65,0')),
+    of('be-lit-two-high', [lit, ['0,400,0', 'stone'], ['0,-65,0', 'stone']], unplaceable('0,400,0')),
+    // ticks と領域が先。初めの盤面は、place の高さと枠より先。領域の外の blocks にある点いた物も断る。
+    of('be-ticks', [lit], 'inputs の tick 5 が ticks (1) を超える', { inputs: [act(5, '0,0,0', 'use')] }),
+    of('be-region', [lit], outside('break', '3,0,0'), { inputs: [act(0, '3,0,0', 'break')] }),
+    of('be-room', [lit], unloadable('0,1,0'), { from: '0,-70,0', to: '0,400,0', inputs: [place(0, '0,320,0', 'stone')] }),
+    of('be-outside-region', [['7,1,7', LIT_CMP]], unloadable('7,1,7')),
+    // 枠の外: 点いた物が格子の端でも、置けないマスを見失わない。
+    of('be-far', [['0,0,0', LIT_CMP], ['4096,0,0', 'stone']], unplaceable('4096,0,0')),
+    of('be-far-left', [['-16,0,0', LIT_CMP], ['0,0,0', 'stone'], ['4080,0,0', 'stone']], unplaceable('4080,0,0')),
+    of('be-far-both', [['0,0,0', LIT_CMP], ['4096,0,0', LIT_CMP]], unplaceable('4096,0,0')),
+    // 何も無い所の空気は、枠に数えない (空気まで数えると、(8192, 0, 0) を言う)。
+    of('be-airy', [['0,0,0', 'stone'], ['8192,0,0', 'air'], ['0,400,0', 'stone']], unplaceable('0,400,0')),
+    // 同じマスに、点いていない物 → 点いた物。最後の読めないマスではなく、最初を言う。
+    of('be-twice', [['0,1,0', UNLIT_CMP], lit], unloadable('0,1,0')),
+    of('be-first', [['0,1,0', UNLIT_CMP], ['5,1,0', LIT_CMP], lit, lit], unloadable('5,1,0')),
+  ]
+}
+
 describe('入力の place・break と startGameTime', () => {
   /** 回した報告の全文か、断りの文 */
   const textOf = (json: string) => {
@@ -1139,6 +1228,7 @@ describe('入力の place・break と startGameTime', () => {
     ['2 か所が崩れた写しは、先に当たる方の文を出す', twoBrokenCases()],
     ['startGameTime は 0 以上の整数の字面だけを読む', timeCases()],
     ['読まない欄を UTF-8 の順に並べる', keyCases()],
+    ['初めの盤面の点いたコンパレーターを断る', beCases()],
   ]
   const all = groups.flatMap(([, cases]) => cases)
   for (const [title, cases] of groups) {

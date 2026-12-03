@@ -142,6 +142,32 @@ impl Rules for Bench {
     // 族の 5 素子と石は、置いた後のフックを持たない (V04 §4.13 の表)。
     fn set_placed_by(_lv: &mut Level<Self>, _pos: Pos, _state: StateId) {}
 
+    fn new_block_entity(_lv: &Level<Self>, _pos: Pos, state: StateId) -> rse_core::NewBlockEntity {
+        // 配る版と同じ (rse-engine の腕)。この族の試験は BE の値を読まない。
+        match state.behavior() {
+            Behavior::Comparator => {
+                rse_core::NewBlockEntity::Made(rse_core::BlockEntity::Comparator { output: 0 })
+            }
+            _ => rse_core::NewBlockEntity::Unimplemented,
+        }
+    }
+
+    fn block_entity_fits(_lv: &Level<Self>, be: &rse_core::BlockEntity, state: StateId) -> bool {
+        match be {
+            rse_core::BlockEntity::Comparator { .. } => state.behavior() == Behavior::Comparator,
+        }
+    }
+
+    fn keeps_block_entity(_lv: &Level<Self>, _state: StateId, _old: StateId) -> bool {
+        false
+    }
+
+    fn pre_remove_side_effects(_lv: &mut Level<Self>, _pos: Pos, _old: StateId) {}
+
+    fn analog_output_signal(_lv: &Level<Self>, _pos: Pos, _state: StateId, _dir: Dir) -> i32 {
+        0
+    }
+
     fn signal(lv: &Level<Self>, pos: Pos, state: StateId, dir: Dir) -> i32 {
         match state.behavior() {
             Behavior::Wire => wire::signal(lv, pos, state, dir),

@@ -10,6 +10,7 @@
 //! 既定の実装は置かない。振り分けの抜けを、実装する側のコンパイルで見つけるためである。
 //! 例外は [`Rules::is_signal_source`] だけで、表の値を返す。
 
+use crate::be::BlockEntity;
 use crate::level::Level;
 use crate::set_block::UpdateFlags;
 use crate::state::{BlockId, StateId, flag};
@@ -27,6 +28,17 @@ pub enum Placement {
     /// 置けない。実機でも何も起きない。
     Refused,
     /// 置いた時の規則がまだ無い。
+    Unimplemented,
+}
+
+/// BE を作る口の答え ([`Rules::new_block_entity`])。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum NewBlockEntity {
+    /// この BE を入れる。
+    Made(BlockEntity),
+    /// 作らない。実機でも無い (V13 §4.13 の表: moving_piston は作る口が何も返さず、ピストンが自分で入れる)。
+    None,
+    /// 規則がまだ無い。骨格が UNIMPLEMENTED を立て、BE は入れない。
     Unimplemented,
 }
 
@@ -120,6 +132,9 @@ pub trait Rules: Sized {
     ///
     /// - 呼ぶのは、書き込みが真を返し、置いた位置を読み直した状態が、置いた状態と同じ種類のブロックの時だけ。
     /// - `state` は読み直した状態。置いた状態とは、プロパティが違うことがある (連鎖の中で書き換わった時)。
+    /// - その位置に BE があれば、先に「BE が変わった」の CU が 1 回出て、その連鎖が終わってから来る
+    ///   ([`Level::block_entity_changed`])。読み直しは CU の前の 1 回だけなので、CU の連鎖の中で置いた物が替わって・消えて
+    ///   いても呼ばれ、`state` は世界の今の状態と違うことがある。
     /// - 世界を書き換えてよい。ダイオードは、点くべきなら遅延 1 gt の予約を積む (V07 §4.13 の手順 4)。
     ///   上書きする素子は V04 §4.13 の表にある。今の 6 素子のうち、持つのはリピーターだけ (レバー・ボタン・ダスト・ランプ・
     ///   レッドストーンブロックと石は持たない)。
@@ -131,6 +146,28 @@ pub trait Rules: Sized {
 
     /// 強い信号 (V05 §2.1。BlockBehaviour.getDirectSignal)。向きの約束は弱い信号と同じ。
     fn direct_signal(lv: &Level<Self>, pos: Pos, state: StateId, dir: Dir) -> i32;
+
+    /// BE を作る (V04 §4.2 の手順 10 の 2。EntityBlock.newBlockEntity に当たる)。既定の値の BE を返す。世界を書き換えない。
+    /// 骨格が呼ぶのは、`state` が BE を持つ印の状態で、その位置に BE が無い時 (書き込みの手順 10 と
+    /// [`Level::set_state_raw`])。読み込みの前の確かめ ([`Level::first_unloadable_raw`]) も、答えの種類を見るために呼ぶ。
+    fn new_block_entity(lv: &Level<Self>, pos: Pos, state: StateId) -> NewBlockEntity;
+
+    /// 今ある BE が、`state` のブロックを受け付けるか (V04 §4.2 の手順 10 の 1・V01 §4.7。BE の種類が、その位置の状態に
+    /// 対して有効か)。偽なら、骨格が外して作り直す。位置は受けない。
+    fn block_entity_fits(lv: &Level<Self>, be: &BlockEntity, state: StateId) -> bool;
+
+    /// ブロックの種類が変わっても BE を引き継ぐか (V04 §4.2 の手順 6)。`state` は新しい状態、`old` は古い状態。
+    /// 真は銅のチェストと銅のゴーレムの像だけで、今の表には無い。
+    fn keeps_block_entity(lv: &Level<Self>, state: StateId, old: StateId) -> bool;
+
+    /// BE を外す前 (V04 §4.2 の手順 6 の 1。BlockEntity.preRemoveSideEffects に当たり、既定は空。容器は中身を落とす)。
+    /// 呼ぶのは、フラグ 256 が無く、その位置の表に BE がある時だけ。呼ぶ時点で、世界にはもう新しい状態が入っていて、
+    /// BE はまだ表にある。`old` は古い状態 (BE が覚えている状態)。
+    fn pre_remove_side_effects(lv: &mut Level<Self>, pos: Pos, old: StateId);
+
+    /// アナログ値 (V14 §4.10。BlockBehaviour.getAnalogOutputSignal)。呼ぶのは、アナログ出力を持つ印の状態にだけ。
+    /// `dir` は源から読み手 (コンパレーター) への向きで、信号の口 ([`Rules::signal`]) とは逆である。世界を書き換えない。
+    fn analog_output_signal(lv: &Level<Self>, pos: Pos, state: StateId, dir: Dir) -> i32;
 
     /// 信号源の印 (V05 §2.1)。既定は表の値。
     /// ダストは評価中だけ偽になるので、ダストの族を持つ実装が上書きする (V05 §7.2)。

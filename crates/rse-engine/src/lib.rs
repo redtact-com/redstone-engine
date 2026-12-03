@@ -9,8 +9,11 @@
 //! - フックを呼ぶ条件と順は骨格が持つ。ここは「どの素子の関数へ渡すか」だけを決める。
 //! - 族の腕には feature の条件を付ける。feature を外すと、その腕は末尾の「未実装」の腕に落ちる。
 //!   まだ腕の無い種類 (コンパレーター・ピストンほか) も、同じ腕に落ちる。
-//! - コンパレーターは、状態表に行があるが腕がまだ無い。読み込み (更新を出さずに置く) では状態コード 0 で入り、点いていても信号の口は
-//!   0 を返し、NC か SU が届かない限り状態コードが立たない (点いた物の読み込みは段 3 の PR 9 が断り、腕は PR 11。#45)。
+//!   - 例外は BE の口 (作る・受け付けるか)。BE の値の型は rse-core にあり、族の関数を呼ばないので、条件を付けない。
+//!     ダイオードの族を外した組み立てでも、コンパレーターの BE は作られる (読み込みの断りと状態の要約が、feature で変わらない)。
+//! - コンパレーターは、状態表に行があるが、振る舞いの腕がまだ無い。骨格の更新を出さない書き込み (`set_state_raw`) では、点いていても
+//!   状態コード 0 で、値 0 の BE と一緒に入る。信号の口は 0 を返し、NC か SU が届かない限り状態コードが立たない (腕は PR 11。#45)。
+//!   読み込みの入口 (rse_load と 2 つの実行器) は、点いた物を置く前に断る (`first_unloadable_raw`)。
 //!   ダストの接続とリピーターの優先は行だけで決まるので、もう効く (V07 §4.16・§4.7)。
 //! - 信号の問い合わせは世界を書き換えられないので、未実装の種類は 0 を返すだけになる。
 //!   状態コードは、その素子が NC・SU・設置・撤去・予約 tick・入力のどれかを受けた時に立つ。
@@ -37,7 +40,7 @@ use rse_blocks_diode::repeater;
 use rse_blocks_redstone::{
     RedstoneRules, RedstoneState, attached, button, lamp, lever, redstone_block, wire,
 };
-use rse_core::{Level, Orientation, Rules};
+use rse_core::{BlockEntity, Level, NewBlockEntity, Orientation, Rules};
 
 /// 配る版の世界。
 pub type World = Level<Engine>;
@@ -310,6 +313,42 @@ impl Rules for Engine {
             // 未実装の種類は置けないので、置く手順からはここへ来ない。来た時は黙って捨てない。
             _ => lv.raise(Status::UNIMPLEMENTED),
         }
+    }
+
+    fn new_block_entity(lv: &Level<Self>, pos: Pos, state: StateId) -> NewBlockEntity {
+        let _ = (lv, pos);
+        match state.behavior() {
+            // 出力値は既定の 0 (V07 §3.2)。feature の条件は付けない (冒頭の注)。
+            Behavior::Comparator => NewBlockEntity::Made(BlockEntity::Comparator { output: 0 }),
+            // BE を持つ印があって、腕の無い種類。骨格が UNIMPLEMENTED を立てる。
+            _ => NewBlockEntity::Unimplemented,
+        }
+    }
+
+    fn block_entity_fits(lv: &Level<Self>, be: &BlockEntity, state: StateId) -> bool {
+        let _ = lv;
+        // BE の種類が、その状態のブロックを受け付けるか (V04 §4.2 の手順 10 の 1・V01 §4.7)。振る舞いの種類が同じでも
+        // BE が違う物 (チェストと樽) は、その種類を入れる時にここで分ける。
+        match be {
+            BlockEntity::Comparator { .. } => state.behavior() == Behavior::Comparator,
+        }
+    }
+
+    fn keeps_block_entity(lv: &Level<Self>, state: StateId, old: StateId) -> bool {
+        // 引き継ぐのは銅のチェストと銅のゴーレムの像だけ (V04 §4.2 の手順 6)。今の表には無い。
+        let _ = (lv, state, old);
+        false
+    }
+
+    fn pre_remove_side_effects(lv: &mut Level<Self>, pos: Pos, old: StateId) {
+        // コンパレーターの BE は既定 (空) のまま。中身を落とすのは容器 (V04 §4.2 の手順 6 の 1)。
+        let _ = (lv, pos, old);
+    }
+
+    fn analog_output_signal(lv: &Level<Self>, pos: Pos, state: StateId, dir: Dir) -> i32 {
+        // アナログ出力を持つ行が、今の表に無い (銅の電球は PR 20、容器はその段)。
+        let _ = (lv, pos, state, dir);
+        0
     }
 
     fn signal(lv: &Level<Self>, pos: Pos, state: StateId, dir: Dir) -> i32 {
@@ -790,7 +829,7 @@ mod tests {
             assert_eq!(world.get_state(spot), StateId::AIR, "{text}");
             assert!(world.drain_changes().is_empty(), "{text}");
         }
-        // 読み込み (更新を出さずに置く) では、状態コードが立たない (冒頭の注)。使うと立ち、状態は変わらない。
+        // 更新を出さずに置くと、状態コードが立たない (冒頭の注)。使うと立ち、状態は変わらない。
         let comparator = block::COMPARATOR.default_state();
         world.set_state_raw(spot, comparator);
         world.drain_changes();
@@ -827,8 +866,8 @@ mod tests {
         world.schedule_tick(spot, block::COMPARATOR, 1, priority);
         assert_eq!(world.tick(), Status::UNIMPLEMENTED);
         assert_eq!(world.get_state(spot), comparator);
-        // 書き込みは、腕が黙っていても BE の席が UNIMPLEMENTED を立てる (rse-core の set_block)。だから、どれか 1 つの腕が黙って何も
-        // しない形になっても見分けられるように、腕を 1 つずつ直に呼ぶ。
+        // 書き込みで立てるのは腕だけ (BE は骨格が作り、状態コードを立てない)。書き込み 1 回では複数の腕が走るので、どれか
+        // 1 つの腕が黙って何もしない形になっても見分けられるように、腕を 1 つずつ直に呼ぶ。
         let mut raised = |what: &str, call: &dyn Fn(&mut World)| {
             call(&mut world);
             assert_eq!(world.take_status(), Status::UNIMPLEMENTED, "{what}");
@@ -867,11 +906,105 @@ mod tests {
         assert_eq!(placed, Placement::Unimplemented);
         assert!(!Engine::can_survive(&world, spot, comparator));
         assert!(world.take_status().is_ok());
-        // 壊す: 空気になり、書き込みの中 (撤去の腕・間接の腕・BE の席) で立つ。
+        // 壊す: 空気になり、書き込みの中 (撤去の腕・間接の腕) で立つ。
         let broke = world.input(InputSection::A, Input::Break { pos: spot });
         assert!(broke.accepted);
         assert_eq!(broke.status, Status::UNIMPLEMENTED);
         assert_eq!(world.get_state(spot), StateId::AIR);
+    }
+
+    /// その位置の BE の値。
+    fn be_output(world: &World, pos: Pos) -> Option<i32> {
+        world
+            .block_entity(pos)
+            .map(|BlockEntity::Comparator { output }| *output)
+    }
+
+    // コンパレーターの BE は、どの道で置いても値 0 で入る (V07 §3.2)。feature の条件が無いので、どの組み立てでも同じ。
+    // 振る舞いの腕はまだ無いので、書き込みでは UNIMPLEMENTED が立つが、BE は作られ、壊せば外れる。
+    #[test]
+    fn comparator_gets_a_zero_be_on_every_path() {
+        let spot = Pos::new(0, 1, 0);
+        let first = block::COMPARATOR.first_state().0;
+        for state in (first..first + block::COMPARATOR.state_count()).map(StateId) {
+            // 更新を出さずに置く。点いていても断らず、値 0 で入る。
+            let mut world = new_world(Config::default());
+            assert!(world.set_state_raw(spot, state), "{state}");
+            assert_eq!(be_output(&world, spot), Some(0), "{state}");
+            assert!(world.take_status().is_ok(), "{state}");
+            // 書き込み。
+            let mut world = new_world(Config::default());
+            assert!(world.set_block(spot, state, UpdateFlags::ALL), "{state}");
+            assert_eq!(be_output(&world, spot), Some(0), "{state}");
+            assert_eq!(world.take_status(), Status::UNIMPLEMENTED, "{state}");
+            // 壊す。
+            assert!(
+                world
+                    .input(InputSection::A, Input::Break { pos: spot })
+                    .accepted
+            );
+            assert_eq!(be_output(&world, spot), None, "{state}");
+            assert_eq!(world.block_entities().count(), 0);
+        }
+        // 読み込みの前の確かめは、点いた物だけを返す。
+        let world = new_world(Config::default());
+        let lit = parse("comparator[powered=true]");
+        let unlit = block::COMPARATOR.default_state();
+        assert_eq!(world.first_unloadable_raw([(spot, unlit)]), None);
+        assert_eq!(world.first_unloadable_raw([(spot, lit)]), Some(spot));
+    }
+
+    // BE の口の腕: 受け付けるか・引き継ぐか・外す前・アナログ値。今の表の全部の状態で見る。
+    #[test]
+    fn be_arms_table() {
+        let mut world = new_world(Config::default());
+        let spot = Pos::new(0, 1, 0);
+        let be = BlockEntity::Comparator { output: 0 };
+        let comparator = block::COMPARATOR.default_state();
+        let (mut with_be, mut made) = (0, 0);
+        for state in (0..rse_core::state::STATE_COUNT as u16).map(StateId) {
+            // コンパレーターの BE を受け付けるのは、コンパレーターの状態だけ。
+            let is_comparator = state.behavior() == Behavior::Comparator;
+            assert_eq!(
+                Engine::block_entity_fits(&world, &be, state),
+                is_comparator,
+                "{state}"
+            );
+            // 引き継ぐ組は無い。
+            assert!(
+                !Engine::keeps_block_entity(&world, state, comparator),
+                "{state}"
+            );
+            assert!(
+                !Engine::keeps_block_entity(&world, comparator, state),
+                "{state}"
+            );
+            // アナログ出力を持つ行が無いので、どの向きでも 0。
+            for dir in Dir::ALL {
+                assert_eq!(Engine::analog_output_signal(&world, spot, state, dir), 0);
+            }
+            // 作る口: BE を持つ印の状態は、今は全部コンパレーターで、値 0 を作る。
+            if state.has(rse_core::state::flag::HAS_BE) {
+                with_be += 1;
+                let answer = Engine::new_block_entity(&world, spot, state);
+                made += usize::from(answer == NewBlockEntity::Made(be.clone()));
+            } else {
+                let answer = Engine::new_block_entity(&world, spot, state);
+                assert_eq!(answer, NewBlockEntity::Unimplemented, "{state}");
+            }
+        }
+        assert_eq!((with_be, made), (16, 16));
+        // 外す前の口は何もしない。東と、石越しの西に受け手のコンパレーターを置く (受け手の腕がまだ無いので、CU が届くと
+        // UNIMPLEMENTED が立つ。PR 11 で腕が入ったら、trace の CU の件数で見る形に替える)。
+        world.set_state_raw(spot, comparator);
+        world.set_state_raw(Pos::new(1, 1, 0), comparator);
+        world.set_state_raw(Pos::new(-1, 1, 0), block::STONE.default_state());
+        world.set_state_raw(Pos::new(-2, 1, 0), comparator);
+        world.drain_changes();
+        Engine::pre_remove_side_effects(&mut world, spot, comparator);
+        assert!(world.drain_changes().is_empty());
+        assert_eq!(be_output(&world, spot), Some(0));
+        assert!(world.take_status().is_ok());
     }
 
     // ダストは、コンパレーターに状態表の列で接続する (V06 §4.1・V07 §4.16)。16 状態のどれでも、水平 4 面とも。
