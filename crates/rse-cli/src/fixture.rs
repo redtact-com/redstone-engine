@@ -335,7 +335,7 @@ fn optional_game_time(value: &Value, name: &str) -> Result<Option<u64>, String> 
 /// 残すのは、ブロックと、プレイヤーの操作で決まる値 (面に付く素子の face と facing・リピーターの facing。V09 §4.1・V07 §4.13) だけで、
 /// ほかは既定の値にする。操作で決まる値がほかにある素子を入れる時に、ここへ足す
 /// (足し忘れると、置いた後のマスが記録と合わない)。
-fn request_of(record: StateId) -> StateId {
+pub(crate) fn request_of(record: StateId) -> StateId {
     let block = record.block();
     ["face", "facing"]
         .into_iter()
@@ -492,7 +492,7 @@ impl Fixture {
     /// 26.3 の読みでは、同じ境界の入力はコマンド (C) → プレイヤーの操作 (A) の順である。
     /// ただし 1.21.1 で撮った fixture は到着順で適用されていたので、26.3 で撮り直すまでは
     /// 書いてある並びのまま適用する (V01 §2.4 の「同じ境界の中の C と A の前後」)。
-    fn inputs_at(&self, t: u32) -> Vec<MarkedInput> {
+    pub(crate) fn inputs_at(&self, t: u32) -> Vec<MarkedInput> {
         let mut now: Vec<MarkedInput> = self
             .inputs
             .iter()

@@ -9,11 +9,16 @@
 //!   全部の字を、組まないと状態の要約の列だけを比べる。合わなければ、合わない所を出して、終了コード 1 で終わる。
 //! - `rse golden write <golden> <fixture>...` — golden を書き直す (trace の feature で組む時だけ)。
 //! - `rse events <fixture>` — fixture を回し、毎 tick の事象の列と指紋を JSON で標準出力へ出す (trace の feature で組む時だけ)。
+//! - `rse gen rest|start|live <種 (16 進)> <本数> <書き出す先>` — 乱数の回路と手順を「engine へ写す形」で 1 本 1 ファイルに出す
+//!   ([`generate`]。約束の文は docs/random-circuits.md)。
+//! - `rse gen check <手順のフォルダ> <F のフォルダ>` — 手順と、26.3 のオラクルで撮った F の対を比べる (docs/random-circuits.md)。
+//!   1 本 1 行と合計の行を出し、全部が一致でなければ終了コード 1 で終わる。
 //!
 //! golden の fixture の名前は、ファイルの名前から `.json` を除いた物。名前の順に並べる。
 #![forbid(unsafe_code)]
 
 mod fixture;
+mod generate;
 mod golden;
 mod states;
 
@@ -32,6 +37,7 @@ fn main() -> ExitCode {
             _ => usage(),
         },
         Some((command, rest)) if command == "events" && rest.len() == 1 => print_events(&rest[0]),
+        Some((command, rest)) if command == "gen" => generate::main(rest),
         _ => usage(),
     }
 }
@@ -39,7 +45,8 @@ fn main() -> ExitCode {
 fn usage() -> ExitCode {
     eprintln!(
         "使い方: rse fixture <fixture の JSON>... | rse states [<書き出す先>] | \
-         rse golden check|write <golden> <fixture の JSON>... | rse events <fixture の JSON>"
+         rse golden check|write <golden> <fixture の JSON>... | rse events <fixture の JSON> | \
+         rse gen rest|start|live <種> <本数> <書き出す先> | rse gen check <手順のフォルダ> <F のフォルダ>"
     );
     ExitCode::from(2)
 }
