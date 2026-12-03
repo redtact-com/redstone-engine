@@ -620,7 +620,9 @@ const DIGEST: &str = "bfde416296944d60";
 // D5: 浮動小数を使わない (generate.rs の冒頭の deny と、字の上でも f32・f64 が無い)。
 #[test]
 fn d5_no_floating_point() {
-    let source = include_str!("../generate.rs");
+    // include_str! は決めたフォルダの外を読めない (tools/ip-hygiene.test.ts) ので、試験の時に読む
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/generate.rs");
+    let source = std::fs::read_to_string(path).expect("generate.rs");
     assert!(source.contains("#![deny(clippy::float_arithmetic)]"));
     for word in ["f32", "f64", "as_f64"] {
         assert!(!source.contains(word), "{word}");
