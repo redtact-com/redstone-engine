@@ -2,6 +2,7 @@
 //!
 //! 1 回の書き込みの順は「撤去フック → 設置フック → NC → CU → 古い状態の間接 SU →
 //! 6 方向の SU → 新しい状態の間接 SU」(V04 §7.2 の 1)。フックを呼ぶ条件はここに置き、素子に持たせない。
+//! BlockEntity は、撤去フックの前に外し、設置フックの後に作る (V04 §4.2 の手順 6・10。表は [`crate::be`])。
 //!
 //! クライアント向けの処理 (フラグ 2・4・8、再描画、POI、高さマップ、光) は持たない。
 //! フラグの値は受け取って捨てる (V04 §7.3)。
@@ -143,11 +144,20 @@ impl<R: Rules> Level<R> {
         }
         let block_changed = old.block() != state.block();
         let moved = flags.has(UpdateFlags::MOVE_BY_PISTON);
-        // 手順 6・10: BlockEntity の撤去と作成。BE の表はまだ無いので、席だけを置く。古い状態か新しい状態が BE を持つなら、
-        // フラグにも、素子の腕があるかにも依らずに立てる。今の状態表で当たるのはコンパレーターだけ。
-        // 段 3 の PR 9 (#45) が、BE の表を入れて、ここを実物に替える。
-        if old.has(flag::HAS_BE) || state.has(flag::HAS_BE) {
-            self.raise(Status::UNIMPLEMENTED);
+        // 手順 6: 古い BE を外す。ブロックの種類が変わり、古い状態が BE を持ち、引き継がない時だけ。フラグ 1 は見ない。
+        // 同じ種類の状態変更では外さない (値を保つ。V07 §3.2)。
+        if block_changed && old.has(flag::HAS_BE) && !R::keeps_block_entity(self, state, old) {
+            // 手順 6 の 1: 外す前の口。フラグ 256 が無い時だけ。世界はもう新しい状態で、BE はまだ表にある。
+            // UNVERIFIED: 表に BE が無い時 (入れ子の書き込みで、外側の手順 10 より前に来た時) は呼ばない。メモの手順は
+            // 「古い BE の外す前の処理を呼ぶ」だけで、無い時を書いていない (redstone-sim#467。#45 のチェックリストで持つ)。
+            // 手元の 26.3 では、この仮の実装と同じだった。コンパレーターの口は空なので、今の表では結果に効かない。
+            if !flags.has(UpdateFlags::SKIP_BLOCK_ENTITY_SIDEEFFECTS)
+                && self.block_entities.get(pos).is_some()
+            {
+                R::pre_remove_side_effects(self, pos, old);
+            }
+            // 口の中で何が書かれていても、外す。
+            self.block_entities.remove(pos);
         }
         // 手順 7: 撤去フック。「ブロックが変わった、または新しいブロックがレール系」かつ
         // 「フラグ 1 か 64 がある」時だけ呼ぶ。フラグ 2 だけの置き換えでは呼ばない (V04 §5.8)。
@@ -163,6 +173,22 @@ impl<R: Rules> Level<R> {
         // 手順 9: 設置フック。プロパティだけ変わった時も呼ぶ。フラグ 512 があれば呼ばない。
         if !flags.has(UpdateFlags::SKIP_ON_PLACE) {
             R::on_place(self, pos, state, old, moved);
+        }
+        // 手順 10: 新しい状態が BE を持ち、その位置がまだ同じ種類のブロックなら (設置フックの後に読み直す)、BE を
+        // そろえる。設置フックは、新しい BE がまだ無い世界で走る (V07 §4.13)。
+        if state.has(flag::HAS_BE) && self.world.get(pos).block() == state.block() {
+            // 10 の 1: 表の BE が、新しい状態のブロックを受け付けないなら外す (V01 §4.7。外す前の口は呼ばない)。
+            let unfit = self
+                .block_entities
+                .get(pos)
+                .is_some_and(|be| !R::block_entity_fits(self, be, state));
+            if unfit {
+                self.block_entities.remove(pos);
+            }
+            // 10 の 2: 無ければ作る。あれば保つ (同じ種類の状態変更と、入れ子の書き込みが先に作った時)。
+            if self.block_entities.get(pos).is_none() {
+                self.make_block_entity(pos, state);
+            }
         }
         Some(old)
     }
@@ -203,8 +229,9 @@ impl<R: Rules> Level<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::be::BlockEntity;
     use crate::state::block;
-    use crate::testing::{Act, Ev, level, lit_lamp};
+    use crate::testing::{Act, Ev, be_value, level, lit_lamp};
     use rse_java::Dir::{self, *};
 
     const P: Pos = Pos::new(0, 0, 0);
@@ -484,13 +511,110 @@ mod tests {
         assert_eq!(hooks(&lv.rules.log), ["remove", "place"]);
     }
 
-    // BE の席 (手順 6・10): 古い状態か新しい状態が BE を持つ、変わった書き込みだけが UNIMPLEMENTED を立てる。フラグには依らない
-    // (816 はフックも SU も飛ばすので、立てるのは席だけ)。試験用の Rules は状態コードを立てない。
+    fn comparator() -> StateId {
+        block::COMPARATOR.default_state()
+    }
+    fn lit_comparator() -> StateId {
+        StateId::parse("comparator[powered=true]").unwrap()
+    }
+    fn stone() -> StateId {
+        block::STONE.default_state()
+    }
+    /// 値 `output` の BE を持つコンパレーターを P に置いた世界。
+    fn level_with_be(output: i32) -> Level<crate::testing::Probe> {
+        let mut lv = level();
+        lv.set_state_raw(P, comparator());
+        put_be(&mut lv, output);
+        lv
+    }
+    /// P の BE を、この値にする (状態の印は見ない)。
+    fn put_be(lv: &mut Level<crate::testing::Probe>, output: i32) {
+        lv.block_entities
+            .insert(P, BlockEntity::Comparator { output });
+    }
+    /// 外す前の口の記録。
+    fn pre_removes(log: &[Ev]) -> Vec<Ev> {
+        let is = |e: &&Ev| matches!(e, Ev::PreRemove { .. });
+        log.iter().filter(is).copied().collect()
+    }
+    fn be_at(value: Option<i32>) -> Ev {
+        Ev::Be { pos: P, value }
+    }
+    /// 撤去フックと設置フックの中で、P の BE を記録させる。
+    fn log_be_in_hooks(lv: &mut Level<crate::testing::Probe>) {
+        lv.rules.on_remove.insert(P, vec![Act::LogBe(P)]);
+        lv.rules.on_place.insert(P, vec![Act::LogBe(P)]);
+    }
+
+    // BE の順 (V04 §4.2 の手順 6〜10): 外す側は「外す前の口 → 外す → 撤去フック」、作る側は「設置フック → 作る」。
+    // - 外す前の口が呼ばれる時、世界はもう新しい状態で、BE はまだ表にある。渡るのは古い状態。
+    // - 撤去フックの中では、古い BE はもう無い。設置フックの中では、新しい BE はまだ無い (V07 §4.13)。
     #[test]
-    fn be_seat_raises_unimplemented_for_any_flags() {
-        let comparator = block::COMPARATOR.default_state();
-        let powered = StateId::parse("comparator[powered=true]").unwrap();
-        let stone = block::STONE.default_state();
+    fn be_is_removed_before_the_hooks_and_made_after() {
+        // 外す側: コンパレーター → 石。
+        let mut lv = level_with_be(7);
+        log_be_in_hooks(&mut lv);
+        assert!(lv.set_block(P, stone(), UpdateFlags::ALL));
+        assert_eq!(
+            lv.rules.log[..5],
+            [
+                Ev::PreRemove {
+                    pos: P,
+                    old: comparator(),
+                    world: stone(),
+                    be: Some(7),
+                },
+                Ev::Remove {
+                    pos: P,
+                    old: comparator(),
+                    moved: false,
+                },
+                be_at(None),
+                Ev::Place {
+                    pos: P,
+                    state: stone(),
+                    old: comparator(),
+                    moved: false,
+                },
+                be_at(None),
+            ]
+        );
+        assert_eq!(pre_removes(&lv.rules.log).len(), 1);
+        assert_eq!(be_value(&lv, P), None);
+        assert!(lv.take_status().is_ok());
+
+        // 作る側: 石 → コンパレーター。値は既定。
+        let mut lv = level();
+        lv.set_state_raw(P, stone());
+        log_be_in_hooks(&mut lv);
+        assert!(lv.set_block(P, comparator(), UpdateFlags::ALL));
+        assert_eq!(
+            lv.rules.log[..4],
+            [
+                Ev::Remove {
+                    pos: P,
+                    old: stone(),
+                    moved: false,
+                },
+                be_at(None),
+                Ev::Place {
+                    pos: P,
+                    state: comparator(),
+                    old: stone(),
+                    moved: false,
+                },
+                be_at(None),
+            ]
+        );
+        assert_eq!(pre_removes(&lv.rules.log), []);
+        assert_eq!(be_value(&lv, P), Some(0));
+        assert!(lv.take_status().is_ok());
+    }
+
+    // どのフラグのどの書き込みでも、状態コードは 0 で、書いた後の表には、BE を持つ状態の所にだけ BE がある
+    // (前は、BE の席が UNIMPLEMENTED を立てていた)。816 はフックも SU も飛ばすが、BE は外れて作られる。
+    #[test]
+    fn every_write_leaves_a_be_only_on_be_states() {
         let lamp = block::REDSTONE_LAMP.default_state();
         for flags in [
             UpdateFlags::ALL,
@@ -499,26 +623,296 @@ mod tests {
             UpdateFlags::SKIP_ALL_SIDEEFFECTS,
         ] {
             let mut lv = level();
-            let mut raised = |state: StateId| {
+            for state in [
+                comparator(),
+                // 同じ種類で、プロパティだけ。
+                lit_comparator(),
+                // 同じ状態 (書かない)。
+                lit_comparator(),
+                stone(),
+                lamp,
+                comparator(),
+                StateId::AIR,
+                stone(),
+            ] {
                 lv.set_block(P, state, flags);
                 assert_eq!(lv.get_state(P), state);
-                lv.take_status()
-            };
-            for (state, expect) in [
-                (comparator, Status::UNIMPLEMENTED),
-                // 同じ種類で、プロパティだけ。
-                (powered, Status::UNIMPLEMENTED),
-                // 同じ状態 (書かない)。
-                (powered, Status::OK),
-                (stone, Status::UNIMPLEMENTED),
-                (lamp, Status::OK),
-                (comparator, Status::UNIMPLEMENTED),
-                (StateId::AIR, Status::UNIMPLEMENTED),
-                (stone, Status::OK),
-            ] {
-                assert_eq!(raised(state), expect, "{state} フラグ {}", flags.0);
+                let case = format!("{state} フラグ {}", flags.0);
+                assert_eq!(lv.take_status(), Status::OK, "{case}");
+                let expect = state.has(flag::HAS_BE).then_some(0);
+                assert_eq!(be_value(&lv, P), expect, "{case}");
+                assert_eq!(lv.block_entities.len(), expect.iter().len(), "{case}");
             }
         }
+    }
+
+    // フラグ 2 だけの置き換え: 撤去フックは呼ばれないが、BE は外れて作られる (手順 6・10 はフラグ 1 を見ない)。
+    #[test]
+    fn flag2_replace_still_swaps_the_be() {
+        let mut lv = level_with_be(7);
+        assert!(lv.set_block(P, stone(), UpdateFlags::CLIENTS));
+        assert_eq!(hooks(&lv.rules.log), ["place"]);
+        assert_eq!(pre_removes(&lv.rules.log).len(), 1);
+        assert_eq!(be_value(&lv, P), None);
+        assert!(lv.set_block(P, comparator(), UpdateFlags::CLIENTS));
+        assert_eq!(be_value(&lv, P), Some(0));
+        assert!(lv.take_status().is_ok());
+    }
+
+    // 外す前の口を飛ばすのはフラグ 256 だけ (V04 §3.1)。256 があっても、BE は外す。
+    #[test]
+    fn flag256_skips_only_the_side_effects() {
+        for flags in [0, 2, 3, 15, 19, 35, 66, 67, 131, 515, 562] {
+            let mut lv = level_with_be(7);
+            assert!(lv.set_block(P, stone(), UpdateFlags(flags)));
+            let expect = [Ev::PreRemove {
+                pos: P,
+                old: comparator(),
+                world: stone(),
+                be: Some(7),
+            }];
+            assert_eq!(pre_removes(&lv.rules.log), expect, "フラグ {flags}");
+            assert_eq!(be_value(&lv, P), None, "フラグ {flags}");
+        }
+        for flags in [256, 260, 324, 816] {
+            let mut lv = level_with_be(7);
+            assert!(lv.set_block(P, stone(), UpdateFlags(flags)));
+            assert_eq!(pre_removes(&lv.rules.log), [], "フラグ {flags}");
+            assert_eq!(be_value(&lv, P), None, "フラグ {flags}");
+        }
+    }
+
+    // 同じ種類の状態変更では、BE を外さず、外す前の口も呼ばず、値を保つ (V07 §3.2)。設置フックの中でも値が見える
+    // (いったん外して、後で戻すのでもない)。
+    #[test]
+    fn same_block_change_keeps_the_value() {
+        for flags in [3, 2, 816] {
+            let mut lv = level_with_be(7);
+            log_be_in_hooks(&mut lv);
+            assert!(lv.set_block(P, lit_comparator(), UpdateFlags(flags)));
+            let seen: Vec<Ev> = lv
+                .rules
+                .log
+                .iter()
+                .filter(|e| matches!(e, Ev::Be { .. } | Ev::PreRemove { .. }))
+                .copied()
+                .collect();
+            // 816 は設置フックを呼ばない。
+            let expect: &[Ev] = if flags == 816 { &[] } else { &[be_at(Some(7))] };
+            assert_eq!(seen, expect, "フラグ {flags}");
+            assert_eq!(be_value(&lv, P), Some(7), "フラグ {flags}");
+            assert!(lv.take_status().is_ok());
+        }
+    }
+
+    // フックの中でその位置が別のブロックになっていたら、外側は BE を作らない (手順 8 と、手順 10 の読み直し)。
+    #[test]
+    fn no_be_is_made_when_a_hook_changed_the_block() {
+        let lamp = block::REDSTONE_LAMP.default_state();
+        // 撤去フックの中: 書き込みは偽。
+        let mut lv = level();
+        lv.set_state_raw(P, stone());
+        lv.rules
+            .on_remove
+            .insert(P, vec![Act::Set(P, lamp, UpdateFlags(816))]);
+        assert!(!lv.set_block(P, comparator(), UpdateFlags::ALL));
+        assert_eq!(lv.get_state(P), lamp);
+        assert_eq!(be_value(&lv, P), None);
+        // 設置フックの中: 書き込みは真。
+        let mut lv = level();
+        lv.set_state_raw(P, stone());
+        lv.rules
+            .on_place
+            .insert(P, vec![Act::Set(P, lamp, UpdateFlags(816))]);
+        assert!(lv.set_block(P, comparator(), UpdateFlags::ALL));
+        assert_eq!(lv.get_state(P), lamp);
+        assert_eq!(be_value(&lv, P), None);
+        assert_eq!(lv.block_entities.len(), 0);
+        assert!(lv.take_status().is_ok());
+    }
+
+    // 引き継ぐ口が真なら、種類が変わっても、外す前の口を呼ばず、外さず、値を保つ (手順 6)。撤去フックも設置フックも走り、
+    // どちらの中でも BE が見える。口に渡るのは (新しい状態, 古い状態) の順。
+    #[test]
+    fn kept_be_survives_a_block_change() {
+        let mut lv = level_with_be(7);
+        lv.rules.keeps.push((stone(), comparator()));
+        log_be_in_hooks(&mut lv);
+        assert!(lv.set_block(P, stone(), UpdateFlags::ALL));
+        assert_eq!(hooks(&lv.rules.log), ["remove", "place"]);
+        let seen: Vec<Ev> = lv
+            .rules
+            .log
+            .iter()
+            .filter(|e| matches!(e, Ev::Be { .. } | Ev::PreRemove { .. }))
+            .copied()
+            .collect();
+        assert_eq!(seen, [be_at(Some(7)), be_at(Some(7))]);
+        assert_eq!(be_value(&lv, P), Some(7));
+        assert!(lv.take_status().is_ok());
+    }
+
+    // 表に残っている BE が新しい状態に合わなければ、外して作り直す。合えば保つ (手順 10 の 1・V01 §4.7)。
+    // 外すのは設置フックの後で (フックの中では古い BE が見える)、外す前の口は呼ばない。作り直しは、作る口の答えのとおり。
+    #[test]
+    fn unfit_be_is_replaced_and_fit_be_is_kept() {
+        use crate::rules::NewBlockEntity;
+        let made = NewBlockEntity::Made(BlockEntity::Comparator { output: 0 });
+        // (合わない値, 作る口の答え, 後の値, 状態コード)
+        let cases = [
+            (Some(7), made.clone(), Some(0), Status::OK),
+            (Some(7), NewBlockEntity::None, None, Status::OK),
+            (
+                Some(7),
+                NewBlockEntity::Unimplemented,
+                None,
+                Status::UNIMPLEMENTED,
+            ),
+            // 合う BE は保つ。作る口は呼ばれない (答えが「規則が無い」でも、状態コードは立たない)。
+            (None, made, Some(7), Status::OK),
+            (None, NewBlockEntity::Unimplemented, Some(7), Status::OK),
+        ];
+        for (unfit, answer, after, status) in cases {
+            let case = format!("{unfit:?} {answer:?}");
+            let mut lv = level();
+            // 石の上に BE が残った形 (引き継ぐ置き換えの後)。
+            lv.set_state_raw(P, stone());
+            put_be(&mut lv, 7);
+            lv.rules.unfit.extend(unfit);
+            lv.rules.maker.insert(P, answer);
+            log_be_in_hooks(&mut lv);
+            assert!(lv.set_block(P, comparator(), UpdateFlags::ALL), "{case}");
+            let seen: Vec<Ev> = lv
+                .rules
+                .log
+                .iter()
+                .filter(|e| matches!(e, Ev::Be { .. } | Ev::PreRemove { .. }))
+                .copied()
+                .collect();
+            assert_eq!(seen, [be_at(Some(7)), be_at(Some(7))], "{case}");
+            assert_eq!(be_value(&lv, P), after, "{case}");
+            assert_eq!(lv.take_status(), status, "{case}");
+        }
+    }
+
+    // 入れ子: 設置フックの中で、同じ種類の別の状態を書く。内側の手順 10 が BE を作り、外側の手順 10 は「ある」ので保つ
+    // (内側の後に書いた値が残る)。残った BE が合わなければ、外側が作り直す。手順 10 の条件は「まだ同じ種類のブロック」で、
+    // 「書いた状態のまま」ではない。
+    #[test]
+    fn nested_write_in_the_place_hook_makes_the_be_once() {
+        for (unfit, after) in [(None, Some(5)), (Some(5), Some(0))] {
+            let mut lv = level();
+            lv.set_state_raw(P, stone());
+            lv.rules.unfit.extend(unfit);
+            lv.rules.on_place.insert(
+                P,
+                vec![
+                    Act::Set(P, lit_comparator(), UpdateFlags::CLIENTS),
+                    Act::LogBe(P),
+                    Act::SetBe(P, 5),
+                ],
+            );
+            assert!(lv.set_block(P, comparator(), UpdateFlags::ALL));
+            assert_eq!(lv.get_state(P), lit_comparator());
+            // 内側の書き込みが、既定の値で作っていた。
+            assert!(lv.rules.log.contains(&be_at(Some(0))), "{unfit:?}");
+            assert_eq!(be_value(&lv, P), after, "{unfit:?}");
+            // 外側の NC と SU は出ない (書き込みの手順 5)。
+            assert_eq!(count_nc(&lv.rules.log), 0);
+            assert!(lv.take_status().is_ok());
+        }
+    }
+
+    // 作る口の 3 つの答え: 作る・作らない (実機でも無い)・規則が無い (UNIMPLEMENTED を立て、黙って BE なしにしない)。
+    #[test]
+    fn a_be_block_without_a_maker_raises_unimplemented() {
+        use crate::rules::NewBlockEntity;
+        let cases = [
+            (
+                NewBlockEntity::Made(BlockEntity::Comparator { output: 3 }),
+                Some(3),
+                Status::OK,
+            ),
+            (NewBlockEntity::None, None, Status::OK),
+            (NewBlockEntity::Unimplemented, None, Status::UNIMPLEMENTED),
+        ];
+        for (answer, after, status) in cases {
+            let mut lv = level();
+            lv.rules.maker.insert(P, answer.clone());
+            assert!(lv.set_block(P, comparator(), UpdateFlags::ALL));
+            assert_eq!(be_value(&lv, P), after, "{answer:?}");
+            assert_eq!(lv.take_status(), status, "{answer:?}");
+        }
+    }
+
+    // 書けなかった時 (高さの外・格子の枠の外・同じ状態) は、表も動かない。
+    #[test]
+    fn refused_writes_keep_the_table() {
+        let mut lv = level_with_be(7);
+        let before = lv.block_entities.clone();
+        for y in [320, -65] {
+            assert!(!lv.set_block(Pos::new(0, y, 0), comparator(), UpdateFlags::ALL));
+        }
+        assert!(lv.take_status().is_ok());
+        // 枠 (1 辺 256 セクション) の外。
+        assert!(!lv.set_block(Pos::new(4096, 0, 0), comparator(), UpdateFlags::ALL));
+        assert_eq!(lv.take_status(), Status::SAFETY);
+        assert!(!lv.set_block(P, comparator(), UpdateFlags::ALL));
+        assert_eq!(lv.block_entities, before);
+        assert_eq!(lv.rules.log, []);
+    }
+
+    // 古い状態が BE を持つ印でも、表に BE が無ければ、外す前の口を呼ばない。
+    // - 設置フックの中で石を書く (外側の手順 10 がまだ走っていないので、BE が無い)。
+    // - 作る口が作らないマスを、石に替える。
+    #[test]
+    fn pre_remove_is_not_called_without_a_be_in_the_table() {
+        let mut lv = level();
+        lv.rules
+            .on_place
+            .insert(P, vec![Act::Set(P, stone(), UpdateFlags::ALL)]);
+        assert!(lv.set_block(P, comparator(), UpdateFlags::ALL));
+        assert_eq!(lv.get_state(P), stone());
+        assert_eq!(pre_removes(&lv.rules.log), []);
+        assert_eq!(be_value(&lv, P), None);
+
+        let mut lv = level();
+        lv.rules.maker.insert(P, crate::rules::NewBlockEntity::None);
+        assert!(lv.set_block(P, comparator(), UpdateFlags::ALL));
+        assert_eq!(be_value(&lv, P), None);
+        assert!(lv.set_block(P, stone(), UpdateFlags::ALL));
+        assert_eq!(pre_removes(&lv.rules.log), []);
+        assert!(lv.take_status().is_ok());
+    }
+
+    // 外す前の口の中で、その位置を別の種類に書き換えても、外側は続ける: BE を外し、撤去フックを 1 回呼び、
+    // 読み直し (手順 8) で「無し」になる。
+    #[test]
+    fn a_write_inside_pre_remove_still_drops_the_be() {
+        let lamp = block::REDSTONE_LAMP.default_state();
+        let mut lv = level_with_be(7);
+        lv.rules
+            .on_pre_remove
+            .insert(P, vec![Act::Set(P, lamp, UpdateFlags(816))]);
+        assert!(!lv.set_block(P, stone(), UpdateFlags::ALL));
+        assert_eq!(lv.get_state(P), lamp);
+        assert_eq!(be_value(&lv, P), None);
+        assert_eq!(pre_removes(&lv.rules.log).len(), 1);
+        assert_eq!(hooks(&lv.rules.log), ["remove"]);
+        assert!(lv.take_status().is_ok());
+
+        // 書き戻す先が BE を持つ同じ種類でも同じ: 内側の手順 10 は表に残った古い BE を保ち、外側の手順 6 がそれを外す。
+        // 手順 8 で「無し」になり手順 10 に来ないので、BE の印のある状態が、表に BE の無いまま残る (今の口は空で、この形に
+        // ならない。[`Level::block_entity`] の注の例外)。
+        let mut lv = level_with_be(7);
+        lv.rules
+            .on_pre_remove
+            .insert(P, vec![Act::Set(P, comparator(), UpdateFlags(816))]);
+        assert!(!lv.set_block(P, stone(), UpdateFlags::ALL));
+        assert_eq!(lv.get_state(P), comparator());
+        assert_eq!(be_value(&lv, P), None);
+        assert_eq!(pre_removes(&lv.rules.log).len(), 1);
+        assert!(lv.take_status().is_ok());
     }
 
     // 手順 8 の CU を出すのは、新しい状態がアナログ出力を持つ時だけ (V04 §4.1)。持たない状態の書き込みでは、隣のコンパレーターに

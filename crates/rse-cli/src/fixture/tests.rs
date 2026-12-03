@@ -301,6 +301,7 @@ fn initial_boards_are_quiet_for_eight_ticks() {
         fixture.inputs.clear();
         fixture.expect.clear();
         fixture.ticks = 8;
+        fixture.queue = Some(Queue::default());
         let report = fixture.run().unwrap();
         assert!(report.passed(), "{report}");
         assert_eq!(report.compared, 9 * fixture.region().count(), "{name}");
@@ -445,7 +446,8 @@ fn numbers_out_of_f64_range_are_refused_when_reading_json() {
     assert!(run_json(&described).unwrap().passed());
 }
 
-// `ticks` を超える tick の入力と期待は、黙って読み飛ばさずに断る。`ticks` と同じ tick は読む。
+// `ticks` を超える tick の入力・期待・予約の列は、黙って読み飛ばさずに断る。`ticks` と同じ tick は読む。
+// 予約の列の分は、queue/tests.rs の bad_queues_are_refused で見る。
 #[test]
 fn ticks_beyond_ticks_are_refused() {
     let input = |tick: u32| format!(r#"[{{"tick":{tick},"pos":[1,0,0],"action":"use"}}]"#);
@@ -1041,7 +1043,7 @@ fn place_result_is_compared_with_the_record() {
     );
 }
 
-// 報告の 3 種の行。頭の 3 つ目の項は place が 1 件以上の時だけで、行の並びは頭と同じ。wasm の試験も同じ字を見る。
+// 報告の 6 種の行。頭の 3 つ目からの項は違いがある時だけで、行の並びは頭と同じ。wasm の試験も同じ字を見る。
 #[test]
 fn report_lines_are_in_the_order_of_the_head() {
     let at = Pos::new(1, -2, 3);
@@ -1066,11 +1068,35 @@ fn report_lines_are_in_the_order_of_the_head() {
         }],
         statuses: vec![(6, Status::CHAIN_LIMIT | Status::SAFETY)],
         places: vec![place(7, false), place(8, true)],
+        queue: None,
     };
     assert_eq!(
         report.to_string(),
         "r: 不一致 1 マス・状態コード 1 件・記録と違う place 2 件\n  tick 5 (1, -2, 3): 期待 stone / 実際 air\n  tick 6: 状態コード CHAIN_LIMIT | SAFETY\n  tick 7 の place (1, -2, 3): 期待 redstone_lamp[lit=true] / 実際 stone\n  tick 8 の place (1, -2, 3) (マスが変わらない): 期待 redstone_lamp[lit=true] / 実際 stone"
     );
+    let queue = super::queue::QueueReport {
+        compared: 4,
+        wrong: vec![super::queue::Wrong {
+            tick: 3,
+            pos: at,
+            kind: "repeater".to_owned(),
+            expect: Some(super::queue::Due {
+                delay: 2,
+                priority: -1,
+                order: 3,
+            }),
+            actual: None,
+        }],
+        base: 1,
+        total: (5, 6),
+    };
+    report.queue = Some(queue.clone());
+    report.places.truncate(1);
+    assert_eq!(
+        report.to_string(),
+        "r: 不一致 1 マス・状態コード 1 件・記録と違う place 1 件・合わない予約 1 件・番号の基準が違う・番号の合計が違う\n  tick 5 (1, -2, 3): 期待 stone / 実際 air\n  tick 6: 状態コード CHAIN_LIMIT | SAFETY\n  tick 7 の place (1, -2, 3): 期待 redstone_lamp[lit=true] / 実際 stone\n  tick 3 の予約 (1, -2, 3) repeater: 期待 残り 2・優先度 -1・番号 3 / 実際 なし\n  番号の基準: 期待 0 / 実際 1\n  番号の合計: 期待 5 / 実際 6"
+    );
+    report.queue = None;
     report.places.clear();
     assert!(!report.passed());
     assert_eq!(
@@ -1085,6 +1111,51 @@ fn report_lines_are_in_the_order_of_the_head() {
     assert_eq!(report.to_string(), "r: 一致 (tick 0〜9・120 マス)");
     report.places.push(place(0, false));
     assert!(!report.passed());
+    report.places.clear();
+    let same = super::queue::QueueReport {
+        compared: 4,
+        total: (5, 5),
+        ..Default::default()
+    };
+    let with_wrong = super::queue::QueueReport {
+        wrong: queue.wrong.clone(),
+        ..same.clone()
+    };
+    let with_base = |base| super::queue::QueueReport {
+        base,
+        ..same.clone()
+    };
+    let (below, above) = (with_base(-2), with_base(1));
+    let with_total = super::queue::QueueReport {
+        total: (5, 6),
+        ..same.clone()
+    };
+    for (queue, want) in [
+        (
+            same,
+            "r: 一致 (tick 0〜9・120 マス・予約 4 件・番号の合計 5)",
+        ),
+        (
+            with_wrong,
+            "r: 不一致 0 マス・状態コード 0 件・合わない予約 1 件\n  tick 3 の予約 (1, -2, 3) repeater: 期待 残り 2・優先度 -1・番号 3 / 実際 なし",
+        ),
+        (
+            below,
+            "r: 不一致 0 マス・状態コード 0 件・番号の基準が違う\n  番号の基準: 期待 0 / 実際 -2",
+        ),
+        (
+            above,
+            "r: 不一致 0 マス・状態コード 0 件・番号の基準が違う\n  番号の基準: 期待 0 / 実際 1",
+        ),
+        (
+            with_total,
+            "r: 不一致 0 マス・状態コード 0 件・番号の合計が違う\n  番号の合計: 期待 5 / 実際 6",
+        ),
+    ] {
+        report.queue = Some(queue);
+        assert_eq!(report.passed(), want.contains("一致 ("), "{want}");
+        assert_eq!(report.to_string(), want);
+    }
 }
 
 // 入力が立てた状態コードを捨てない。連鎖の上限 0 の世界では、ダストの place と break・レバーの use が CHAIN_LIMIT を立てる
@@ -1134,6 +1205,13 @@ fn statuses_of_place_and_break_are_kept() {
     assert_eq!(
         report.to_string(),
         "x: 不一致 0 マス・状態コード 1 件\n  tick 1: 状態コード UNIMPLEMENTED"
+    );
+    // 状態コードが立った tick の予約も比べる。
+    let queue = r#"{"queue":[{"tick":1,"entries":[{"pos":[0,1,0],"block":"stone","delay":1,"priority":0,"order":0}]}],"orderTotal":0}"#;
+    fixture.queue = Queue::read(&serde_json::from_str(queue).unwrap()).unwrap();
+    assert_eq!(
+        fixture.run().unwrap().to_string(),
+        "x: 不一致 0 マス・状態コード 1 件・合わない予約 1 件\n  tick 1: 状態コード UNIMPLEMENTED\n  tick 1 の予約 (0, 1, 0) stone: 期待 残り 1・優先度 0・番号 0 / 実際 なし"
     );
 }
 
@@ -1665,4 +1743,184 @@ fn unread_fields_are_listed_in_utf8_order() {
         with_inputs(&[item.to_owned()]),
         "inputs の項目 (break) に読まない欄がある: ～, 😀"
     );
+}
+
+// ---- 初めの盤面の BE (点いたコンパレーターの断り・点いていない物の読み込み) ----
+
+const LIT_CMP: &str = "comparator[facing=north,mode=compare,powered=true]";
+const UNLIT_CMP: &str = "comparator[facing=north,mode=compare,powered=false]";
+const SMALL: &str = r#"{"from":[0,0,0],"to":[0,1,0]}"#;
+
+/// 断りの文 (点いたコンパレーター)。
+fn unloadable(pos: &str) -> String {
+    format!("({pos}) の点いたコンパレーターを読み込めない (BE の値を運ぶ欄がまだ無い)")
+}
+
+/// 断りの文 (置けないマス)。
+fn unplaceable(pos: &str) -> String {
+    format!("({pos}) に置けない (高さか格子の枠の外)")
+}
+
+/// 領域・ブロック・入力・ticks だけを決めた盤面を回した報告の全文か、断りの文。
+fn loaded(ticks: &str, region: &str, blocks: &[(&str, &str)], inputs: &[String]) -> String {
+    let cells: Vec<String> = blocks
+        .iter()
+        .map(|(pos, block)| format!(r#"{{"pos":[{pos}],"block":"{block}"}}"#))
+        .collect();
+    text_of(&board(&[
+        ("REGION", region),
+        ("BLOCKS", &list_of(&cells)),
+        ("INPUTS", &list_of(inputs)),
+        ("TICKS", ticks),
+    ]))
+}
+
+// 初めの盤面の点いたコンパレーターは、盤面を進める前に断る (BE の値を運ぶ欄をまだ読まない。docs/architecture.md §6)。
+// 8 つの点いた状態のどれでも。2 つあれば、書いてある先の方。wasm の実行器も、同じ fixture を同じ字で断る。
+#[test]
+fn lit_comparator_in_blocks_is_refused_before_running() {
+    let floor = ("0,0,0", "stone");
+    assert_eq!(
+        loaded("0", SMALL, &[floor, ("0,1,0", LIT_CMP)], &[]),
+        unloadable("0, 1, 0")
+    );
+    let mut lit = 0;
+    for facing in ["north", "south", "west", "east"] {
+        for mode in ["compare", "subtract"] {
+            let state = format!("comparator[facing={facing},mode={mode},powered=true]");
+            let got = loaded("0", SMALL, &[floor, ("0,1,0", &state)], &[]);
+            assert_eq!(got, unloadable("0, 1, 0"), "{state}");
+            lit += 1;
+        }
+    }
+    assert_eq!(lit, 8);
+    let two = [
+        floor,
+        ("0,1,0", UNLIT_CMP),
+        ("0,5,-3", LIT_CMP),
+        ("0,1,0", LIT_CMP),
+    ];
+    assert_eq!(loaded("0", SMALL, &two, &[]), unloadable("0, 5, -3"));
+}
+
+// 点いていないコンパレーターは読み込めて、値 0 の BE と一緒に入り、8 tick 動かない (状態コードも立たない)。
+#[test]
+fn unlit_comparator_loads_and_stays_quiet() {
+    let json = board(&[
+        ("REGION", SMALL),
+        (
+            "BLOCKS",
+            &format!(
+                r#"[{{"pos":[0,0,0],"block":"stone"}},{{"pos":[0,1,0],"block":"{UNLIT_CMP}"}}]"#
+            ),
+        ),
+        ("TICKS", "8"),
+    ]);
+    let fixture = Fixture::parse(&json).unwrap();
+    let mut summaries = Vec::new();
+    let report = fixture
+        .run_observed(|_, world| {
+            let mut text = String::new();
+            world.write_state_summary(&mut text).unwrap();
+            summaries.push(text);
+        })
+        .unwrap();
+    assert!(report.passed(), "{report}");
+    assert_eq!((report.compared, report.statuses.len()), (9 * 2, 0));
+    assert_eq!(summaries.len(), 9);
+    for (t, text) in summaries.iter().enumerate() {
+        let expect = format!(
+            "0,0,0 stone\n0,1,0 {UNLIT_CMP}\ntime {t} clock {t} sky 0 sub 0\nconfig -64 384 1000000 65536 -\nbe 0,1,0 comparator 0\n"
+        );
+        assert_eq!(*text, expect, "tick {t}");
+    }
+}
+
+// 断りの順は「ticks → 領域 → 初めの盤面 (置けないマス → 点いたコンパレーター) → place の高さと枠」。
+// 初めの盤面の 2 つは、1 マスも置く前に確かめる: 置けないマスがあれば、点いた物より先にそれを言い、点いた物を値 0 で
+// 読み込んで進むことは無い。wasm の実行器の対の試験 (packages/engine-js/test/fixture.test.ts) が、同じ fixture を同じ字で見る。
+#[test]
+fn unplaceable_cell_is_reported_before_the_lit_comparator() {
+    let lit = ("0,1,0", LIT_CMP);
+    // 置けないマスが先 (空気でも、高さの外は置けない)。2 つあれば、書いてある先の方。
+    assert_eq!(
+        loaded("1", SMALL, &[("0,400,0", "air")], &[]),
+        unplaceable("0, 400, 0")
+    );
+    assert_eq!(
+        loaded("1", SMALL, &[lit, ("0,400,0", "air")], &[]),
+        unplaceable("0, 400, 0")
+    );
+    assert_eq!(
+        loaded("1", SMALL, &[("0,-65,0", "air"), lit], &[]),
+        unplaceable("0, -65, 0")
+    );
+    let two = [lit, ("0,400,0", "stone"), ("0,-65,0", "stone")];
+    assert_eq!(loaded("1", SMALL, &two, &[]), unplaceable("0, 400, 0"));
+
+    // ticks を超える入力 + 点いた物: ticks が先。
+    assert_eq!(
+        loaded("1", SMALL, &[lit], &[act(5, "0,0,0", "use")]),
+        "inputs の tick 5 が ticks (1) を超える"
+    );
+    // 領域の外の break + 点いた物: 領域が先。
+    assert_eq!(
+        loaded("1", SMALL, &[lit], &[act(0, "3, 0, 0", "break")]),
+        "inputs の break (3, 0, 0) が領域の外にある"
+    );
+    // 点いた物 + 高さの外の place: 初めの盤面が先。
+    assert_eq!(
+        loaded("1", TALL, &[lit], &[place(0, "0, 320, 0", "stone")]),
+        unloadable("0, 1, 0")
+    );
+    // 領域の外の blocks にある点いた物も断る。
+    assert_eq!(
+        loaded("1", SMALL, &[("7,1,7", LIT_CMP)], &[]),
+        unloadable("7, 1, 7")
+    );
+    // 枠の外: 点いた物が格子の端でも、置けないマスを見失わない。
+    assert_eq!(
+        loaded(
+            "1",
+            SMALL,
+            &[("0,0,0", LIT_CMP), ("4096,0,0", "stone")],
+            &[]
+        ),
+        unplaceable("4096, 0, 0")
+    );
+    let three = [
+        ("-16,0,0", LIT_CMP),
+        ("0,0,0", "stone"),
+        ("4080,0,0", "stone"),
+    ];
+    assert_eq!(loaded("1", SMALL, &three, &[]), unplaceable("4080, 0, 0"));
+    assert_eq!(
+        loaded(
+            "1",
+            SMALL,
+            &[("0,0,0", LIT_CMP), ("4096,0,0", LIT_CMP)],
+            &[]
+        ),
+        unplaceable("4096, 0, 0")
+    );
+    // 何も無い所の空気は、枠に数えない (空気まで数えると、(8192, 0, 0) を言う)。
+    let airy = [
+        ("0,0,0", "stone"),
+        ("8192,0,0", "air"),
+        ("0,400,0", "stone"),
+    ];
+    assert_eq!(loaded("1", SMALL, &airy, &[]), unplaceable("0, 400, 0"));
+    // 同じマスに、点いていない物 → 点いた物。
+    assert_eq!(
+        loaded("1", SMALL, &[("0,1,0", UNLIT_CMP), lit], &[]),
+        unloadable("0, 1, 0")
+    );
+    // 同じマスに、同じ点いた状態が続く 2 件目は断らない (断るのは 1 件目)。最後の読めないマスではなく、最初を言う。
+    let last = [
+        ("0,1,0", UNLIT_CMP),
+        ("5,1,0", LIT_CMP),
+        ("0,1,0", LIT_CMP),
+        ("0,1,0", LIT_CMP),
+    ];
+    assert_eq!(loaded("1", SMALL, &last, &[]), unloadable("5, 1, 0"));
 }
