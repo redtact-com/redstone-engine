@@ -47,7 +47,8 @@
 //!   (serde_json は 3 つとも浮動小数として読むので、整数として取り出せない)。
 //!   f64 に収まらない数 (`1e400`・`2e308`・309 桁の整数ほか) は、どの欄にあっても、serde_json が JSON を読む所で断る
 //!   (「JSON が読めない: number out of range at line … column …」)。
-//! - `ticks` を超える tick の入力と期待は断る。黙って読み飛ばすと、書いた期待を比べないまま「一致」と出る。
+//! - `ticks` を超える tick の入力・期待・予約の列は断る。黙って読み飛ばすと、書いた期待を比べないまま「一致」と出る。
+//! - queue (予約の列) と orderTotal (番号の合計) を持つ物は、予約も比べる ([`queue`])。書いてなければ比べない。
 //! - wasm の実行器 (packages/engine-js/test/fixture.ts) も、同じ物を同じ文で断る。
 
 use rse_engine::rse_core::input::{MarkedInput, sort_by_section};
@@ -56,6 +57,9 @@ use rse_engine::{Config, Input, InputSection, Pos, StateId, Status, World, new_w
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt;
+
+mod queue;
+use queue::{Queue, QueueReport, Watch};
 
 /// 位置の鍵 (y・z・x の順に並ぶ)。
 type Key = (i32, i32, i32);
@@ -87,6 +91,8 @@ pub struct Fixture {
         expect(dead_code, reason = "持つだけ。使う所ができたら、この印を外す")
     )]
     pub start_game_time: Option<u64>,
+    /// 予約の列。書いてなければ比べない。
+    pub queue: Option<Queue>,
 }
 
 /// 1 マスの不一致。
@@ -125,25 +131,34 @@ pub struct Report {
     pub statuses: Vec<(u32, Status)>,
     /// 記録と違う結果になった place (当てた順)。
     pub places: Vec<PlaceMismatch>,
+    /// 予約の列の比べ (queue を持つ fixture だけ)。
+    pub queue: Option<QueueReport>,
 }
 
 impl Report {
-    /// 毎 tick の全マスが一致し、状態コードも立たず、place も記録と同じだったか。
+    /// 毎 tick の全マスが一致し、状態コードも立たず、place も記録と同じで、予約の列も合ったか (queue を持つ物だけ)。
     pub fn passed(&self) -> bool {
-        self.mismatches.is_empty() && self.statuses.is_empty() && self.places.is_empty()
+        self.mismatches.is_empty()
+            && self.statuses.is_empty()
+            && self.places.is_empty()
+            && self.queue.as_ref().is_none_or(QueueReport::passed)
     }
 }
 
-/// 合わない tick と座標が分かる形で書く。行の並びは、頭の項と同じ (不一致 → 状態コード → place)。
-/// 頭の 3 つ目の項は、記録と違う place が 1 件以上の時だけ書く。
+/// 合わない tick と座標が分かる形で書く。行の並びは、頭の項と同じ (不一致 → 状態コード → place → 予約 → 番号の基準 → 番号の合計)。
+/// 頭の 3 つ目からの項は、その違いがある時だけ書く。一致の時は、queue を持つ物だけ、予約の件数と番号の合計も書く。
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.passed() {
-            return write!(
+            write!(
                 f,
-                "{}: 一致 (tick 0〜{}・{} マス)",
+                "{}: 一致 (tick 0〜{}・{} マス",
                 self.name, self.ticks, self.compared
-            );
+            )?;
+            if let Some(q) = &self.queue {
+                write!(f, "・予約 {} 件・番号の合計 {}", q.compared, q.total.1)?;
+            }
+            return write!(f, ")");
         }
         write!(
             f,
@@ -154,6 +169,17 @@ impl fmt::Display for Report {
         )?;
         if !self.places.is_empty() {
             write!(f, "・記録と違う place {} 件", self.places.len())?;
+        }
+        if let Some(q) = &self.queue {
+            if !q.wrong.is_empty() {
+                write!(f, "・合わない予約 {} 件", q.wrong.len())?;
+            }
+            if q.base != 0 {
+                write!(f, "・番号の基準が違う")?;
+            }
+            if q.total.0 != q.total.1 {
+                write!(f, "・番号の合計が違う")?;
+            }
         }
         for m in &self.mismatches {
             write!(
@@ -182,6 +208,29 @@ impl fmt::Display for Report {
                 p.tick, p.pos.x, p.pos.y, p.pos.z, p.expect, p.actual
             )?;
         }
+        if let Some(q) = &self.queue {
+            let show =
+                |due: &Option<queue::Due>| due.map_or("なし".to_owned(), |d| d.to_string());
+            for w in &q.wrong {
+                write!(
+                    f,
+                    "\n  tick {} の予約 ({}, {}, {}) {}: 期待 {} / 実際 {}",
+                    w.tick,
+                    w.pos.x,
+                    w.pos.y,
+                    w.pos.z,
+                    w.kind,
+                    show(&w.expect),
+                    show(&w.actual)
+                )?;
+            }
+            if q.base != 0 {
+                write!(f, "\n  番号の基準: 期待 0 / 実際 {}", q.base)?;
+            }
+            if q.total.0 != q.total.1 {
+                write!(f, "\n  番号の合計: 期待 {} / 実際 {}", q.total.0, q.total.1)?;
+            }
+        }
         Ok(())
     }
 }
@@ -199,6 +248,8 @@ const ROOT_KEYS: &[&str] = &[
     "blocks",
     "inputs",
     "expect",
+    "queue",
+    "orderTotal",
     "startGameTime",
     "generated",
 ];
@@ -265,16 +316,17 @@ fn tick_of(value: &Value, name: &str) -> Result<u32, String> {
         .ok_or(format!("欄 {name} が 0 以上の整数でない"))
 }
 
-/// startGameTime の上限 (2^53 − 1)。wasm の実行器の数 (f64) が、どの整数も字面のとおりに持てる所まで。
-const MAX_GAME_TIME: u64 = (1 << 53) - 1;
+/// 大きな整数の欄 (startGameTime と、queue の order・orderTotal) の上限 (2^53 − 1)。
+/// wasm の実行器の数 (f64) が、どの整数も字面のとおりに持てる所まで。
+const MAX_SAFE: u64 = (1 << 53) - 1;
 
-/// 書いてなくてもよい時刻の欄。書いてあれば、0 以上で [`MAX_GAME_TIME`] 以下の整数の字面であること (null も断る)。
+/// 書いてなくてもよい時刻の欄。書いてあれば、0 以上で [`MAX_SAFE`] 以下の整数の字面であること (null も断る)。
 fn optional_game_time(value: &Value, name: &str) -> Result<Option<u64>, String> {
     let Some(value) = value.get(name) else {
         return Ok(None);
     };
     match value.as_u64() {
-        Some(n) if n <= MAX_GAME_TIME => Ok(Some(n)),
+        Some(n) if n <= MAX_SAFE => Ok(Some(n)),
         _ => Err(format!("欄 {name} が 0 以上の整数でない")),
     }
 }
@@ -411,6 +463,8 @@ impl Fixture {
             expect.push((tick_of(entry, "tick")?, changes));
         }
 
+        let queue = Queue::read(&root)?;
+
         // 読む順は wasm の実行器と同じにする (どちらの欄も崩れている時に、同じ文で断るため)。
         let name = text(&root, "name")?;
         let mc_version = text(&root, "mcVersion")?;
@@ -429,6 +483,7 @@ impl Fixture {
             inputs,
             expect,
             start_game_time,
+            queue,
         })
     }
 
@@ -458,7 +513,7 @@ impl Fixture {
         })
     }
 
-    /// `ticks` を超える tick の入力と期待を断る (冒頭の注)。入力・期待の順に見て、最初の 1 つを出す。
+    /// `ticks` を超える tick の入力・期待・予約の列を断る (冒頭の注)。入力・期待・予約の列の順に見て、最初の 1 つを出す。
     fn check_ticks(&self) -> Result<(), String> {
         if let Some((tick, _)) = self.inputs.iter().find(|(tick, _)| *tick > self.ticks) {
             return Err(format!(
@@ -469,6 +524,13 @@ impl Fixture {
         if let Some((tick, _)) = self.expect.iter().find(|(tick, _)| *tick > self.ticks) {
             return Err(format!(
                 "expect の tick {tick} が ticks ({}) を超える",
+                self.ticks
+            ));
+        }
+        let columns = self.queue.iter().flat_map(|q| &q.columns);
+        if let Some((tick, _)) = columns.into_iter().find(|(tick, _)| *tick > self.ticks) {
+            return Err(format!(
+                "queue の tick {tick} が ticks ({}) を超える",
                 self.ticks
             ));
         }
@@ -590,7 +652,9 @@ impl Fixture {
             mismatches: Vec::new(),
             statuses: Vec::new(),
             places: Vec::new(),
+            queue: None,
         };
+        let mut watch = self.queue.as_ref().map(|queue| Watch::new(queue, &world));
         for t in 0..=self.ticks {
             // 初めの盤面は tick −1 の状態。t = 0 では進めず、tick 0 の入力だけを適用する (冒頭の注)。
             let mut status = Status::OK;
@@ -607,6 +671,9 @@ impl Fixture {
                 report.statuses.push((t, status));
             }
             observe(t, &mut world);
+            if let Some(watch) = &mut watch {
+                watch.tick(t, &world);
+            }
             for (tick, changes) in &self.expect {
                 if *tick != t {
                     continue;
@@ -637,6 +704,7 @@ impl Fixture {
                 }
             }
         }
+        report.queue = watch.map(|watch| watch.finish(&world));
         Ok(report)
     }
 }
