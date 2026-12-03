@@ -486,7 +486,7 @@ fn g6_family_table() {
 }
 
 // G7: 決めた数百本の中に、支えの無い手・置いた瞬間に locked になるリピーター・天井付き・壁付きが、それぞれ 1 つ以上ある。
-// locked と天井付きは rest に組む物なので、rest の中でも 1 つ以上 (組むのをやめると落ちる)。
+// locked と天井付きは rest に組む物なので、rest の中で 10 手以上 (組むのをやめると落ちる)。
 #[test]
 fn g7_mixed_moves_appear() {
     // 型ごとの (支えの無い手, locked, 天井付き, 壁付き)
@@ -537,8 +537,9 @@ fn g7_mixed_moves_appear() {
         (0..4).all(|i| sum(i) > 0),
         "支えの無い手・locked・天井付き・壁付き: {counts:?}"
     );
+    // 組むのをやめても、探す規則で少しは出る。組んだ分が効いていることを数で見る (今の種で locked 40 手・天井付き 20 手前後)
     assert!(
-        counts["rest"][1] > 0 && counts["rest"][2] > 0,
+        counts["rest"][1] >= 10 && counts["rest"][2] >= 10,
         "rest に組む物: {counts:?}"
     );
     assert_eq!(
