@@ -1,6 +1,6 @@
 [package]
 name = "rse-cli"
-description = "native の道具: fixture の実行器・状態表の書き出し。serde はこの crate だけで使う"
+description = "native の道具: fixture の実行器・状態表の書き出し・乱数の回路と 26.3 の記録との対の比べ (rse gen)。serde はこの crate だけで使う"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

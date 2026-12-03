@@ -1,0 +1,1417 @@
+{
+ "note": "docs/random-circuits.md の「変異の一覧」。前の字は今の木に 1 回ずつある (tools/fuzz/fuzz.test.ts の T1)",
+ "mutations": [
+  {
+   "name": "NC の順で西と東を入れ替える",
+   "group": "骨格の順",
+   "source": "段 3 の設計の試作 (s3-skeleton)",
+   "edits": [
+    {
+     "file": "crates/rse-java/src/dir.rs",
+     "before": "    pub const NC_ORDER: [Dir; 6] = [\n        Dir::West,\n        Dir::East,",
+     "after": "    pub const NC_ORDER: [Dir; 6] = [\n        Dir::East,\n        Dir::West,"
+    }
+   ]
+  },
+  {
+   "name": "NC の順で北と南を入れ替える",
+   "group": "骨格の順",
+   "source": "段 3 の設計の試作 (s3-skeleton)",
+   "edits": [
+    {
+     "file": "crates/rse-java/src/dir.rs",
+     "before": "        Dir::Up,\n        Dir::North,\n        Dir::South,\n    ];\n\n    /// 形状更新",
+     "after": "        Dir::Up,\n        Dir::South,\n        Dir::North,\n    ];\n\n    /// 形状更新"
+    }
+   ]
+  },
+  {
+   "name": "SU の順で西と東を入れ替える",
+   "group": "骨格の順",
+   "source": "段 3 の設計の試作 (s3-skeleton)",
+   "edits": [
+    {
+     "file": "crates/rse-java/src/dir.rs",
+     "before": "    pub const SU_ORDER: [Dir; 6] = [\n        Dir::West,\n        Dir::East,",
+     "after": "    pub const SU_ORDER: [Dir; 6] = [\n        Dir::East,\n        Dir::West,"
+    }
+   ]
+  },
+  {
+   "name": "NC を SU の後に出す (書き込み)",
+   "group": "骨格の順",
+   "source": "段 3 の設計の試作 (s3-skeleton)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/set_block.rs",
+     "before": "        // 手順 8: NC。送り元は古いブロック (V04 §5.4)。続けて CU。送り元は新しいブロック。\n        // 最外では、NC の連鎖を回し切ってから CU を積む。その間に `pos` が別のブロックになっていても、CU を出すかと\n        // 送り元は、書いた状態で決め、世界を読み直さない (V04 §4.8 の CU の送り元)。読み直すのは、NC の前の 1 回\n        // (手順 5) だけである。\n        if flags.has(UpdateFlags::NEIGHBORS) {\n            self.update_neighbors_at(pos, old.block(), None);\n            if state.has(flag::ANALOG_OUTPUT) {\n                self.update_neighbour_for_output_signal(pos, state.block());\n            }\n        }\n        // 手順 9: SU。フラグから 1 と 32 を落とし、残り回数を 1 減らして渡す。\n        // 1 を落とすので、SU の結果で起きた書き込みは NC を出さない (V04 §5.3)。\n        if !flags.has(UpdateFlags::KNOWN_SHAPE) && left > 0 {\n            let passed = flags\n                .without(UpdateFlags::NEIGHBORS)\n                .without(UpdateFlags::SUPPRESS_DROPS);\n            R::update_indirect_shapes(self, pos, old, passed, left - 1);\n            self.update_neighbour_shapes(pos, state, passed, left - 1);\n            R::update_indirect_shapes(self, pos, state, passed, left - 1);\n        }\n",
+     "after": "        // 手順 9: SU。フラグから 1 と 32 を落とし、残り回数を 1 減らして渡す。\n        // 1 を落とすので、SU の結果で起きた書き込みは NC を出さない (V04 §5.3)。\n        if !flags.has(UpdateFlags::KNOWN_SHAPE) && left > 0 {\n            let passed = flags\n                .without(UpdateFlags::NEIGHBORS)\n                .without(UpdateFlags::SUPPRESS_DROPS);\n            R::update_indirect_shapes(self, pos, old, passed, left - 1);\n            self.update_neighbour_shapes(pos, state, passed, left - 1);\n            R::update_indirect_shapes(self, pos, state, passed, left - 1);\n        }\n        // 手順 8: NC。送り元は古いブロック (V04 §5.4)。続けて CU。送り元は新しいブロック。\n        // 最外では、NC の連鎖を回し切ってから CU を積む。その間に `pos` が別のブロックになっていても、CU を出すかと\n        // 送り元は、書いた状態で決め、世界を読み直さない (V04 §4.8 の CU の送り元)。読み直すのは、NC の前の 1 回\n        // (手順 5) だけである。\n        if flags.has(UpdateFlags::NEIGHBORS) {\n            self.update_neighbors_at(pos, old.block(), None);\n            if state.has(flag::ANALOG_OUTPUT) {\n                self.update_neighbour_for_output_signal(pos, state.block());\n            }\n        }\n"
+    }
+   ]
+  },
+  {
+   "name": "入れ子の更新を逆順に積む",
+   "group": "骨格の順",
+   "source": "段 3 の設計の試作 (s3-skeleton)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/update.rs",
+     "before": "            while let Some(update) = self.updater.added.pop() {\n                self.updater.stack.push(update);\n            }",
+     "after": "            let added = core::mem::take(&mut self.updater.added);\n            for update in added {\n                self.updater.stack.push(update);\n            }"
+    }
+   ]
+  },
+  {
+   "name": "予約順のカウンターを、捨てた時に進めない",
+   "group": "骨格の順",
+   "source": "段 3 の設計の試作 (s3-skeleton)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/ticks.rs",
+     "before": "        self.sub_tick += 1;\n        let added = self.block_ticks.schedule(ScheduledTick {\n            kind,\n            pos,\n            trigger: self.game_time + delay as i64,\n            priority,\n            sub,\n        });\n",
+     "after": "        let added = self.block_ticks.schedule(ScheduledTick {\n            kind,\n            pos,\n            trigger: self.game_time + delay as i64,\n            priority,\n            sub,\n        });\n        if added {\n            self.sub_tick += 1;\n        }\n"
+    }
+   ]
+  },
+  {
+   "name": "集める段: チャンクの間で予約順だけを見る",
+   "group": "骨格の順",
+   "source": "段 3 の設計の試作 (s3-skeleton)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/ticks.rs",
+     "before": "if runner_up.is_some_and(|best| (p, s) > best) {",
+     "after": "if runner_up.is_some_and(|best| s > best.1) {"
+    }
+   ]
+  },
+  {
+   "name": "置いた後のフックを呼ばない",
+   "group": "骨格の順",
+   "source": "段 3 の設計の試作 (s3-skeleton)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/input.rs",
+     "before": "            // 5b. 5a の連鎖の後に読み直さない。渡すのは 5 で読んだ状態。\n            R::set_placed_by(self, pos, now);\n",
+     "after": "            // 5b. 5a の連鎖の後に読み直さない。渡すのは 5 で読んだ状態。\n"
+    }
+   ]
+  },
+  {
+   "name": "書き込みの読み直し (手順 5) を飛ばす",
+   "group": "骨格の順",
+   "source": "段 3 の設計の試作 (s3-skeleton)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/set_block.rs",
+     "before": "        if self.world.get(pos) != state {\n            return true;\n        }\n        // 手順 8: NC。",
+     "after": "        // 手順 8: NC。"
+    }
+   ]
+  },
+  {
+   "name": "撤去フックを設置フックの後に呼ぶ",
+   "group": "骨格の順",
+   "source": "段 3 の設計の試作 (s3-skeleton)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/set_block.rs",
+     "before": "        // 手順 7: 撤去フック。「ブロックが変わった、または新しいブロックがレール系」かつ\n        // 「フラグ 1 か 64 がある」時だけ呼ぶ。フラグ 2 だけの置き換えでは呼ばない (V04 §5.8)。\n        if (block_changed || state.behavior().is_rail())\n            && (flags.has(UpdateFlags::NEIGHBORS) || moved)\n        {\n            R::on_remove(self, pos, old, moved);\n        }\n        // 手順 8: 読み直す。撤去フックの中で別のブロックに変わっていたら「無し」。\n        if self.world.get(pos).block() != state.block() {\n            return None;\n        }\n        // 手順 9: 設置フック。プロパティだけ変わった時も呼ぶ。フラグ 512 があれば呼ばない。\n        if !flags.has(UpdateFlags::SKIP_ON_PLACE) {\n            R::on_place(self, pos, state, old, moved);\n        }\n",
+     "after": "        // 手順 8: 読み直す。撤去フックの中で別のブロックに変わっていたら「無し」。\n        if self.world.get(pos).block() != state.block() {\n            return None;\n        }\n        // 手順 9: 設置フック。プロパティだけ変わった時も呼ぶ。フラグ 512 があれば呼ばない。\n        if !flags.has(UpdateFlags::SKIP_ON_PLACE) {\n            R::on_place(self, pos, state, old, moved);\n        }\n        // 手順 7: 撤去フック。「ブロックが変わった、または新しいブロックがレール系」かつ\n        // 「フラグ 1 か 64 がある」時だけ呼ぶ。フラグ 2 だけの置き換えでは呼ばない (V04 §5.8)。\n        if (block_changed || state.behavior().is_rail())\n            && (flags.has(UpdateFlags::NEIGHBORS) || moved)\n        {\n            R::on_remove(self, pos, old, moved);\n        }\n"
+    }
+   ]
+  },
+  {
+   "name": "弱い信号 0",
+   "group": "素子",
+   "source": "#49 の muts.py (M1)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/redstone_block.rs",
+     "before": "pub const fn signal() -> i32 {\n    MAX_SIGNAL",
+     "after": "pub const fn signal() -> i32 {\n    MAX_SIGNAL - 15"
+    }
+   ]
+  },
+  {
+   "name": "弱い信号 14",
+   "group": "素子",
+   "source": "#49 の muts.py (M1)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/redstone_block.rs",
+     "before": "pub const fn signal() -> i32 {\n    MAX_SIGNAL",
+     "after": "pub const fn signal() -> i32 {\n    MAX_SIGNAL - 1"
+    }
+   ]
+  },
+  {
+   "name": "族で強い信号 15",
+   "group": "素子",
+   "source": "#49 の muts.py (M3)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/redstone_block.rs",
+     "before": "pub const fn direct_signal() -> i32 {\n    0",
+     "after": "pub const fn direct_signal() -> i32 {\n    15"
+    }
+   ]
+  },
+  {
+   "name": "導体にする",
+   "group": "素子",
+   "source": "#49 の muts.py (M4)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/table.rs",
+     "before": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: support::ALL,",
+     "after": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID | flag::CONDUCTOR,\n        support: support::ALL,"
+    }
+   ]
+  },
+  {
+   "name": "信号源の印を外す",
+   "group": "素子",
+   "source": "#49 の muts.py (M5)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/table.rs",
+     "before": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: support::ALL,",
+     "after": "flags: flag::FULL_COLLISION | flag::SOLID,\n        support: support::ALL,"
+    }
+   ]
+  },
+  {
+   "name": "側面の名指しを外す",
+   "group": "素子",
+   "source": "#49 の muts.py (M6)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/signal.rs",
+     "before": "            Behavior::RedstoneBlock => MAX_SIGNAL,\n",
+     "after": ""
+    }
+   ]
+  },
+  {
+   "name": "側面の名指しを 14",
+   "group": "素子",
+   "source": "#49 の muts.py (M6)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/signal.rs",
+     "before": "            Behavior::RedstoneBlock => MAX_SIGNAL,\n",
+     "after": "            Behavior::RedstoneBlock => MAX_SIGNAL - 1,\n"
+    }
+   ]
+  },
+  {
+   "name": "側面の名指しを弱い信号で読む",
+   "group": "素子",
+   "source": "#49 の muts.py (M6)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/signal.rs",
+     "before": "            Behavior::RedstoneBlock => MAX_SIGNAL,\n",
+     "after": "            Behavior::RedstoneBlock => self.signal(pos, dir),\n"
+    }
+   ]
+  },
+  {
+   "name": "限定でも 15",
+   "group": "素子",
+   "source": "#49 の muts.py (M7)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/signal.rs",
+     "before": "        if diodes_only {\n",
+     "after": "        if diodes_only && kind != Behavior::RedstoneBlock {\n"
+    }
+   ]
+  },
+  {
+   "name": "面の支え 無し",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (行: 支え)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/table.rs",
+     "before": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: support::ALL,",
+     "after": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: support::NONE,"
+    }
+   ]
+  },
+  {
+   "name": "面の支え 上面だけ",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (行: 支え)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/table.rs",
+     "before": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: support::ALL,",
+     "after": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: support::bit(Dir::Up, SupportType::Full) | support::bit(Dir::Up, SupportType::Center) | support::bit(Dir::Up, SupportType::Rigid),"
+    }
+   ]
+  },
+  {
+   "name": "面の支え RIGID を外す",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (行: 支え)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/table.rs",
+     "before": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: support::ALL,",
+     "after": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: support::ALL & 0xFFF,"
+    }
+   ]
+  },
+  {
+   "name": "面の支え ダイオードと同じ",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (行: 支え)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/table.rs",
+     "before": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: support::ALL,",
+     "after": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: DIODE_SUPPORT,"
+    }
+   ]
+  },
+  {
+   "name": "legacy solid を外す",
+   "group": "素子",
+   "source": "#49 の muts.py (行: ほかのビット)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/table.rs",
+     "before": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: support::ALL,",
+     "after": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION,\n        support: support::ALL,"
+    }
+   ]
+  },
+  {
+   "name": "満杯の当たり判定を外す",
+   "group": "素子",
+   "source": "#49 の muts.py (行: ほかのビット)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/table.rs",
+     "before": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: support::ALL,",
+     "after": "flags: flag::SIGNAL_SOURCE | flag::SOLID,\n        support: support::ALL,"
+    }
+   ]
+  },
+  {
+   "name": "HAS_BE",
+   "group": "素子",
+   "source": "#49 の muts.py (行: ほかのビット)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/table.rs",
+     "before": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: support::ALL,",
+     "after": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID | flag::HAS_BE,\n        support: support::ALL,"
+    }
+   ]
+  },
+  {
+   "name": "ANALOG_OUTPUT",
+   "group": "素子",
+   "source": "#49 の muts.py (行: ほかのビット)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/table.rs",
+     "before": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: support::ALL,",
+     "after": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID | flag::ANALOG_OUTPUT,\n        support: support::ALL,"
+    }
+   ]
+  },
+  {
+   "name": "REPLACEABLE",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (行: ほかのビット)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/table.rs",
+     "before": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: support::ALL,",
+     "after": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID | flag::REPLACEABLE,\n        support: support::ALL,"
+    }
+   ]
+  },
+  {
+   "name": "UNBREAKABLE",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (行: ほかのビット)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/table.rs",
+     "before": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: support::ALL,",
+     "after": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID | flag::UNBREAKABLE,\n        support: support::ALL,"
+    }
+   ]
+  },
+  {
+   "name": "斜めにも接続 (Always)",
+   "group": "素子",
+   "source": "#49 の muts.py (行: 接続と種類)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/table.rs",
+     "before": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: support::ALL,\n        wire: WireConnect::Source",
+     "after": "flags: flag::SIGNAL_SOURCE | flag::FULL_COLLISION | flag::SOLID,\n        support: support::ALL,\n        wire: WireConnect::Always"
+    }
+   ]
+  },
+  {
+   "name": "is_diode に足す",
+   "group": "素子",
+   "source": "#49 の muts.py (行: 接続と種類)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/state.rs",
+     "before": "matches!(self, Behavior::Repeater | Behavior::Comparator)",
+     "after": "matches!(self, Behavior::Repeater | Behavior::Comparator | Behavior::RedstoneBlock)"
+    }
+   ]
+  },
+  {
+   "name": "CU: 導体 → 上面 FULL",
+   "group": "素子",
+   "source": "#49 の muts.py (CU の導体か)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/update.rs",
+     "before": "} else if state.is_conductor() {\n                let far",
+     "after": "} else if state.is_face_sturdy(Dir::Up, crate::state::SupportType::Full) {\n                let far"
+    }
+   ]
+  },
+  {
+   "name": "CU: 導体 → 上面 CENTER",
+   "group": "素子",
+   "source": "#49 の muts.py (CU の導体か)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/update.rs",
+     "before": "} else if state.is_conductor() {\n                let far",
+     "after": "} else if state.is_face_sturdy(Dir::Up, crate::state::SupportType::Center) {\n                let far"
+    }
+   ]
+  },
+  {
+   "name": "CU: 導体 → 上面 RIGID",
+   "group": "素子",
+   "source": "#49 の muts.py (CU の導体か)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/update.rs",
+     "before": "} else if state.is_conductor() {\n                let far",
+     "after": "} else if state.is_face_sturdy(Dir::Up, crate::state::SupportType::Rigid) {\n                let far"
+    }
+   ]
+  },
+  {
+   "name": "CU: 導体 → 満杯の当たり判定",
+   "group": "素子",
+   "source": "#49 の muts.py (CU の導体か)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/update.rs",
+     "before": "} else if state.is_conductor() {\n                let far",
+     "after": "} else if state.has(crate::state::flag::FULL_COLLISION) {\n                let far"
+    }
+   ]
+  },
+  {
+   "name": "CU: 導体 → legacy solid",
+   "group": "素子",
+   "source": "#49 の muts.py (CU の導体か)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/update.rs",
+     "before": "} else if state.is_conductor() {\n                let far",
+     "after": "} else if state.has(crate::state::flag::SOLID) {\n                let far"
+    }
+   ]
+  },
+  {
+   "name": "中継: 導体 → 満杯",
+   "group": "素子",
+   "source": "#49 の muts.py (中継の導体か)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/signal.rs",
+     "before": "        if state.is_conductor() {",
+     "after": "        if state.has(crate::state::flag::FULL_COLLISION) {"
+    }
+   ]
+  },
+  {
+   "name": "上りの載せられるかを導体で",
+   "group": "素子",
+   "source": "#49 の muts.py (ダストの式)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "            || near_state.is_face_sturdy(Dir::Up, SupportType::Full)\n",
+     "after": "            || near_state.is_conductor()\n"
+    }
+   ]
+  },
+  {
+   "name": "上りの側面を導体で",
+   "group": "素子",
+   "source": "#49 の muts.py (ダストの式)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "return if near_state.is_face_sturdy(dir.opposite(), SupportType::Full) {",
+     "after": "return if near_state.is_conductor() {"
+    }
+   ]
+  },
+  {
+   "name": "支えを導体で",
+   "group": "素子",
+   "source": "#49 の muts.py (ダストの式)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "    below.is_face_sturdy(Dir::Up, SupportType::Full) || below",
+     "after": "    below.is_conductor() || below"
+    }
+   ]
+  },
+  {
+   "name": "真上を支えで切る",
+   "group": "素子",
+   "source": "#49 の muts.py (ダストの式)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "!lv.get_state(pos.offset(Dir::Up)).is_conductor()",
+     "after": "!lv.get_state(pos.offset(Dir::Up)).is_face_sturdy(Dir::Down, SupportType::Full)"
+    }
+   ]
+  },
+  {
+   "name": "角の確認を支えで",
+   "group": "素子",
+   "source": "#49 の muts.py (ダストの式)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "let vertical = if lv.get_state(near).is_conductor() {",
+     "after": "let vertical = if lv.get_state(near).is_face_sturdy(Dir::Up, SupportType::Full) {"
+    }
+   ]
+  },
+  {
+   "name": "下りを支えで切る",
+   "group": "素子",
+   "source": "#49 の muts.py (等価)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "!near_state.is_conductor() && lv.get_state(near.offset(Dir::Down))",
+     "after": "!near_state.is_face_sturdy(Dir::Up, SupportType::Full) && lv.get_state(near.offset(Dir::Down))"
+    }
+   ]
+  },
+  {
+   "name": "電力の上りを支えで読む",
+   "group": "素子",
+   "source": "#49 の muts.py (等価)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "let near_conducts = lv.get_state(near).is_conductor();",
+     "after": "let near_conducts = lv.get_state(near).is_face_sturdy(Dir::Up, SupportType::Full);"
+    }
+   ]
+  },
+  {
+   "name": "電力の覆いを支えで",
+   "group": "素子",
+   "source": "#49 の muts.py (等価)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "let covered = lv.get_state(pos.offset(Dir::Up)).is_conductor();",
+     "after": "let covered = lv.get_state(pos.offset(Dir::Up)).is_face_sturdy(Dir::Down, SupportType::Full);"
+    }
+   ]
+  },
+  {
+   "name": "使う: 上面の支え",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (ダストの使う)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "if held.0[i].is_connected() != next.0[i].is_connected() && lv.is_conductor(near) {",
+     "after": "if held.0[i].is_connected() != next.0[i].is_connected() && lv.get_state(near).is_face_sturdy(Dir::Up, SupportType::Full) {"
+    }
+   ]
+  },
+  {
+   "name": "使う: 満杯の当たり判定",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (ダストの使う)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "if held.0[i].is_connected() != next.0[i].is_connected() && lv.is_conductor(near) {",
+     "after": "if held.0[i].is_connected() != next.0[i].is_connected() && lv.get_state(near).has(rse_core::state::flag::FULL_COLLISION) {"
+    }
+   ]
+  },
+  {
+   "name": "使う: legacy solid",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (ダストの使う)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "if held.0[i].is_connected() != next.0[i].is_connected() && lv.is_conductor(near) {",
+     "after": "if held.0[i].is_connected() != next.0[i].is_connected() && lv.get_state(near).has(rse_core::state::flag::SOLID) {"
+    }
+   ]
+  },
+  {
+   "name": "使う: 横の面の支え",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (ダストの使う)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "if held.0[i].is_connected() != next.0[i].is_connected() && lv.is_conductor(near) {",
+     "after": "if held.0[i].is_connected() != next.0[i].is_connected() && lv.get_state(near).is_face_sturdy(dir.opposite(), SupportType::Full) {"
+    }
+   ]
+  },
+  {
+   "name": "使う: 空気でなければ",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (ダストの使う)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "if held.0[i].is_connected() != next.0[i].is_connected() && lv.is_conductor(near) {",
+     "after": "if held.0[i].is_connected() != next.0[i].is_connected() && !lv.get_state(near).is_air() {"
+    }
+   ]
+  },
+  {
+   "name": "使う: 導体を見ない",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (ダストの使う)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "if held.0[i].is_connected() != next.0[i].is_connected() && lv.is_conductor(near) {",
+     "after": "if held.0[i].is_connected() != next.0[i].is_connected() {"
+    }
+   ]
+  },
+  {
+   "name": "使う: 接続の変化を見ない",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (ダストの使う)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "if held.0[i].is_connected() != next.0[i].is_connected() && lv.is_conductor(near) {",
+     "after": "if lv.is_conductor(near) {"
+    }
+   ]
+  },
+  {
+   "name": "使う: いつも出さない",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (ダストの使う)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "if held.0[i].is_connected() != next.0[i].is_connected() && lv.is_conductor(near) {",
+     "after": "if false {"
+    }
+   ]
+  },
+  {
+   "name": "レバーの支えを導体で",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (レバーとリピーターの支え)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/attached.rs",
+     "before": ".is_face_sturdy(toward_switch, SupportType::Full)",
+     "after": ".is_conductor()"
+    }
+   ]
+  },
+  {
+   "name": "リピーターの足場を導体で",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (レバーとリピーターの支え)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-diode/src/lib.rs",
+     "before": ".is_face_sturdy(Dir::Up, SupportType::Rigid)",
+     "after": ".is_conductor()"
+    }
+   ]
+  },
+  {
+   "name": "外側の NC も出す",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (4.14)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/set_block.rs",
+     "before": "        if self.world.get(pos) != state {\n            return true;\n        }",
+     "after": "        if self.world.get(pos) != state {\n            if flags.has(UpdateFlags::NEIGHBORS) { self.update_neighbors_at(pos, old.block(), None); }\n            return true;\n        }"
+    }
+   ]
+  },
+  {
+   "name": "外側の SU も出す",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (4.14)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/set_block.rs",
+     "before": "        if self.world.get(pos) != state {\n            return true;\n        }",
+     "after": "        if self.world.get(pos) != state {\n            let passed = flags.without(UpdateFlags::NEIGHBORS).without(UpdateFlags::SUPPRESS_DROPS);\n            R::update_indirect_shapes(self, pos, old, passed, left - 1);\n            self.update_neighbour_shapes(pos, state, passed, left - 1);\n            R::update_indirect_shapes(self, pos, state, passed, left - 1);\n            return true;\n        }"
+    }
+   ]
+  },
+  {
+   "name": "読み直さない (NC と SU)",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (4.14)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/set_block.rs",
+     "before": "        if self.world.get(pos) != state {\n            return true;\n        }",
+     "after": ""
+    }
+   ]
+  },
+  {
+   "name": "外側の斜めを 2 回",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (4.14 斜めだけ)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/set_block.rs",
+     "before": "        if self.world.get(pos) != state {\n            return true;\n        }",
+     "after": "        if self.world.get(pos) != state {\n            let passed = flags.without(UpdateFlags::NEIGHBORS).without(UpdateFlags::SUPPRESS_DROPS);\n            R::update_indirect_shapes(self, pos, old, passed, left - 1);\n            R::update_indirect_shapes(self, pos, state, passed, left - 1);\n            return true;\n        }"
+    }
+   ]
+  },
+  {
+   "name": "外側の斜めを新しい状態で",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (4.14 斜めだけ)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/set_block.rs",
+     "before": "        if self.world.get(pos) != state {\n            return true;\n        }",
+     "after": "        if self.world.get(pos) != state {\n            let passed = flags.without(UpdateFlags::NEIGHBORS).without(UpdateFlags::SUPPRESS_DROPS);\n            R::update_indirect_shapes(self, pos, state, passed, left - 1);\n            return true;\n        }"
+    }
+   ]
+  },
+  {
+   "name": "外側の斜めを今の状態で",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (4.14 斜めだけ)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/set_block.rs",
+     "before": "        if self.world.get(pos) != state {\n            return true;\n        }",
+     "after": "        if self.world.get(pos) != state {\n            let passed = flags.without(UpdateFlags::NEIGHBORS).without(UpdateFlags::SUPPRESS_DROPS);\n            let now = self.world.get(pos);\n            R::update_indirect_shapes(self, pos, now, passed, left - 1);\n            return true;\n        }"
+    }
+   ]
+  },
+  {
+   "name": "外側の斜めを古い状態で 1 回",
+   "group": "素子",
+   "source": "#49 の muts.py (等価)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/set_block.rs",
+     "before": "        if self.world.get(pos) != state {\n            return true;\n        }",
+     "after": "        if self.world.get(pos) != state {\n            let passed = flags.without(UpdateFlags::NEIGHBORS).without(UpdateFlags::SUPPRESS_DROPS);\n            R::update_indirect_shapes(self, pos, old, passed, left - 1);\n            return true;\n        }"
+    }
+   ]
+  },
+  {
+   "name": "置いた時だけ、power の SU を出さず外側の SU を出す",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts.py (4.14 斜めだけ)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/set_block.rs",
+     "before": "        if self.world.get(pos) != state {\n            return true;\n        }",
+     "after": "        if self.world.get(pos) != state {\n            let passed = flags.without(UpdateFlags::NEIGHBORS).without(UpdateFlags::SUPPRESS_DROPS);\n            R::update_indirect_shapes(self, pos, old, passed, left - 1);\n            self.update_neighbour_shapes(pos, state, passed, left - 1);\n            R::update_indirect_shapes(self, pos, state, passed, left - 1);\n            return true;\n        }"
+    },
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "    update_power_strength(lv, pos, state);\n    for dir in Dir::VERTICAL {",
+     "after": "    PLACING.store(true, core::sync::atomic::Ordering::Relaxed);\n    update_power_strength(lv, pos, state);\n    PLACING.store(false, core::sync::atomic::Ordering::Relaxed);\n    for dir in Dir::VERTICAL {"
+    },
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "lv.set_block(pos, state.with_value(POWER, target), UpdateFlags::CLIENTS);",
+     "after": "let f = if PLACING.swap(false, core::sync::atomic::Ordering::Relaxed) { UpdateFlags(18) } else { UpdateFlags::CLIENTS };\n        lv.set_block(pos, state.with_value(POWER, target), f);"
+    },
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "fn update_power_strength<R",
+     "after": "pub static PLACING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);\nfn update_power_strength<R"
+    }
+   ]
+  },
+  {
+   "name": "覆いを、いつも偽",
+   "group": "素子",
+   "source": "#49 の muts2.py (覆いと上り)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "let covered = lv.get_state(pos.offset(Dir::Up)).is_conductor();",
+     "after": "let covered = false;"
+    }
+   ]
+  },
+  {
+   "name": "覆いを、いつも真",
+   "group": "素子",
+   "source": "#49 の muts2.py (覆いと上り)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "let covered = lv.get_state(pos.offset(Dir::Up)).is_conductor();",
+     "after": "let covered = true;"
+    }
+   ]
+  },
+  {
+   "name": "覆いを、上面の支えで",
+   "group": "素子",
+   "source": "#49 の muts2.py (覆いと上り)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "let covered = lv.get_state(pos.offset(Dir::Up)).is_conductor();",
+     "after": "let covered = lv.get_state(pos.offset(Dir::Up)).is_face_sturdy(Dir::Up, SupportType::Full);"
+    }
+   ]
+  },
+  {
+   "name": "覆いを、満杯の当たり判定で",
+   "group": "素子",
+   "source": "#49 の muts2.py (覆いと上り)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "let covered = lv.get_state(pos.offset(Dir::Up)).is_conductor();",
+     "after": "let covered = lv.get_state(pos.offset(Dir::Up)).has(rse_core::state::flag::FULL_COLLISION);"
+    }
+   ]
+  },
+  {
+   "name": "覆いを、空気でないで",
+   "group": "素子",
+   "source": "#49 の muts2.py (覆いと上り)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "let covered = lv.get_state(pos.offset(Dir::Up)).is_conductor();",
+     "after": "let covered = !lv.get_state(pos.offset(Dir::Up)).is_air();"
+    }
+   ]
+  },
+  {
+   "name": "覆いを、legacy solid で",
+   "group": "素子",
+   "source": "#49 の muts2.py (覆いと上り)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "let covered = lv.get_state(pos.offset(Dir::Up)).is_conductor();",
+     "after": "let covered = lv.get_state(pos.offset(Dir::Up)).has(rse_core::state::flag::SOLID);"
+    }
+   ]
+  },
+  {
+   "name": "上りを、いつも偽",
+   "group": "素子",
+   "source": "#49 の muts2.py (覆いと上り)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "let near_conducts = lv.get_state(near).is_conductor();",
+     "after": "let near_conducts = false;"
+    }
+   ]
+  },
+  {
+   "name": "上りを、いつも真",
+   "group": "素子",
+   "source": "#49 の muts2.py (覆いと上り)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "let near_conducts = lv.get_state(near).is_conductor();",
+     "after": "let near_conducts = true;"
+    }
+   ]
+  },
+  {
+   "name": "上りを、legacy solid で",
+   "group": "素子",
+   "source": "#49 の muts2.py (覆いと上り)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "let near_conducts = lv.get_state(near).is_conductor();",
+     "after": "let near_conducts = lv.get_state(near).has(rse_core::state::flag::SOLID);"
+    }
+   ]
+  },
+  {
+   "name": "上りを、下面の支えで",
+   "group": "素子",
+   "source": "#49 の muts2.py (覆いと上り)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "let near_conducts = lv.get_state(near).is_conductor();",
+     "after": "let near_conducts = lv.get_state(near).is_face_sturdy(Dir::Down, SupportType::Full);"
+    }
+   ]
+  },
+  {
+   "name": "上りを、空気でないで",
+   "group": "素子",
+   "source": "#49 の muts2.py (覆いと上り)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "let near_conducts = lv.get_state(near).is_conductor();",
+     "after": "let near_conducts = !lv.get_state(near).is_air();"
+    }
+   ]
+  },
+  {
+   "name": "上りを、満杯の当たり判定で",
+   "group": "素子",
+   "source": "#49 の muts2.py (覆いと上り)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "let near_conducts = lv.get_state(near).is_conductor();",
+     "after": "let near_conducts = lv.get_state(near).has(rse_core::state::flag::FULL_COLLISION);"
+    }
+   ]
+  },
+  {
+   "name": "横が RB なら上も読む",
+   "group": "素子",
+   "source": "#49 の muts2.py (覆いと上り)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "        if near_conducts && !covered {",
+     "after": "        if (near_conducts || lv.get_state(near).behavior() == Behavior::RedstoneBlock) && !covered {"
+    }
+   ]
+  },
+  {
+   "name": "横が RB なら飛ばす",
+   "group": "素子",
+   "source": "#49 の muts2.py (斜めの通知)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "        if is_wire(lv.get_state(near)) {\n            continue;\n        }\n        for vertical in [Dir::Down, Dir::Up] {",
+     "after": "        if is_wire(lv.get_state(near)) || lv.get_state(near).behavior() == Behavior::RedstoneBlock {\n            continue;\n        }\n        for vertical in [Dir::Down, Dir::Up] {"
+    }
+   ]
+  },
+  {
+   "name": "横が RB なら下だけ",
+   "group": "素子",
+   "source": "#49 の muts2.py (斜めの通知)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "        if is_wire(lv.get_state(near)) {\n            continue;\n        }\n        for vertical in [Dir::Down, Dir::Up] {",
+     "after": "        if is_wire(lv.get_state(near)) {\n            continue;\n        }\n        for vertical in [Dir::Down, Dir::Up] {\n            if vertical == Dir::Up && lv.get_state(near).behavior() == Behavior::RedstoneBlock { continue; }"
+    }
+   ]
+  },
+  {
+   "name": "横が RB なら上だけ",
+   "group": "素子",
+   "source": "#49 の muts2.py (斜めの通知)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "        if is_wire(lv.get_state(near)) {\n            continue;\n        }\n        for vertical in [Dir::Down, Dir::Up] {",
+     "after": "        if is_wire(lv.get_state(near)) {\n            continue;\n        }\n        for vertical in [Dir::Down, Dir::Up] {\n            if vertical == Dir::Down && lv.get_state(near).behavior() == Behavior::RedstoneBlock { continue; }"
+    }
+   ]
+  },
+  {
+   "name": "上は、横が導体の時だけ",
+   "group": "素子",
+   "source": "#49 の muts2.py (斜めの通知)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "        if is_wire(lv.get_state(near)) {\n            continue;\n        }\n        for vertical in [Dir::Down, Dir::Up] {",
+     "after": "        if is_wire(lv.get_state(near)) {\n            continue;\n        }\n        for vertical in [Dir::Down, Dir::Up] {\n            if vertical == Dir::Up && !lv.is_conductor(near) { continue; }"
+    }
+   ]
+  },
+  {
+   "name": "下は、横が空気の時だけ",
+   "group": "素子",
+   "source": "#49 の muts2.py (斜めの通知)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "        if is_wire(lv.get_state(near)) {\n            continue;\n        }\n        for vertical in [Dir::Down, Dir::Up] {",
+     "after": "        if is_wire(lv.get_state(near)) {\n            continue;\n        }\n        for vertical in [Dir::Down, Dir::Up] {\n            if vertical == Dir::Down && !lv.get_state(near).is_air() { continue; }"
+    }
+   ]
+  },
+  {
+   "name": "下は、横が面を支えない時だけ",
+   "group": "素子",
+   "source": "#49 の muts2.py (斜めの通知)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "        if is_wire(lv.get_state(near)) {\n            continue;\n        }\n        for vertical in [Dir::Down, Dir::Up] {",
+     "after": "        if is_wire(lv.get_state(near)) {\n            continue;\n        }\n        for vertical in [Dir::Down, Dir::Up] {\n            if vertical == Dir::Down && lv.get_state(near).is_face_sturdy(Dir::Up, SupportType::Full) { continue; }"
+    }
+   ]
+  },
+  {
+   "name": "横が信号源なら飛ばす",
+   "group": "素子",
+   "source": "#49 の muts2.py (斜めの通知)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "        if is_wire(lv.get_state(near)) {\n            continue;\n        }\n        for vertical in [Dir::Down, Dir::Up] {",
+     "after": "        if is_wire(lv.get_state(near)) || lv.get_state(near).has(rse_core::state::flag::SIGNAL_SOURCE) {\n            continue;\n        }\n        for vertical in [Dir::Down, Dir::Up] {"
+    }
+   ]
+  },
+  {
+   "name": "RB は置き換えられる",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts2.py (断り・時刻・RB どうし・石越し)",
+   "edits": [
+    {
+     "file": "crates/rse-core/src/input.rs",
+     "before": "        if !lv.world.get(pos).has(flag::REPLACEABLE) {",
+     "after": "        if !lv.world.get(pos).has(flag::REPLACEABLE) && lv.world.get(pos).behavior() != crate::state::Behavior::RedstoneBlock {"
+    }
+   ]
+  },
+  {
+   "name": "ダストの支え: 運ばれた状態が RB なら壊れる",
+   "group": "置く・壊す・使う",
+   "source": "#49 の muts2.py (断り・時刻・RB どうし・石越し)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-redstone/src/wire.rs",
+     "before": "            if can_survive_on(other) {",
+     "after": "            if can_survive_on(other) && other.behavior() != Behavior::RedstoneBlock {"
+    }
+   ]
+  },
+  {
+   "name": "優先の条件に RB を足す",
+   "group": "素子",
+   "source": "#49 の muts2.py (前の RB)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-diode/src/lib.rs",
+     "before": "    state.behavior().is_diode() && facing_of(state) != Some(ahead)",
+     "after": "    (state.behavior().is_diode() || state.behavior() == Behavior::RedstoneBlock) && facing_of(state) != Some(ahead)"
+    }
+   ]
+  },
+  {
+   "name": "前が RB なら優先",
+   "group": "素子",
+   "source": "#49 の muts2.py (前の RB)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-diode/src/repeater.rs",
+     "before": "    let priority = if should_prioritize(lv, pos, facing(state)) {",
+     "after": "    let priority = if should_prioritize(lv, pos, facing(state)) || lv.get_state(pos.offset(facing(state).opposite())).block() == block::REDSTONE_BLOCK {"
+    }
+   ]
+  },
+  {
+   "name": "前が RB なら優先 (ON だけ)",
+   "group": "素子",
+   "source": "#49 の muts2.py (前の RB)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-diode/src/repeater.rs",
+     "before": "    let priority = if should_prioritize(lv, pos, facing(state)) {",
+     "after": "    let priority = if should_prioritize(lv, pos, facing(state)) || (!on && lv.get_state(pos.offset(facing(state).opposite())).block() == block::REDSTONE_BLOCK) {"
+    }
+   ]
+  },
+  {
+   "name": "前が RB なら優先 (OFF だけ)",
+   "group": "素子",
+   "source": "#49 の muts2.py (前の RB)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-diode/src/repeater.rs",
+     "before": "    let priority = if should_prioritize(lv, pos, facing(state)) {",
+     "after": "    let priority = if should_prioritize(lv, pos, facing(state)) || (on && lv.get_state(pos.offset(facing(state).opposite())).block() == block::REDSTONE_BLOCK) {"
+    }
+   ]
+  },
+  {
+   "name": "前が RB なら OFF の優先度",
+   "group": "素子",
+   "source": "#49 の muts2.py (前の RB)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-diode/src/repeater.rs",
+     "before": "    } else if on {\n        TickPriority::VeryHigh",
+     "after": "    } else if on || lv.get_state(pos.offset(facing(state).opposite())).block() == block::REDSTONE_BLOCK {\n        TickPriority::VeryHigh"
+    }
+   ]
+  },
+  {
+   "name": "前が RB なら遅延 +1",
+   "group": "素子",
+   "source": "#49 の muts2.py (前の RB)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-diode/src/repeater.rs",
+     "before": "    lv.schedule_tick(pos, block::REPEATER, delay(state), priority);",
+     "after": "    let d = if lv.get_state(pos.offset(facing(state).opposite())).block() == block::REDSTONE_BLOCK { delay(state) + 1 } else { delay(state) };\n    lv.schedule_tick(pos, block::REPEATER, d, priority);"
+    }
+   ]
+  },
+  {
+   "name": "前が RB なら積まない",
+   "group": "素子",
+   "source": "#49 の muts2.py (前の RB)",
+   "edits": [
+    {
+     "file": "crates/rse-blocks-diode/src/repeater.rs",
+     "before": "    if lv.will_tick_this_tick(pos, block::REPEATER) {\n        return;",
+     "after": "    if lv.will_tick_this_tick(pos, block::REPEATER) || (lv.get_state(pos.offset(facing(state).opposite())).block() == block::REDSTONE_BLOCK) {\n        return;"
+    }
+   ]
+  },
+  {
+   "name": "乱数の足す定数を 1 つ替える",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "self.0.wrapping_add(0x9E37_79B9_7F4A_7C15)",
+     "after": "self.0.wrapping_add(0x9E37_79B9_7F4A_7C17)"
+    }
+   ]
+  },
+  {
+   "name": "候補の番号を種に混ぜない",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "^ (kind.tag() << 40) ^ u64::from(index));",
+     "after": "^ (kind.tag() << 40));"
+    }
+   ]
+  },
+  {
+   "name": "名前の番号を 4 桁にする",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "\"{}-{seed:x}-{index:05}\"",
+     "after": "\"{}-{seed:x}-{index:04}\""
+    }
+   ]
+  },
+  {
+   "name": "押すマスの空気を見ない",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "            if pressed.is_air() {\n                return None;\n            }\n",
+     "after": ""
+    }
+   ]
+  },
+  {
+   "name": "レバーとボタンの押す面の頑丈を見ない",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "                return sturdy.then_some(false);",
+     "after": "                return Some(false);"
+    }
+   ]
+  },
+  {
+   "name": "壁の押すマスを逆に取る",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "(pos.offset(facing.opposite()), facing)",
+     "after": "(pos.offset(facing), facing)"
+    }
+   ]
+  },
+  {
+   "name": "押すマスが region の外でも出す",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "            if !lay.inside(on) {\n                return None;\n            }\n",
+     "after": ""
+    }
+   ]
+  },
+  {
+   "name": "支えの無い手を混ぜない",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "Some(true) if !rng.chance(1, 2) => continue,",
+     "after": "Some(true) => continue,"
+    }
+   ]
+  },
+  {
+   "name": "locked の所を組まない",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "    if rng.chance(1, 2) {\n        let repeater",
+     "after": "    if false {\n        let repeater"
+    }
+   ]
+  },
+  {
+   "name": "天井付きの所を組まない",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "if lay.layers >= 2 && rng.chance(1, 2) {",
+     "after": "if false {"
+    }
+   ]
+  },
+  {
+   "name": "要求に powered=true を書く",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "\"{}[face={},facing={}]\",",
+     "after": "\"{}[face={},facing={},powered=true]\","
+    }
+   ]
+  },
+  {
+   "name": "rest の確かめで settle の NC を配らない",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "                    world.neighbor_changed(p, s.block(), None);",
+     "after": "                    let _ = (p, s);"
+    }
+   ]
+  },
+  {
+   "name": "rest の確かめの 8 tick を 7 に",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "    for _ in 0..8 {\n        world.tick();\n    }\n    let mut want",
+     "after": "    for _ in 0..7 {\n        world.tick();\n    }\n    let mut want"
+    }
+   ]
+  },
+  {
+   "name": "rest の確かめで予約を見ない",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "    board(&world, from, to) == want\n        && world.scheduled_ticks().is_empty()\n",
+     "after": "    board(&world, from, to) == want\n"
+    }
+   ]
+  },
+  {
+   "name": "rest の確かめでカウンターを見ない",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "        && world.sub_tick() == order\n",
+     "after": "\n"
+    }
+   ]
+  },
+  {
+   "name": "rest の確かめで NC の後を基準にする",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "    let order = world.sub_tick();\n    for x in from.x..=to.x {",
+     "after": "    for x in from.x..=to.x {"
+    },
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "    for _ in 0..8 {\n        world.tick();\n    }\n    let mut want",
+     "after": "    let order = world.sub_tick();\n    for _ in 0..8 {\n        world.tick();\n    }\n    let mut want"
+    }
+   ]
+  },
+  {
+   "name": "(イ) で盤面を比べない",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate/check.rs",
+     "before": "                    if *expect != actual {",
+     "after": "                    if false && *expect != actual {"
+    }
+   ]
+  },
+  {
+   "name": "(イ) で置けた手の並びを比べない",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate/check.rs",
+     "before": "    if got != want {\n        let n",
+     "after": "    if false {\n        let n"
+    }
+   ]
+  },
+  {
+   "name": "(イ) で断られた手を置けたに数える",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate/check.rs",
+     "before": "                    if after != before {\n                        got.push",
+     "after": "                    if true {\n                        got.push"
+    }
+   ]
+  },
+  {
+   "name": "F が無い本を一致に数える",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate/check.rs",
+     "before": "Verdict::NotCaptured => self.not_captured += 1,",
+     "after": "Verdict::NotCaptured => self.same += 1,"
+    }
+   ]
+  },
+  {
+   "name": "(ア) を回さない",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate/check.rs",
+     "before": "let (a, b) = (!report.passed(), !pair.problems.is_empty());",
+     "after": "let (a, b) = (false, !pair.problems.is_empty());"
+    }
+   ]
+  },
+  {
+   "name": "(イ) で状態コードを捨てる",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate/check.rs",
+     "before": "        if !status.is_ok() {\n            statuses.push((t, status));",
+     "after": "        if false {\n            statuses.push((t, status));"
+    }
+   ]
+  },
+  {
+   "name": "対でないを見ない",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate/check.rs",
+     "before": "    if others(&p) != others(&q) {",
+     "after": "    if false {"
+    }
+   ]
+  },
+  {
+   "name": "手順の無い F を数えない",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate/check.rs",
+     "before": "        tally.orphans += 1;\n",
+     "after": ""
+    }
+   ]
+  }
+ ]
+}

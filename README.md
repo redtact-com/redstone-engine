@@ -55,8 +55,8 @@ npm run dev
 | apps/web | Web のアプリ |
 | conformance/ | 正解の fixture と [要実機] の台帳 |
 | e2e/ | e2e (Playwright。本番の束に対して回す) |
-| tools/ | 見張りの試験 (IP・型・追跡ファイルの大きさ・[要実機] の台帳) と、その手伝い・動作 GIF の道具 |
-| docs/ | 作りの決まり (architecture.md)・wasm の窓口 (wasm-abi.md)・著作権の運用 (ip-policy.md) |
+| tools/ | 見張りの試験 (IP・型・追跡ファイルの大きさ・[要実機] の台帳) と、その手伝い・動作 GIF の道具・26.3 との突き合わせの台本 (fuzz/。手元だけ) |
+| docs/ | 作りの決まり (architecture.md)・wasm の窓口 (wasm-abi.md)・著作権の運用 (ip-policy.md)・乱数の回路と 26.3 との突き合わせ (random-circuits.md) |
 | .github/pr-assets | PR の本文に貼る画像 (消すと過去の PR の画像が壊れる) |
 
 ## 設計の元

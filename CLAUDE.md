@@ -58,6 +58,9 @@ npm run e2e
   `.github/pr-assets/<ブランチ名>/app-flow.gif` に書く。PR の本文に raw の URL で貼り、README には載せない。
 - アプリは wasm と状態表の JSON を `@redstone-engine/engine-js/generated/…?url` で取る (engine-js の exports の `./generated/*`)。
   Vite に依る書き方 (`?url`・画像や CSS などコードでないファイルの import・`import.meta.env`) は apps/web/src/engine.ts だけに置く。
+- 26.3 との乱数の突き合わせ (`rse gen`・`rse gen check`・tools/fuzz の台本) は手元だけで回す (docs/random-circuits.md)。gen と台本の試験は
+  `cargo test` と `npm test` に入る。変異は 1 つずつ `ulimit -v 3000000`・`timeout 120` で包み、同時に 2 つまで (wasm は上限の中で起動しないので、変異では回さない)。
+  **当て所の字を変えた PR は、同じ PR で tools/fuzz/mutations.json を直す** (tools/fuzz/fuzz.test.ts が見る)。
 
 ## 書き方
 
