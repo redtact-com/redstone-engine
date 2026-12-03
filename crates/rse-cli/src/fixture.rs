@@ -10,7 +10,11 @@
 //!   settle の最後に tick −1 を撮り、同じ tick の中で tick 0 の入力を入れて tick 0 を撮る) と、
 //!   redstone-sim の TS の実行器 (packages/sim/src/fixture-driver.ts の runFixtureOnSim) と同じ数え方。
 //!   t = 0 の前に 1 回進めると、予約を持ち込む fixture で 1 tick ずれる。
-//! - 盤面は更新を出さずに置く (19 §4.2 の「そのまま」の型)。
+//! - 盤面は更新を出さずに置く (19 §4.2 の「そのまま」の型)。点いていないコンパレーターは、値 0 の BE と一緒に入る。
+//! - **初めの盤面の点いたコンパレーターは断る** (実行器は新しい世界へ読むので、点いたコンパレーターを含む盤面は必ず断る。
+//!   書く時点の状態と同じなら断らない、が効くのは窓口 rse_load の読み直しだけ)。BE の値を運ぶ欄 (comparators) をまだ
+//!   読まないので、出力値が決まらない (docs/architecture.md §6)。今の表で当たるのは、点いたコンパレーターだけ (BE を持つ
+//!   2 種目の行を足す PR が、文を分ける)。
 //! - 期待は「変化のあった tick の差分」で書いてある。差分を積んだ盤面と、領域の全マスを比べる。
 //!   書いていないマスは空気である。
 //! - 期待の文字列は、書いてあるまま比べる。エンジンに合わせて直さない。
@@ -29,6 +33,8 @@
 //! - 空気を壊す break は、受けて何もしない (V04 §4.14 の「空気を壊そうとした時」)。
 //! - place と break の座標が領域の外・place の座標が高さの外か格子の枠の外なら、盤面を進める前に断る
 //!   ([`Fixture::run_observed`])。領域の外は比べないので、そこへ置いた結果を誰も見ない。
+//! - 断る順は「`ticks` を超える tick → 領域の外の入力 → 初めの盤面 (置けないマス → 点いたコンパレーター) → place の高さと枠」。
+//!   どれも、盤面を進める前。初めの盤面の 2 つは、1 マスも置く前に確かめ、当たれば必ずそこで止まる。
 //! - startGameTime (撮った時の tick 0 の gameTime) は読むが、持つだけ。世界の時計は 0 から始まるままで、報告も変わらない。
 //! - **読まない欄があれば、エラーで止める**。redstone-sim の fixture には、ここがまだ読まない欄
 //!   (trustAuthored・scheduled・comparators・cooldowns・blocks の items ほか) を持つ物がある。
@@ -553,6 +559,31 @@ impl Fixture {
         Ok(())
     }
 
+    /// 初めの盤面を、1 マスも置く前に確かめる (冒頭の注)。確かめは 2 つで、当たれば必ず Err で戻る。
+    ///
+    /// - ア: 置けないマス (高さの外・格子の枠の外)。全部は書けない時に、先頭から伸ばした列で、最初に書けなくなるマスを出す
+    ///   (1 マスずつ書いていった時に、最初に断られるマスと同じ)。
+    /// - イ: 点いたコンパレーター (書く時点の状態が同じ物を除く。`first_unloadable_raw`)。アを通った時だけ見る。
+    fn check_blocks(&self, world: &World) -> Result<(), String> {
+        if !world.can_set_all_raw(self.blocks.iter().copied()) {
+            let first = (1..=self.blocks.len())
+                .find(|n| !world.can_set_all_raw(self.blocks[..*n].iter().copied()))
+                .map_or(self.blocks.len(), |n| n - 1);
+            let pos = self.blocks.get(first).map_or(Pos::new(0, 0, 0), |b| b.0);
+            return Err(format!(
+                "({}, {}, {}) に置けない (高さか格子の枠の外)",
+                pos.x, pos.y, pos.z
+            ));
+        }
+        if let Some(pos) = world.first_unloadable_raw(self.blocks.iter().copied()) {
+            return Err(format!(
+                "({}, {}, {}) の点いたコンパレーターを読み込めない (BE の値を運ぶ欄がまだ無い)",
+                pos.x, pos.y, pos.z
+            ));
+        }
+        Ok(())
+    }
+
     /// 高さの外・格子の枠の外の place を断る (冒頭の注)。書いてある順に見て、最初の 1 つを出す。
     ///
     /// 枠 (1 辺 256 セクション) は、初めの盤面を置いた `world` に、place のマスを書いてある順に足した箱で見る
@@ -576,8 +607,9 @@ impl Fixture {
 
     /// 回して、毎 tick の領域の全マスを期待と比べる。
     ///
-    /// `ticks` を超える tick・領域の外の place と break・高さか格子の枠の外の place は、読んだ時でなく、ここで盤面を進める前に断る
-    /// (ticks → 領域 → 初めの盤面 → 高さと枠の順)。回す所で確かめるので、読んだ後に写しを変えた試験でも、
+    /// `ticks` を超える tick・領域の外の place と break・初めの盤面の置けないマスと点いたコンパレーター・高さか格子の枠の外の
+    /// place は、読んだ時でなく、ここで盤面を進める前に断る
+    /// (ticks → 領域 → 初めの盤面 (置けないマス → 点いたコンパレーター) → place の高さと枠の順)。回す所で確かめるので、読んだ後に写しを変えた試験でも、
     /// tick の繰り返しが届かない入力と期待や、比べない所への入力を黙って残さない。golden と events もここを通る。
     pub fn run(&self) -> Result<Report, String> {
         self.run_observed(|_, _| {})
@@ -594,7 +626,9 @@ impl Fixture {
             .region()
             .map(|pos| (key(pos), StateId::AIR.to_string()))
             .collect();
+        self.check_blocks(&world)?;
         for (pos, state) in &self.blocks {
+            // 上で全部書けると確かめたので、ここで断られることは無い。
             if !world.set_state_raw(*pos, *state) {
                 return Err(format!(
                     "({}, {}, {}) に置けない (高さか格子の枠の外)",

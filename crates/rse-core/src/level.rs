@@ -3,6 +3,7 @@
 //! 手順は、メモの分け方に合わせて別のモジュールに置く
 //! (書き込みは [`crate::set_block`]、更新は [`crate::update`]、予約 tick は [`crate::ticks`] ほか)。
 
+use crate::be::BlockEntities;
 use crate::events::BlockEvents;
 use crate::rules::Rules;
 use crate::state::{BlockId, StateId};
@@ -49,6 +50,8 @@ pub struct Level<R: Rules> {
     pub(crate) updater: Updater,
     pub(crate) block_ticks: LevelTicks<BlockId>,
     pub(crate) events: BlockEvents,
+    /// BE の表 ([`crate::be`])。
+    pub(crate) block_entities: BlockEntities,
     pub(crate) config: Config,
     /// ゲーム時刻。予約 tick の基準 (V01 §2.3 の L5)。
     pub(crate) game_time: i64,
@@ -76,6 +79,7 @@ impl<R: Rules> Level<R> {
             updater: Updater::new(config.max_chained_updates),
             block_ticks: LevelTicks::new(),
             events: BlockEvents::new(),
+            block_entities: BlockEntities::new(),
             config,
             game_time: 0,
             clock: 0,
@@ -96,9 +100,21 @@ impl<R: Rules> Level<R> {
     }
 
     /// 更新を出さずに置く (19 §4.2 の「そのまま」の型)。フックも呼ばない。
-    /// 書けなかったら偽 (高さの外・格子の枠の外)。
+    /// 書けなかったら偽 (高さの外・格子の枠の外)。その時は BE の表にも触らない。
+    ///
+    /// BE は、状態が変わった時だけ、古い物を外して、新しい状態の既定の値で作る ([`crate::be`])。同じ状態の上書きは、
+    /// 格子も変化の記録も BE も動かさない。点いたコンパレーターも断らずに値 0 で入れる (V07 §5.6 の、実機にもある状態)。
+    /// 読み込みの入口は、置く前に [`Level::first_unloadable_raw`] で断る。
     pub fn set_state_raw(&mut self, pos: Pos, state: StateId) -> bool {
-        self.world.set(pos, state).is_some()
+        // 先に格子へ書き、返った前の状態と比べる。先に今の状態を読んで比べると、高さの外 (読むと空気) の空気が
+        // 「書けた」になる。
+        let Some(old) = self.world.set(pos, state) else {
+            return false;
+        };
+        if old != state {
+            self.replace_block_entity_raw(pos, state);
+        }
+        true
     }
 
     /// `cells` を全部、更新を出さずに置けるか (高さの内・格子の枠の内)。何も書かない。

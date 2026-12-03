@@ -21,7 +21,10 @@
 //! 3. その状態が置く先に居られるか (手順 5。[`Rules::can_survive`])。
 //! 4. フラグ 11 で書く (手順 7)。
 //! 5. 書き込みが真を返した時だけ、置いた位置を読み直す (手順 8)。読み直した状態が、置いた状態と同じ種類の
-//!    ブロックなら、その状態を渡して置いた後のフックを呼ぶ (手順 9。[`Rules::set_placed_by`])。
+//!    ブロックなら、次の 2 つを順にする (手順 9)。
+//!    - 5a. その位置に BE があれば、「BE が変わった」の CU を 1 回出す ([`Level::block_entity_changed`]。送り元は
+//!      読み直した状態のブロック)。
+//!    - 5b. 読み直した状態を渡して、置いた後のフックを呼ぶ ([`Rules::set_placed_by`])。
 //!
 //! - 手順 6 (当たり判定) は省く。エンティティを持たないエンジンでは、いつも通る。
 //! - 手順 1 (有効な機能)・3 (文脈の差し替え)・10 (音と GameEvent)・11 (アイテムの消費) は持たない。
@@ -38,14 +41,19 @@
 //! - 5 の読み直しは、4 の書き込みの連鎖が全部終わった後である (書き込みは最外で回し切ってから戻る)。
 //!   - 書き込みが偽を返した時 (高さの外・格子の枠の外) は、読み直しもフックも無い (V04 §4.13 の
 //!     「書き込みが偽を返した時」)。
-//!   - 連鎖の中で置いたブロックが別の種類になった・消えた時は、フックだけを飛ばす。入力の答え (書けた) は真のまま
+//!   - 4 の連鎖の中で置いたブロックが別の種類になった・消えた時は、5a と 5b を飛ばす。入力の答え (書けた) は真のまま
 //!     (同じ節の末尾。実機では、TNT が設置フックで着火して空気になる時などに当たる)。
 //!   - 連鎖の中でプロパティだけが変わった時は、変わった後の状態を渡す (受電した所に置いたダストの power など)。
-//! - 手順 9 のうち、持つのは Block.setPlacedBy だけである。
+//!   - 読み直しは 5a の前の 1 回だけ。5b には、その読み直した状態を渡す。5a の CU の連鎖の後には読み直さず、種類も
+//!     BE の有無も確かめ直さない (手順 9 は、状態の指定を当てた後の状態、無ければ読み直した状態で呼ぶ)。5a の連鎖の中で
+//!     置いた物が消えていても、5b は 1 回呼ばれる。
+//! - 手順 9 のうち、持つのは BE の CU (5a) と Block.setPlacedBy (5b) である。
 //!   - アイテムの状態の指定と BE のデータは、成分を付けたアイテムだけが持つので、持たない。
-//!   - BE を持つ素子の CU (BlockEntity.setChanged。setPlacedBy の前に 1 回出る。V04 §4.13 の手順 9・V07 §4.13 の手順 3) は、
-//!     まだ無い。BE が入る段で、5 のフックの前に足す。今の表で BE を持つのはコンパレーターだけで、2 の口が「規則が無い」を
-//!     返して止めるので、5 までは来ない。
+//!   - 5a は BlockEntity.setChanged の CU で、setPlacedBy の前に 1 回出る (V04 §4.13 の手順 9・V07 §4.13 の手順 3)。
+//!     出すかは、表に BE があるかで決める (状態の印でも、アナログ出力の印でも、要求の状態でもない)。4 の書き込みの CU
+//!     (書いた状態がアナログ出力を持つ時。書き込みの手順 8) とは別物で、コンパレーターではこれがただ 1 つの CU、容器では
+//!     2 回目になる。[`Level::set_block`] を直に呼ぶ書き込み・壊す・使うでは出ない。
+//!   - 今の表で BE を持つのはコンパレーターだけで、2 の口が「規則が無い」を返して止めるので、5 までは来ない。
 //!
 //! 範囲の外の扱い:
 //!
@@ -63,10 +71,11 @@
 //! 撤去フックは書き込みの中で走る (V04 §4.2 の手順 7。ダストは V06 §4.15、入ったレバーは V09 §4.1)。
 //! NC の送り元は壊したブロックである。
 //!
-//! - V04 §4.14 の手順 6 (playerWillDestroy)・8 (destroy)・11 (playerDestroy) は持たない。縦切りの 3 素子と石は、どれも
-//!   既定 (GameEvent・パーティクル・落とし物だけ) で、ブロックの書き込みは手順 7 の 1 回だけである
+//! - V04 §4.14 の手順 6 (playerWillDestroy)・8 (destroy)・11 (playerDestroy) は持たない。今の素子 (レバー・ボタン・ダスト・
+//!   ランプ・リピーター・レッドストーンブロック) と石は、どれも既定 (GameEvent・パーティクル・落とし物だけ) で、ブロックの
+//!   書き込みは手順 7 の 1 回だけである
 //!   (V04 §4.14 の表)。上書きする素子 (紐・TNT・ドアほか) を入れる時に、口として足す。
-//! - 入口の確かめ (操作距離・クリエイティブとサバイバルの違い) も持たない。3 素子と石では、書き込みはどちらも同じ
+//! - 入口の確かめ (操作距離・クリエイティブとサバイバルの違い) も持たない。今の素子と石では、書き込みはどちらも同じ
 //!   (V04 §4.14 の「クリエイティブとサバイバルの違い」)。ドロップ・GameEvent も持たない。
 //! - 範囲は確かめない。どちらの外でも何も起きず、SAFETY も立たない。理由は外ごとに違う。
 //!   - 高さの外: 書き込みの手順 1 (高さの確かめ。V04 §4.1) が、何もせずに偽を返す。
@@ -182,9 +191,16 @@ impl<R: Rules> Level<R> {
         if !self.set_block(pos, state, UpdateFlags::ALL_IMMEDIATE) {
             return false;
         }
-        // 5. 連鎖が終わった後の世界を読み直す。同じ種類のブロックが残っている時だけ、読み直した状態で呼ぶ。
+        // 5. 連鎖が終わった後の世界を読み直す (この 1 回だけ)。同じ種類のブロックが残っている時だけ、5a と 5b へ進む。
         let now = self.world.get(pos);
         if now.block() == state.block() {
+            // 5a. BE があれば「BE が変わった」の CU。最外なので、受け手 1 つごとに連鎖を回し切ってから戻る。
+            // UNVERIFIED: メモは、読解で決まるとして実機の確かめを求めていない (V04 §4.13 の手順 9)。手元の 26.3 では出たが、
+            // コミットした合否がまだ無い (#45 のチェックリスト。コンパレーターの隣にコンパレーターを置く fixture で消す)。
+            if self.block_entities.get(pos).is_some() {
+                self.block_entity_changed(pos, now);
+            }
+            // 5b. 5a の連鎖の後に読み直さない。渡すのは 5 で読んだ状態。
             R::set_placed_by(self, pos, now);
         }
         true
@@ -868,5 +884,205 @@ mod tests {
         }
         assert_eq!(lv.rules.log, []);
         assert!(lv.drain_changes().is_empty());
+    }
+
+    // ---- 置いた時の CU (冒頭の注の 5a。V04 §4.13 の手順 8・9) ----
+
+    use crate::rules::NewBlockEntity;
+    use crate::state::BlockId;
+    use crate::testing::{Probe, be_value};
+    use rse_java::Dir;
+
+    /// CU だけが届く受け手 (SPOT の北の石の、その北のコンパレーター)。書き込みの NC も SU も届かない。
+    const FAR: Pos = Pos::new(0, 0, -2);
+    /// 東の隣の受け手 (コンパレーター)。書き込みの NC も届く。
+    const NEAR: Pos = Pos::new(1, 0, 0);
+
+    fn comparator() -> StateId {
+        block::COMPARATOR.default_state()
+    }
+    fn lit_comparator() -> StateId {
+        StateId::parse("comparator[powered=true]").unwrap()
+    }
+
+    /// 受け手 2 つを置いた世界。
+    fn with_receivers() -> Level<Probe> {
+        let mut lv = level();
+        lv.set_state_raw(SPOT.offset(Dir::North), block::STONE.default_state());
+        lv.set_state_raw(FAR, comparator());
+        lv.set_state_raw(NEAR, comparator());
+        lv
+    }
+
+    /// 近隣更新の口 (NC と CU) に届いた物のうち、受け手が `at` の物。(記録の位置, 送り元)。
+    fn arrivals(lv: &Level<Probe>, at: Pos) -> Vec<(usize, Option<BlockId>)> {
+        lv.rules
+            .log
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| match e {
+                Ev::Nc { pos, src } if *pos == at => Some((i, Some(*src))),
+                Ev::NcState { pos, .. } if *pos == at => Some((i, None)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    const OK_PLACED: InputOutcome = InputOutcome {
+        accepted: true,
+        status: Status::OK,
+    };
+
+    // BE を持つブロックを置くと、書き込みの連鎖が全部終わった後・置いた後のフックの前に、CU が 1 回出る。
+    // 送り元は置いたブロック。届け先は CU の決まりのまま (北の導体越し → 東の隣。V04 §4.8)。
+    #[test]
+    fn placing_a_be_block_sends_one_cu_between_the_chain_and_placed_by() {
+        let mut lv = with_receivers();
+        assert_eq!(lv.input(A, place(comparator())), OK_PLACED);
+        let last = lv.rules.log.len() - 1;
+        assert_eq!(placed_by(&lv), [(last, comparator())]);
+        // 導体越しの受け手に届くのは CU だけ。
+        assert_eq!(arrivals(&lv, FAR), [(last - 2, Some(block::COMPARATOR))]);
+        // 東の隣には、書き込みの NC (送り元は古いブロック = 空気) と、CU。
+        let near = arrivals(&lv, NEAR);
+        assert_eq!(near.len(), 2);
+        assert_eq!(near[0].1, Some(block::AIR));
+        assert_eq!(near[1], (last - 1, Some(block::COMPARATOR)));
+        // 書き込みの連鎖 (撤去フック・設置フック・NC 6・間接 SU・SU 6・間接 SU = 16 件) は、CU より前に全部ある。
+        assert_eq!(lv.rules.log.len(), 16 + 2 + 1);
+        assert!(matches!(lv.rules.log[15], Ev::Indirect { .. }));
+        assert_eq!(be_value(&lv, SPOT), Some(0));
+    }
+
+    // BE の無いブロック (ランプ) を置いても、CU は出ない。
+    #[test]
+    fn placing_without_a_be_sends_no_cu() {
+        let mut lv = with_receivers();
+        let lamp = block::REDSTONE_LAMP.default_state();
+        assert_eq!(lv.input(A, place(lamp)), OK_PLACED);
+        assert_eq!(arrivals(&lv, FAR), []);
+        assert_eq!(arrivals(&lv, NEAR).len(), 1);
+        assert_eq!(lv.rules.log.len(), 17);
+    }
+
+    // 連鎖の中で、置いた物が別の種類になった・消えた時は、CU も出ない。送り元では絞らず、受け手の位置で数える。
+    // 引き継ぐ置き換えで、別の種類 (石) の上に BE が残っていても出ない (出すかを決めるのは、先に種類)。
+    #[test]
+    fn no_placed_cu_when_the_kind_changed() {
+        let stone = block::STONE.default_state();
+        for after in [stone, StateId::AIR] {
+            let mut lv = with_receivers();
+            lv.rules
+                .on_place
+                .insert(SPOT, vec![Act::Set(SPOT, after, UpdateFlags::ALL)]);
+            assert_eq!(lv.input(A, place(comparator())), OK_PLACED, "{after}");
+            assert_eq!(arrivals(&lv, FAR), [], "{after}");
+            // 東の隣に届くのは、中の書き込みの NC の 1 件だけ (外側の NC は出ない)。
+            assert_eq!(arrivals(&lv, NEAR).len(), 1, "{after}");
+            assert_eq!(placed_by(&lv), [], "{after}");
+        }
+        // 書き込みの NC を受けた西の隣が、置いた物を石に替える (フラグ 2)。BE は引き継がれて、石の上に残る。
+        let mut lv = with_receivers();
+        lv.rules.keeps.push((stone, comparator()));
+        lv.rules.on_nc.insert(
+            SPOT.offset(Dir::West),
+            vec![Act::Set(SPOT, stone, UpdateFlags::CLIENTS)],
+        );
+        assert_eq!(lv.input(A, place(comparator())), OK_PLACED);
+        assert_eq!(lv.get_state(SPOT), stone);
+        assert_eq!(be_value(&lv, SPOT), Some(0));
+        assert_eq!(arrivals(&lv, FAR), []);
+        assert_eq!(arrivals(&lv, NEAR).len(), 1);
+        assert_eq!(placed_by(&lv), []);
+    }
+
+    // 置いた時の CU は、書き込みの CU (書き込みの手順 8) とは別物で、置く入力だけが出す。同じ状態を直に書いても・
+    // 使っても・壊しても出ない。
+    #[test]
+    fn placed_cu_is_not_the_write_cu() {
+        let mut lv = with_receivers();
+        assert!(lv.set_block(SPOT, comparator(), UpdateFlags::ALL_IMMEDIATE));
+        assert_eq!(be_value(&lv, SPOT), Some(0));
+        lv.input(A, Input::Use { pos: SPOT });
+        assert!(lv.input(A, Input::Break { pos: SPOT }).accepted);
+        assert_eq!(arrivals(&lv, FAR), []);
+    }
+
+    // 出すかは、表に BE があるかで決まる。状態が BE を持つ印でも、作る口が作らなかった物には出ない。
+    // 連鎖の中で同じ種類の別の状態になった時は、BE が残っているので 1 回出て、フックには変わった後の状態が渡る。
+    #[test]
+    fn placed_cu_needs_a_be_in_the_table() {
+        let mut lv = with_receivers();
+        lv.rules.maker.insert(SPOT, NewBlockEntity::None);
+        assert_eq!(lv.input(A, place(comparator())), OK_PLACED);
+        assert_eq!(be_value(&lv, SPOT), None);
+        assert_eq!(arrivals(&lv, FAR), []);
+        assert_eq!(placed_by(&lv).len(), 1);
+
+        let mut lv = with_receivers();
+        lv.rules.on_nc.insert(
+            SPOT.offset(Dir::West),
+            vec![Act::Set(SPOT, lit_comparator(), UpdateFlags::CLIENTS)],
+        );
+        assert_eq!(lv.input(A, place(comparator())), OK_PLACED);
+        let last = lv.rules.log.len() - 1;
+        assert_eq!(arrivals(&lv, FAR), [(last - 2, Some(block::COMPARATOR))]);
+        assert_eq!(placed_by(&lv), [(last, lit_comparator())]);
+    }
+
+    // 読み直しは CU の前の 1 回だけ。CU を受けた受け手が、置いた物を空気・石・同じ種類の別の状態に替えても
+    // (フラグ 816。BE も外れる)、置いた後のフックは、CU の前に読んだ状態で 1 回来る。種類も BE の有無も確かめ直さない。
+    #[test]
+    fn placed_by_gets_the_state_read_before_the_cu() {
+        for after in [StateId::AIR, block::STONE.default_state(), lit_comparator()] {
+            let mut lv = with_receivers();
+            lv.rules
+                .on_nc
+                .insert(FAR, vec![Act::Set(SPOT, after, UpdateFlags(816))]);
+            assert_eq!(lv.input(A, place(comparator())), OK_PLACED, "{after}");
+            assert_eq!(lv.get_state(SPOT), after, "{after}");
+            let last = lv.rules.log.len() - 1;
+            assert_eq!(placed_by(&lv), [(last, comparator())], "{after}");
+        }
+    }
+
+    // 出すかを決めるのは、置いた (読み直した) 状態で、要求の状態ではない。要求がランプで、口の答えがコンパレーターでも出る。
+    #[test]
+    fn placed_cu_follows_the_placed_state_not_the_request() {
+        let mut lv = with_receivers();
+        lv.rules
+            .placement
+            .insert(SPOT, Placement::State(comparator()));
+        let lamp = block::REDSTONE_LAMP.default_state();
+        assert_eq!(lv.input(A, place(lamp)), OK_PLACED);
+        let last = lv.rules.log.len() - 1;
+        assert_eq!(arrivals(&lv, FAR), [(last - 2, Some(block::COMPARATOR))]);
+        assert_eq!(placed_by(&lv), [(last, comparator())]);
+    }
+
+    // trace には、今ある CU の事象として、入力の区間の印を付けて載る。事象の種類は足さない。
+    #[cfg(feature = "trace")]
+    #[test]
+    fn placed_cu_is_traced_as_cu_inside_the_input() {
+        use crate::trace::Event;
+        let mut lv = with_receivers();
+        lv.input(A, place(comparator()));
+        let cus: Vec<_> = lv
+            .trace()
+            .iter()
+            .filter(|r| matches!(r.event, Event::Cu { .. }))
+            .collect();
+        let expect = [FAR, NEAR].map(|pos| Event::Cu {
+            pos,
+            state: comparator(),
+            src: block::COMPARATOR,
+            moved: false,
+        });
+        assert_eq!(cus.iter().map(|r| r.event).collect::<Vec<_>>(), expect);
+        assert!(cus.iter().all(|r| r.section == Some(A)));
+        // CU は、この入力の記録の最後の 2 件。
+        assert!(matches!(lv.trace()[0].event, Event::Input(_)));
+        let n = lv.trace().len();
+        assert_eq!(lv.trace()[n - 2].event, expect[0]);
     }
 }

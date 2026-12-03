@@ -1744,3 +1744,183 @@ fn unread_fields_are_listed_in_utf8_order() {
         "inputs の項目 (break) に読まない欄がある: ～, 😀"
     );
 }
+
+// ---- 初めの盤面の BE (点いたコンパレーターの断り・点いていない物の読み込み) ----
+
+const LIT_CMP: &str = "comparator[facing=north,mode=compare,powered=true]";
+const UNLIT_CMP: &str = "comparator[facing=north,mode=compare,powered=false]";
+const SMALL: &str = r#"{"from":[0,0,0],"to":[0,1,0]}"#;
+
+/// 断りの文 (点いたコンパレーター)。
+fn unloadable(pos: &str) -> String {
+    format!("({pos}) の点いたコンパレーターを読み込めない (BE の値を運ぶ欄がまだ無い)")
+}
+
+/// 断りの文 (置けないマス)。
+fn unplaceable(pos: &str) -> String {
+    format!("({pos}) に置けない (高さか格子の枠の外)")
+}
+
+/// 領域・ブロック・入力・ticks だけを決めた盤面を回した報告の全文か、断りの文。
+fn loaded(ticks: &str, region: &str, blocks: &[(&str, &str)], inputs: &[String]) -> String {
+    let cells: Vec<String> = blocks
+        .iter()
+        .map(|(pos, block)| format!(r#"{{"pos":[{pos}],"block":"{block}"}}"#))
+        .collect();
+    text_of(&board(&[
+        ("REGION", region),
+        ("BLOCKS", &list_of(&cells)),
+        ("INPUTS", &list_of(inputs)),
+        ("TICKS", ticks),
+    ]))
+}
+
+// 初めの盤面の点いたコンパレーターは、盤面を進める前に断る (BE の値を運ぶ欄をまだ読まない。docs/architecture.md §6)。
+// 8 つの点いた状態のどれでも。2 つあれば、書いてある先の方。wasm の実行器も、同じ fixture を同じ字で断る。
+#[test]
+fn lit_comparator_in_blocks_is_refused_before_running() {
+    let floor = ("0,0,0", "stone");
+    assert_eq!(
+        loaded("0", SMALL, &[floor, ("0,1,0", LIT_CMP)], &[]),
+        unloadable("0, 1, 0")
+    );
+    let mut lit = 0;
+    for facing in ["north", "south", "west", "east"] {
+        for mode in ["compare", "subtract"] {
+            let state = format!("comparator[facing={facing},mode={mode},powered=true]");
+            let got = loaded("0", SMALL, &[floor, ("0,1,0", &state)], &[]);
+            assert_eq!(got, unloadable("0, 1, 0"), "{state}");
+            lit += 1;
+        }
+    }
+    assert_eq!(lit, 8);
+    let two = [
+        floor,
+        ("0,1,0", UNLIT_CMP),
+        ("0,5,-3", LIT_CMP),
+        ("0,1,0", LIT_CMP),
+    ];
+    assert_eq!(loaded("0", SMALL, &two, &[]), unloadable("0, 5, -3"));
+}
+
+// 点いていないコンパレーターは読み込めて、値 0 の BE と一緒に入り、8 tick 動かない (状態コードも立たない)。
+#[test]
+fn unlit_comparator_loads_and_stays_quiet() {
+    let json = board(&[
+        ("REGION", SMALL),
+        (
+            "BLOCKS",
+            &format!(
+                r#"[{{"pos":[0,0,0],"block":"stone"}},{{"pos":[0,1,0],"block":"{UNLIT_CMP}"}}]"#
+            ),
+        ),
+        ("TICKS", "8"),
+    ]);
+    let fixture = Fixture::parse(&json).unwrap();
+    let mut summaries = Vec::new();
+    let report = fixture
+        .run_observed(|_, world| {
+            let mut text = String::new();
+            world.write_state_summary(&mut text).unwrap();
+            summaries.push(text);
+        })
+        .unwrap();
+    assert!(report.passed(), "{report}");
+    assert_eq!((report.compared, report.statuses.len()), (9 * 2, 0));
+    assert_eq!(summaries.len(), 9);
+    for (t, text) in summaries.iter().enumerate() {
+        let expect = format!(
+            "0,0,0 stone\n0,1,0 {UNLIT_CMP}\ntime {t} clock {t} sky 0 sub 0\nconfig -64 384 1000000 65536 -\nbe 0,1,0 comparator 0\n"
+        );
+        assert_eq!(*text, expect, "tick {t}");
+    }
+}
+
+// 断りの順は「ticks → 領域 → 初めの盤面 (置けないマス → 点いたコンパレーター) → place の高さと枠」。
+// 初めの盤面の 2 つは、1 マスも置く前に確かめる: 置けないマスがあれば、点いた物より先にそれを言い、点いた物を値 0 で
+// 読み込んで進むことは無い。wasm の実行器の対の試験 (packages/engine-js/test/fixture.test.ts) が、同じ fixture を同じ字で見る。
+#[test]
+fn unplaceable_cell_is_reported_before_the_lit_comparator() {
+    let lit = ("0,1,0", LIT_CMP);
+    // 置けないマスが先 (空気でも、高さの外は置けない)。2 つあれば、書いてある先の方。
+    assert_eq!(
+        loaded("1", SMALL, &[("0,400,0", "air")], &[]),
+        unplaceable("0, 400, 0")
+    );
+    assert_eq!(
+        loaded("1", SMALL, &[lit, ("0,400,0", "air")], &[]),
+        unplaceable("0, 400, 0")
+    );
+    assert_eq!(
+        loaded("1", SMALL, &[("0,-65,0", "air"), lit], &[]),
+        unplaceable("0, -65, 0")
+    );
+    let two = [lit, ("0,400,0", "stone"), ("0,-65,0", "stone")];
+    assert_eq!(loaded("1", SMALL, &two, &[]), unplaceable("0, 400, 0"));
+
+    // ticks を超える入力 + 点いた物: ticks が先。
+    assert_eq!(
+        loaded("1", SMALL, &[lit], &[act(5, "0,0,0", "use")]),
+        "inputs の tick 5 が ticks (1) を超える"
+    );
+    // 領域の外の break + 点いた物: 領域が先。
+    assert_eq!(
+        loaded("1", SMALL, &[lit], &[act(0, "3, 0, 0", "break")]),
+        "inputs の break (3, 0, 0) が領域の外にある"
+    );
+    // 点いた物 + 高さの外の place: 初めの盤面が先。
+    assert_eq!(
+        loaded("1", TALL, &[lit], &[place(0, "0, 320, 0", "stone")]),
+        unloadable("0, 1, 0")
+    );
+    // 領域の外の blocks にある点いた物も断る。
+    assert_eq!(
+        loaded("1", SMALL, &[("7,1,7", LIT_CMP)], &[]),
+        unloadable("7, 1, 7")
+    );
+    // 枠の外: 点いた物が格子の端でも、置けないマスを見失わない。
+    assert_eq!(
+        loaded(
+            "1",
+            SMALL,
+            &[("0,0,0", LIT_CMP), ("4096,0,0", "stone")],
+            &[]
+        ),
+        unplaceable("4096, 0, 0")
+    );
+    let three = [
+        ("-16,0,0", LIT_CMP),
+        ("0,0,0", "stone"),
+        ("4080,0,0", "stone"),
+    ];
+    assert_eq!(loaded("1", SMALL, &three, &[]), unplaceable("4080, 0, 0"));
+    assert_eq!(
+        loaded(
+            "1",
+            SMALL,
+            &[("0,0,0", LIT_CMP), ("4096,0,0", LIT_CMP)],
+            &[]
+        ),
+        unplaceable("4096, 0, 0")
+    );
+    // 何も無い所の空気は、枠に数えない (空気まで数えると、(8192, 0, 0) を言う)。
+    let airy = [
+        ("0,0,0", "stone"),
+        ("8192,0,0", "air"),
+        ("0,400,0", "stone"),
+    ];
+    assert_eq!(loaded("1", SMALL, &airy, &[]), unplaceable("0, 400, 0"));
+    // 同じマスに、点いていない物 → 点いた物。
+    assert_eq!(
+        loaded("1", SMALL, &[("0,1,0", UNLIT_CMP), lit], &[]),
+        unloadable("0, 1, 0")
+    );
+    // 同じマスに、同じ点いた状態が続く 2 件目は断らない (断るのは 1 件目)。最後の読めないマスではなく、最初を言う。
+    let last = [
+        ("0,1,0", UNLIT_CMP),
+        ("5,1,0", LIT_CMP),
+        ("0,1,0", LIT_CMP),
+        ("0,1,0", LIT_CMP),
+    ];
+    assert_eq!(loaded("1", SMALL, &last, &[]), unloadable("5, 1, 0"));
+}

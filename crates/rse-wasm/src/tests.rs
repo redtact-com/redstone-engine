@@ -4,9 +4,9 @@
 
 use super::*;
 use crate::registry;
-use rse_engine::rse_core::TickPriority;
 use rse_engine::rse_core::state::{BlockId, STATE_COUNT, block};
 use rse_engine::rse_core::ticks::ScheduledTick;
+use rse_engine::rse_core::{BlockEntity, TickPriority};
 use rse_engine::{Behavior, Config, Input, InputSection, Pos, StateId, Status, World, new_world};
 
 const A: u32 = 2;
@@ -1210,6 +1210,8 @@ fn each_world_keeps_its_own_list() {
             let high = [cell(0, 400, 0, "stone")];
             assert_eq!(load(a, &high, 0), status::OUT_OF_WORLD);
             assert_eq!(rse_load(a, core::ptr::null(), 1, 0), status::ARGUMENT);
+            let lit = [cell(0, 1, 0, "comparator[powered=true]")];
+            assert_eq!(load(a, &lit, 0), Status::UNIMPLEMENTED.0);
         }),
         ("a の断られた種類と区間", &|| {
             let one = [cell(0, 0, 0, "stone")];
@@ -1485,7 +1487,7 @@ fn abi_matches_the_engine_with_place_and_break() {
 }
 
 // 状態表に行があって腕の無い種類 (コンパレーター。#47) は、窓口からも UNIMPLEMENTED が返る。
-// 読み込みは状態コード 0 (更新を出さずに置くだけ)。置くと使うは何も書かない。壊すは空気にしてから立つ。
+// 点いていない物の読み込みは状態コード 0 (更新を出さずに置き、値 0 の BE が入る)。置くと使うは何も書かない。壊すは空気にしてから立つ。
 // 置けない所 (空気でない) は規則より前に 0 で断り、高さの外は窓口が OUT_OF_WORLD で断る。
 // 要求は点いた状態にする。点いた物の読み込みの断り (PR 9) を can_set_all_raw に混ぜると、ここが OUT_OF_WORLD になって落ちる。
 #[test]
@@ -1519,5 +1521,196 @@ fn a_row_without_an_arm_is_unimplemented_through_the_window() {
     assert_eq!(changes(h).unwrap(), [cell(1, 1, 0, "air")]);
     // 状態コードは、返した後に残らない。
     assert_eq!(rse_step(h, 1), 0);
+    assert_eq!(rse_world_free(h), 0);
+}
+
+// 点いたコンパレーターの読み込み (settled) は、1 つも置かずに UNIMPLEMENTED を返す (BE の値を運ぶ欄がまだ無い。
+// docs/architecture.md §6)。変化の列は空のままで、状態コードも格子の広がりも後に残らない。
+// 確かめの順は ARGUMENT → OUT_OF_WORLD → UNIMPLEMENTED。
+#[test]
+fn load_refuses_a_lit_comparator_without_writing() {
+    let h = rse_world_new();
+    let lit = "comparator[powered=true]";
+    let cells = [
+        cell(0, 0, 0, "stone"),
+        cell(0, 1, 0, lit),
+        cell(16 * 255, 0, 0, "stone"),
+    ];
+    assert_eq!(load(h, &cells, load_mode::SETTLED), Status::UNIMPLEMENTED.0);
+    assert_eq!(changes(h).unwrap(), []);
+    assert_eq!(rse_step(h, 1), 0);
+    // 格子が広がっていれば、-10 のセクションは枠を超える。
+    assert_eq!(load(h, &[cell(-16 * 10, 0, 0, "stone")], 0), 0);
+    assert_eq!(changes(h).unwrap().len(), 1);
+    assert_eq!(rse_world_free(h), 0);
+
+    // 順: 表の外の StateId と、置けないマスが先。
+    let h = rse_world_new();
+    let bad = CellRec {
+        x: 5,
+        y: 0,
+        z: 0,
+        state: STATE_COUNT as u32,
+    };
+    assert_eq!(load(h, &[cell(0, 1, 0, lit), bad], 0), status::ARGUMENT);
+    let high = cell(0, 400, 0, "stone");
+    assert_eq!(
+        load(h, &[cell(0, 1, 0, lit), high], 0),
+        status::OUT_OF_WORLD
+    );
+    let far = [cell(0, 1, 0, lit), cell(4096, 1, 0, "stone")];
+    assert_eq!(load(h, &far, 0), status::OUT_OF_WORLD);
+    // 同じマスが 2 度出る列: 比べる相手は、その件を書く時点の状態。点いていない物 → 点いた物は断る。
+    let twice = [cell(0, 1, 0, "comparator"), cell(0, 1, 0, lit)];
+    assert_eq!(load(h, &twice, 0), Status::UNIMPLEMENTED.0);
+    let twice = [cell(0, 1, 0, "stone"), cell(0, 1, 0, lit)];
+    assert_eq!(load(h, &twice, 0), Status::UNIMPLEMENTED.0);
+    assert_eq!(changes(h).unwrap(), []);
+    assert_eq!(rse_world_free(h), 0);
+}
+
+// 同じ盤面の読み直しは、何も動かさない (状態コード 0・変化 0 件)。点いていないコンパレーターは値 0 の BE と一緒に入る。
+// 点いた物は、窓口のどの道 (読み込み・置く・setblock) でも世界に入らない。
+#[test]
+fn reloading_the_same_cells_is_quiet() {
+    let h = rse_world_new();
+    let cells = [
+        cell(0, 0, 0, "stone"),
+        cell(1, 0, 0, "stone"),
+        cell(1, 1, 0, "comparator[mode=subtract]"),
+    ];
+    assert_eq!(load(h, &cells, load_mode::SETTLED), 0);
+    assert_eq!(changes(h).unwrap().len(), 3);
+    for _ in 0..2 {
+        assert_eq!(load(h, &cells, load_mode::SETTLED), 0);
+        assert_eq!(changes(h).unwrap(), []);
+    }
+    assert_eq!(rse_step(h, 1), 0);
+    assert_eq!(changes(h).unwrap(), []);
+    let lit = id("comparator[powered=true]");
+    let at = CellRec {
+        x: 0,
+        y: 1,
+        z: 0,
+        state: lit,
+    };
+    assert_eq!(load(h, &[at], load_mode::SETTLED), Status::UNIMPLEMENTED.0);
+    for kind in [input_kind::PLACE, input_kind::SET_BLOCK] {
+        let section = if kind == input_kind::PLACE { 2 } else { 1 };
+        let got = rse_input(h, kind, section, 0, 1, 0, lit);
+        assert_eq!(got, Status::UNIMPLEMENTED.0, "{kind}");
+    }
+    // 点いていない物の上に、点いた物 (同じ種類の別の状態) を読むのも断る。
+    let over = CellRec { x: 1, y: 1, ..at };
+    assert_eq!(
+        load(h, &[over], load_mode::SETTLED),
+        Status::UNIMPLEMENTED.0
+    );
+    assert_eq!(changes(h).unwrap(), []);
+    assert_eq!(rse_world_free(h), 0);
+}
+
+/// その位置の BE の値。
+fn be_output(handle: u32, pos: Pos) -> Option<i32> {
+    with_world(handle, |w| {
+        w.block_entity(pos)
+            .map(|BlockEntity::Comparator { output }| *output)
+    })
+}
+
+// 点いたコンパレーターのいる世界 (窓口からは作れないので、世界を直に触って値 9 の物を置く) へ、同じ盤面を読み直す:
+// 状態コード 0・変化 0 件・値 9 のまま。同じマスが 2 度出る列でも同じ。
+// 断るのは、その件を書く時点の状態が違う時: 違う点いた状態・[石, 同じ]・[空気, 同じ]・[点いていない物, 同じ]。
+// どれも 1 つも書かず (変化 0 件)、値は 9 のまま。窓口が 1 件ずつ世界と比べる形では、後ろの 3 つが通ってしまう。
+#[test]
+fn reloading_a_lit_comparator_keeps_its_value() {
+    let h = rse_world_new();
+    let at = Pos::new(1, 1, 0);
+    let same = cell(1, 1, 0, "comparator[powered=true]");
+    assert_eq!(load(h, &[cell(1, 0, 0, "stone")], load_mode::SETTLED), 0);
+    with_world(h, |w| {
+        assert!(w.set_state_raw(at, StateId(same.state as u16)));
+        *w.block_entity_mut(at).expect("BE が無い") = BlockEntity::Comparator { output: 9 };
+    });
+    assert_eq!(changes(h).unwrap().len(), 2);
+    let before = summary(h);
+    let floor = cell(1, 0, 0, "stone");
+    for cells in [vec![same], vec![floor, same], vec![same, same, floor]] {
+        assert_eq!(load(h, &cells, load_mode::SETTLED), 0, "{cells:?}");
+        assert_eq!(changes(h).unwrap(), []);
+        assert_eq!(be_output(h, at), Some(9));
+    }
+    let other = cell(1, 1, 0, "comparator[mode=subtract,powered=true]");
+    let stone = cell(1, 1, 0, "stone");
+    let air = cell(1, 1, 0, "air");
+    let unlit = cell(1, 1, 0, "comparator");
+    let refused = [
+        vec![other],
+        vec![stone, same],
+        vec![air, same],
+        vec![unlit, same],
+        vec![same, stone, same],
+        vec![floor, stone, floor, same],
+    ];
+    for cells in refused {
+        let got = load(h, &cells, load_mode::SETTLED);
+        assert_eq!(got, Status::UNIMPLEMENTED.0, "{cells:?}");
+        assert_eq!(changes(h).unwrap(), [], "{cells:?}");
+        assert_eq!(be_output(h, at), Some(9), "{cells:?}");
+    }
+    assert_eq!(summary(h), before);
+    assert_eq!(rse_step(h, 1), 0);
+    // tick をまたいでも値は残る (L13 は値を書き換えない)。
+    assert_eq!(be_output(h, at), Some(9));
+    // 点いていない物で終わる列は読める。上書きなので、値は既定の 0 に戻る。
+    assert_eq!(load(h, &[stone, unlit], load_mode::SETTLED), 0);
+    assert_eq!(be_output(h, at), Some(0));
+    // 同じ種類の別の状態 (点いていない物) を、値 9 の点いた物の上へ直に読む: 読めて、値は保たず既定の 0 に戻る (§5 の e)。
+    with_world(h, |w| {
+        assert!(w.set_state_raw(at, StateId(same.state as u16)));
+        *w.block_entity_mut(at).expect("BE が無い") = BlockEntity::Comparator { output: 9 };
+    });
+    assert_eq!(load(h, &[unlit], load_mode::SETTLED), 0);
+    assert_eq!(be_output(h, at), Some(0));
+    assert_eq!(rse_world_free(h), 0);
+}
+
+// settled で読んだ点いていないコンパレーターの要約 (窓口の `rse_state_summary`) は、rse-core に直に置いた世界の値と同じ。
+// 値には BE の節が入っている: BE の値だけを変えると、窓口の値も変わる。
+#[test]
+fn unlit_comparator_summary_matches_native() {
+    let h = rse_world_new();
+    let cells = [
+        cell(0, 0, 0, "stone"),
+        cell(1, 0, 0, "stone"),
+        cell(1, 1, 0, "comparator[facing=west,mode=subtract]"),
+        cell(0, 1, 0, "comparator"),
+    ];
+    assert_eq!(load(h, &cells, load_mode::SETTLED), 0);
+    let mut direct = new_world(Config::default());
+    for c in cells {
+        assert!(direct.set_state_raw(Pos::new(c.x, c.y, c.z), StateId(c.state as u16)));
+    }
+    let mut text = String::new();
+    direct.write_state_summary(&mut text).unwrap();
+    assert!(
+        text.ends_with("be 0,1,0 comparator 0\nbe 1,1,0 comparator 0\n"),
+        "{text}"
+    );
+    let loaded = summary(h);
+    assert_eq!(loaded, Ok(direct.state_summary()));
+    for step in 1..=3 {
+        assert_eq!(rse_step(h, 1), 0);
+        direct.tick();
+        assert_eq!(summary(h), Ok(direct.state_summary()), "{step}");
+    }
+    let at = Pos::new(1, 1, 0);
+    let poke_be = |w: &mut World| {
+        *w.block_entity_mut(at).expect("BE が無い") = BlockEntity::Comparator { output: 3 };
+    };
+    with_world(h, poke_be);
+    assert_ne!(summary(h), Ok(direct.state_summary()));
+    poke_be(&mut direct);
+    assert_eq!(summary(h), Ok(direct.state_summary()));
     assert_eq!(rse_world_free(h), 0);
 }

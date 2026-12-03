@@ -128,7 +128,7 @@ impl<R: Rules> Level<R> {
             Phase::L11 => self.handling_tick = false,
             // 空の枠。プレイヤー以外の在席の検知が入る (19 §4.1)。
             Phase::L12 => {}
-            // 空の枠。BlockEntity の表と ticker の列は、BlockEntity を持つ素子の PR で足す (19 §3.3)。
+            // 空の枠。BlockEntity の ticker の列は、最初の使い手の段 (段 4 以降) で足す (19 §3.3。BE の表は crate::be にある)。
             Phase::L13 => {
                 let _ = cleanup_only;
             }

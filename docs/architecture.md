@@ -8,7 +8,7 @@
 | 置き場 | 役 | 依存してよい物 |
 |---|---|---|
 | crates/rse-java | Java の意味論の写し (方向の表・位置の詰め方とハッシュ値・HashSet の順・乱数) | なし |
-| crates/rse-core | 骨格 (状態表・世界・書き込みと近隣更新・予約 tick・ブロックイベント・相・入力・信号の問い合わせ・変化の記録・状態コード・状態の要約) | rse-java |
+| crates/rse-core | 骨格 (状態表・世界・書き込みと近隣更新・予約 tick・ブロックイベント・相・入力・信号の問い合わせ・BlockEntity の表・変化の記録・状態コード・状態の要約) | rse-java |
 | crates/rse-blocks-* | 素子の族。1 つ目は rse-blocks-redstone (レバー・ボタン・ダスト・ランプ・レッドストーンブロック)、2 つ目は rse-blocks-diode (リピーター。後でコンパレーターも入る) | rse-core |
 | crates/rse-engine | 組み立て。族を feature で選び、振る舞いの振り分けを持つ | rse-core・rse-blocks-* |
 | crates/rse-wasm | wasm の窓口 (C ABI)。unsafe はここだけ | rse-engine |
@@ -141,8 +141,16 @@ rse-java → rse-core → rse-blocks-*  ┐
      (#47。腕は段 3 の PR 11。それまでの動きは rse-engine の冒頭の注)。
    - 置いた後のフック (`Rules::set_placed_by`。Block#setPlacedBy に当たる。同じ手順 8・9。#32): 書き込みが真を返し、
      読み直した状態が同じ種類のブロックの時だけ、骨格が読み直した状態で呼ぶ。世界を書き換えてよい (ダイオードの設置の予約)。
-     持たない素子は、空の腕を足す。
+     持たない素子は、空の腕を足す。その位置に BE があれば、先に「BE が変わった」の CU が 1 回出る (V04 §4.13 の手順 9。骨格が出す)。
    - 何もしない口も、末尾の「未実装」の腕に落とさず、腕を書く (レッドストーンブロックは信号の 2 つのほかは何もしないが、#49 の時の 13 の口の全部に腕がある)。
+   - BE を持つ素子 (状態表の行に BE の印がある種類) は、BE の口の腕も足す (#60)。値の種類は rse-core の `BlockEntity` に足す。
+     - 作る (`Rules::new_block_entity`。V04 §4.2 の手順 10): 既定の値の BE を返す。腕の無い種類は「規則が無い」を返し、骨格が
+       UNIMPLEMENTED を立てて BE を入れない。この腕には feature の条件を付けない (rse-engine の冒頭の注)。
+     - 受け付けるか (`Rules::block_entity_fits`。V01 §4.7)・引き継ぐか (`Rules::keeps_block_entity`)・外す前
+       (`Rules::pre_remove_side_effects`)・アナログ値 (`Rules::analog_output_signal`。V14 §4.10。向きは、源から読み手へ)。
+     - BE を入れる・外すのは骨格だけ (書き込みの手順 6・10 と、更新を出さない書き込み)。素子は `Level::block_entity_mut` で値を書き、
+       隣へ知らせる時は `Level::block_entity_changed` を呼ぶ (渡す状態は、BE が覚えている状態)。
+     - ticker の列は、まだ無い。最初の使い手の段 (段 4 以降) で足す。
    - ダストとの接続 (V06 §4.1) は、腕ではなく状態表の欄 (`BlockDef` の `wire`) で決める。既定 (信号源なら接続) と違う
      素子だけ、規則を選ぶ。ダストの族は相手の種類を見ない (§2)。
 4. 族の fixture を conformance/fixtures に足し、出どころを SOURCES.md に書く。golden write で golden の行を足す (§6)。
@@ -228,13 +236,21 @@ rse-java → rse-core → rse-blocks-*  ┐
     全部の値で比べる。操作で決まる値がほかにある素子を足す時は、2 つの実行器の要求の関数 (rse-cli の `request_of`・engine-js の `requestOf`) に足す。
   - 置く前と後でマスが変わらない place は、block と同じでも合わないとする。空気を壊す break は、受けて何もしない。
   - 領域の外の place と break・高さの外か格子の枠の外の place は、盤面を進める前に断る。
+  - **初めの盤面の点いたコンパレーターは断る** (settled の読み込み。窓口の `rse_load` は UNIMPLEMENTED を返して 1 つも置かず、2 つの実行器は
+    同じ文で断る。#60)。理由: 19 §4.2 は「BE の値が無ければ、今の入力から求める」、V07 §4.13・§5.6 は「読み込みは正規化しない
+    (出力値は 0 のまま)」で、食い違う。どちらに倒しても、点いたコンパレーターの出力が変わる。決めるのは、fixture の comparators の欄を
+    読む段 4 で、それまで、黙ってどちらかにしない。同じ状態の上に書く件は断らない (同じ盤面の読み直しは、BE の値も動かさない)。
+    - 点いていない物は、入力があっても値 0 で入る (19 §4.2 からは外れる)。落ち着いた盤面ではどちらも 0 で (V07 §4.5)、割れるのは、
+      点くべき入力があるのに点いていない盤面だけ。同じ種類の別の状態を上に読んだ時も、古い値を保たずに既定へ戻す。
+  - 断る順は、2 つの実行器で同じ: `ticks` を超える tick → 領域の外の入力 → 初めの盤面 (置けないマス → 点いたコンパレーター) →
+    place の高さと枠。
   - startGameTime (撮った時の tick 0 の gameTime) は持つだけで、時計は 0 から始まる。
   - queue (予約の列) と orderTotal (番号の合計) は 1 組で、形の正は redstone-sim#461 の conformance/26.3/README.md「予約の列」。書いてなければ比べない。
     毎 tick、expect と同じ境目に、世界に残っている予約の全部 (領域の外も) を、鍵 (位置, 種類) の集合で比べる (残り遅延・優先度・番号)。書いていない tick は 0 件。
     番号は、両側とも初めて空でなくなった列の最小の番号を引く (世界の側のその番号は、回し始めのカウンターでもある)。番号の合計は、回し終えと回し始めのカウンターの差。
     負の tick・流体の予約・表に無い種類・鍵か tick の重なり・片方だけの欄は、読む所で断る。世界の側の鍵の重なり (V02 §4.2) は、畳まずに合わないとする。
 - golden (conformance/golden.tsv) は、全 fixture の毎 tick の順序の指紋 (事象の列のハッシュと種類ごとの件数) と状態の要約 (全状態。マス・時刻と予約順のカウンター・
-  設定・予約 tick の中身・ブロックイベントの列。中身と並びは crates/rse-core/src/summary.rs の冒頭) を、1 つのファイルに持つ
+  設定・予約 tick の中身・ブロックイベントの列・BE。中身と並びは crates/rse-core/src/summary.rs の冒頭) を、1 つのファイルに持つ
   (fixture ごとに分けない。1 本 30 ファイルの決まりのため)。事象の選び方・区間の印・ハッシュの作り方は crates/rse-core/src/trace.rs の冒頭にある。
   - **golden を変える PR は挙動の変更として扱い、典拠のメモの節を本文に書く** (19 §4.4)。最適化の PR は golden を変えない。
   - golden は自分の実装の記録で、正しさは保証しない。正しさは fixture の expect で決める。fixture を足した時は、golden も書き直す。
@@ -244,7 +260,8 @@ rse-java → rse-core → rse-blocks-*  ┐
     2 つの欄は、実行器 2 つが読む (書いてなければ比べない)。A1 は、queue つきの写しに替わった物から。
     連鎖のどこで積んだか (order) は、どちらにも出ない。
   - 状態の要約の書き手は rse-core の summary (`Level::state_summary`) で、trace の feature に依らない。世界の空気でないマスの全部を
-    y・z・x の順に回る。世界を読むだけで、変化の列も動かさない。
+    y・z・x の順に回る。世界を読むだけで、変化の列も動かさない。BE の節は末尾にあり、BE の表を y・z・x の順に回る
+    (BE の無い世界では 0 行。今の fixture の行は動かない)。
   - `npm test` が、全 fixture の毎 tick の wasm の要約 (窓口の版 3 の `rse_state_summary`) を state 列と比べる (19 §7.1 の層 6)。
   - trace あり・なしの組み立てが同じ golden の状態の列と合うことで、2 つの組み立ての全 fixture の毎 tick の状態の要約が同じだと確かめる (19 §4.4)。
 - e2e は手元の外への取得を起動の引数 (`--host-resolver-rules`) で全部塞ぎ、いつも簡易表示で描く
