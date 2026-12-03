@@ -105,8 +105,20 @@ pub(crate) fn paired(plan: &Fixture, f: &Fixture) -> Result<(), String> {
 }
 
 /// 混ぜた手の数 (名前 → 数)。支えの無い手は手順の手、置いた瞬間に locked は F の place の `locked=true`、
-/// 壁付きと天井付きは置けた手を、押したマスの素子ごとに数える (docs/random-circuits.md の「本文に書く数」)。
+/// 床付き・壁付き・天井付き (レバーとボタン) は置けた手を、押したマスの素子ごとに数える (docs/random-circuits.md の「本文に書く数」)。
 pub(crate) type Mix = BTreeMap<String, usize>;
+
+/// 付き方の名前 (混ぜた手の行の字)。
+fn mount_name(face: &str) -> &'static str {
+    match face {
+        "floor" => "床",
+        "wall" => "壁",
+        _ => "天井",
+    }
+}
+
+/// 混ぜた手の行で、0 でも出す組 (押したマスの素子 × 付き方)。押せる面を持つのは今の表の満杯の物だけ。
+const MOUNT_SUPPORTS: [&str; 3] = ["redstone_block", "redstone_lamp", "stone"];
 
 /// (イ) の結果。
 pub(crate) struct Pair {
@@ -182,9 +194,9 @@ pub(crate) fn compare(plan: &Fixture, f: &Fixture) -> Pair {
                     let after = world.get_state(pos);
                     if after != before {
                         got.push(Step::Place(t, pos, after));
-                        if let Some(mount @ ("wall" | "ceiling")) = prop(after, "face") {
-                            let mount = if mount == "wall" { "壁" } else { "天井" };
-                            let key = format!("{mount}付き ({})", pressed.block().name());
+                        if let Some(mount) = prop(after, "face") {
+                            let key =
+                                format!("{}付き ({})", mount_name(mount), pressed.block().name());
                             *mix.entry(key).or_default() += 1;
                         }
                     }
@@ -311,9 +323,16 @@ impl Tally {
         self.same == self.total && self.orphans == 0
     }
 
-    /// 混ぜた手の行。
+    /// 混ぜた手の行。(押したマスの素子 × 付き方) の 9 組は、0 でも出す (0 の組を見えるようにする)。
     pub(crate) fn mix_line(&self) -> String {
-        let parts: Vec<String> = self.mix.iter().map(|(k, n)| format!("{k} {n}")).collect();
+        let mut all = self.mix.clone();
+        for face in ["floor", "wall", "ceiling"] {
+            for support in MOUNT_SUPPORTS {
+                all.entry(format!("{}付き ({support})", mount_name(face)))
+                    .or_default();
+            }
+        }
+        let parts: Vec<String> = all.iter().map(|(k, n)| format!("{k} {n}")).collect();
         let body = if parts.is_empty() {
             "なし".to_owned()
         } else {

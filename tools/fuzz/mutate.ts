@@ -9,12 +9,16 @@
  *
  * - 写しは、この repo を git clone した物 (同じ commit)。1 つの写しで 1 つずつ回し、同時に回すのは写しの数 (2 つまで)。
  *   当てる前と後に、写しで `git checkout -- .` をする (写しの外は触らない)。
+ * - cargo の target は台本が写しごとに決める (`<写し>/target`。呼ぶ人の CARGO_TARGET_DIR は使わない)。共有すると、2 つの写しが
+ *   同じ rse を指し、同時に回すと入れ替わる。記録の段の rse もそこから取る。
  * - 段 (どれも `ulimit -v 3000000`・`timeout 120`・oom_score_adj 1000 で包む):
  *   1. 組む: `cargo test --workspace --no-run`。組めなければ「組めない」(落ちたに入れない)
  *   2. 既定: `cargo test --workspace --no-fail-fast`
  *   3. trace: trace ありの 3 crate (`--no-fail-fast`)。2 が落ちても回す。golden check の段は足さない
  *      (`golden_matches_every_fixture` が 2 と 3 の両方に入っている)
- *   4. 記録 (`--bundle` がある時): `cargo build -p rse-cli` の後、`rse gen check <束>/P <束>/F` で (ア)(イ) を数える
+ *   4. 記録 (`--bundle` がある時): `cargo build -p rse-cli` の後、`rse gen check <束>/P <束>/F` で (ア)(イ) を数える。
+ *      組めない・終了コードが 0 と 1 のほか・「合計: 」の行が無い時は、行に「記録の段が落ちた (コード N)」と出し、台本も 1 で終わる
+ *      (黙って 0 本と数えない。--dry-run も同じ)
  * - 上限で止まった物は「落ちた (上限)」とし、どの上限か (時間・メモリ) を書く。
  * - **wasm (replay の試験・npm test) は回さない**。RLIMIT_AS の上限の中では WebAssembly の Memory が取れず、起動しない
  *   (6 GB でも)。wasm は、変異の無い束で native と全文が同じかを見るのにだけ使う (tools/fuzz/replay.ts)。
@@ -45,14 +49,14 @@ interface Stage {
   limit?: '時間' | 'メモリ'
   failed: string[]
 }
-interface Result {
+export interface Result {
   name: string
   group: string
   applied: boolean
   build?: Stage
   plain?: Stage
   trace?: Stage
-  records?: { code: number; limit?: string; tally: string; a: number; b: number; both: number; notSame: number }
+  records?: { code: number; limit?: string; failed: boolean; tally: string; a: number; b: number; both: number; notSame: number }
 }
 
 function usage(): never {
@@ -65,7 +69,7 @@ function limited(cwd: string, cmd: string, args: string[]): Promise<{ code: numb
   return new Promise(done => {
     const child = spawn('bash', ['-c', LIMIT, '_', cmd, ...args], {
       cwd,
-      env: { ...process.env, CARGO_BUILD_JOBS: '4', CARGO_TERM_COLOR: 'never' },
+      env: { ...process.env, CARGO_BUILD_JOBS: '4', CARGO_TERM_COLOR: 'never', CARGO_TARGET_DIR: join(cwd, 'target') },
     })
     let text = ''
     child.stdout.on('data', d => (text += d))
@@ -90,7 +94,8 @@ export function failedTests(text: string): string[] {
   const out: string[] = []
   let crate = '?'
   for (const line of text.split('\n')) {
-    const running = /Running (?:unittests )?\S+ \(target\/[^/]+\/deps\/([a-z_0-9]+)-[0-9a-f]+\)/.exec(line)
+    // 道筋の頭は問わない (CARGO_TARGET_DIR が絶対の道筋の時も読む)
+    const running = /Running (?:unittests )?\S+ \(.*\/deps\/([a-z_0-9]+)-[0-9a-f]+\)/.exec(line)
     if (running !== null) crate = running[1]
     const failed = /^test (\S+) \.\.\. FAILED$/.exec(line.trim())
     if (failed !== null) out.push(`${crate}::${failed[1]}`)
@@ -101,6 +106,31 @@ export function failedTests(text: string): string[] {
 /** golden と gen の試験か (挙動を名指ししない試験) */
 export function isGoldenOrGen(test: string): boolean {
   return /golden|generate::tests::/.test(test)
+}
+
+/** 試験の段の並び: 組む (--no-run) → 既定 (--no-fail-fast) → trace ありの 3 crate (--no-fail-fast)。既定が落ちても trace を回す */
+export function stages(): { name: 'build' | 'plain' | 'trace'; args: string[] }[] {
+  return [
+    { name: 'build', args: ['test', '--workspace', '--no-run'] },
+    { name: 'plain', args: ['test', '--workspace', '--no-fail-fast'] },
+    { name: 'trace', args: ['test', ...TRACE, '--no-fail-fast'] },
+  ]
+}
+
+/** 記録の段の結果を読む。落ちた (組めない・終了コードが 0 と 1 のほか・合計の行が無い) なら failed */
+export function recordsOf(built: number, code: number, text: string): NonNullable<Result['records']> {
+  const count = (re: RegExp) => text.split('\n').filter(l => re.test(l)).length
+  const tally = text.split('\n').find(l => l.startsWith('合計: ')) ?? ''
+  return {
+    code: built === 0 ? code : built,
+    limit: limitOf(code, text),
+    failed: built !== 0 || (code !== 0 && code !== 1) || tally === '',
+    tally,
+    a: count(/: 合わない \(ア\)$/),
+    b: count(/: 合わない \(イ\)$/),
+    both: count(/: 合わない \(ア\)・\(イ\)$/),
+    notSame: count(/^\S+: (合わない|撮れなかった|読めない|対でない)/),
+  }
 }
 
 async function stage(cwd: string, args: string[]): Promise<Stage> {
@@ -126,38 +156,36 @@ async function one(copy: string, m: Mutation | undefined, bundle: string | undef
     await plain(copy, 'git', ['checkout', '--', '.'])
     return r
   }
-  r.build = await stage(copy, ['test', '--workspace', '--no-run'])
+  const [build, plainStage, traceStage] = stages()
+  r.build = await stage(copy, build.args)
   if (r.build.code === 0) {
-    r.plain = await stage(copy, ['test', '--workspace', '--no-fail-fast'])
-    r.trace = await stage(copy, ['test', ...TRACE, '--no-fail-fast'])
+    r.plain = await stage(copy, plainStage.args)
+    r.trace = await stage(copy, traceStage.args)
     if (bundle !== undefined) {
       const built = await limited(copy, 'cargo', ['build', '-p', 'rse-cli'])
       const rse = join(copy, 'target', 'debug', 'rse')
       const c = built.code === 0 ? await limited(copy, rse, ['gen', 'check', join(bundle, 'P'), join(bundle, 'F')]) : built
-      const count = (re: RegExp) => c.text.split('\n').filter(l => re.test(l)).length
-      r.records = {
-        code: c.code,
-        limit: limitOf(c.code, c.text),
-        tally: c.text.split('\n').find(l => l.startsWith('合計: ')) ?? '',
-        a: count(/: 合わない \(ア\)$/),
-        b: count(/: 合わない \(イ\)$/),
-        both: count(/: 合わない \(ア\)・\(イ\)$/),
-        notSame: count(/^\S+: (合わない|撮れなかった|読めない|対でない)/),
-      }
+      r.records = recordsOf(built.code, c.code, c.text)
     }
   }
   await plain(copy, 'git', ['checkout', '--', '.'])
   return r
 }
 
-function row(r: Result): string {
+/** 結果の表の 1 行 */
+export function row(r: Result): string {
   if (!r.applied) return `| ${r.name} | ${r.group} | 当たらない | | | |`
   const fails = [...(r.plain?.failed ?? []), ...(r.trace?.failed ?? [])]
   const behave = new Set(fails.filter(t => !isGoldenOrGen(t)))
   const golden = new Set(fails.filter(isGoldenOrGen))
   const lim = [r.build, r.plain, r.trace].find(s => s?.limit !== undefined)?.limit
   const build = r.build?.code === 0 ? '' : r.build?.limit !== undefined ? `上限 (${r.build.limit})` : '組めない'
-  const rec = r.records === undefined ? '-' : `${r.records.notSame} ((ア) ${r.records.a}・(イ) ${r.records.b}・両方 ${r.records.both})${r.records.limit ? ` 上限 (${r.records.limit})` : ''}`
+  const rec =
+    r.records === undefined
+      ? '-'
+      : r.records.failed
+        ? `記録の段が落ちた (コード ${r.records.code})`
+        : `${r.records.notSame} ((ア) ${r.records.a}・(イ) ${r.records.b}・両方 ${r.records.both})${r.records.limit ? ` 上限 (${r.records.limit})` : ''}`
   return `| ${r.name} | ${r.group} | ${build}${lim !== undefined && build === '' ? `落ちた (上限: ${lim})` : ''} | ${behave.size} | ${golden.size} | ${rec} |`
 }
 
@@ -193,6 +221,8 @@ async function main(): Promise<void> {
   const out = get('--out')
   if (out !== undefined) writeFileSync(out, JSON.stringify(results, null, 1))
   console.log(['', '| 変異 | 群 | 組めない・上限 | 挙動の試験 | golden と gen の試験 | 記録で割れた本 |', '|---|---|---|---:|---:|---|', ...results.map(row)].join('\n'))
+  // 記録の段が落ちた物があれば 1 で終わる (黙って 0 本と数えない)
+  if (results.some(r => r.records?.failed === true)) process.exit(1)
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === import.meta.filename) await main()

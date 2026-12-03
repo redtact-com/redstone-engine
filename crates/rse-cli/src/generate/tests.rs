@@ -342,7 +342,10 @@ fn stale_lamp_board() -> (Vec<(Pos, StateId)>, Pos, Pos) {
 // 確かめ直す)。名指しの見本は、どちらの確かめでも捨てられる。
 #[test]
 fn g4a_rest_boards_survive_the_oracle_settle() {
-    for c in many(Kind::Rest, 120) {
+    // 捨てる候補 (種 0x61 では 547 番が初め) を含む本数で回す。gen が確かめを呼ばない崩れも、ここで落ちる
+    let (out, tried, _) = generate(Kind::Rest, SEED, 600);
+    assert!(tried as usize > out.len(), "捨てる候補を含む本数にする");
+    for c in out {
         assert!(
             settles_by_hand(&c.blocks, c.lay.from(), c.lay.to()),
             "{}",
@@ -405,10 +408,10 @@ fn g4b_waiting_and_checking_take_hand_built_boards() {
     assert!(!wait_quiet(&mut world, from, to), "輪が静まった");
     let (blocks, from, to) = stale_lamp_board();
     assert!(!settles(&blocks, from, to));
-    // 欠番: 捨てた候補があれば、名前の番号が飛び、本数は書けた数
-    let (out, tried, reached) = generate(Kind::Rest, SEED, 50);
+    // 欠番: 捨てた候補があれば、名前の番号が飛び、本数は書けた数 (種 0x61 では 547 番が初めて捨てられる)
+    let (out, tried, reached) = generate(Kind::Rest, SEED, 560);
     assert_eq!(reached, Ok(()));
-    assert_eq!(out.len(), 50);
+    assert_eq!(out.len(), 560);
     let indexes: Vec<u32> = out
         .iter()
         .map(|c| {
@@ -420,6 +423,8 @@ fn g4b_waiting_and_checking_take_hand_built_boards() {
         })
         .collect();
     assert!(indexes.windows(2).all(|w| w[0] < w[1]));
+    assert!(!indexes.contains(&547) && indexes.contains(&546) && indexes.contains(&548));
+    assert!(tried as usize > out.len());
     assert_eq!(*indexes.last().expect("1 本") + 1, tried);
     assert_eq!(
         tried as usize - out.len(),
@@ -476,6 +481,7 @@ fn g6_family_table() {
     };
     assert_eq!(names(|f| f.needs_floor), ["redstone_wire", "repeater"]);
     assert_eq!(names(|f| f.locks_side), ["repeater"]);
+    assert_eq!(names(|f| f.lockable), ["repeater"]);
     assert_eq!(names(|f| f.attach), ["lever", "stone_button", "oak_button"]);
     for name in CEILING_BLOCKS {
         assert!(
@@ -486,14 +492,19 @@ fn g6_family_table() {
 }
 
 // G7: 決めた数百本の中に、支えの無い手・置いた瞬間に locked になるリピーター・天井付き・壁付きが、それぞれ 1 つ以上ある。
-// locked と天井付きは rest に組む物なので、rest の中で 10 手以上 (組むのをやめると落ちる)。
+// locked と天井付きは rest に組む物なので、rest の中で 10 手以上 (組むのをやめると落ちる)。組の中身も見る: 組んだ locked は
+// A に対する 2 つの向きのそれぞれで、組んだ天井付きは真上が石・ランプ・RB のそれぞれで 1 つ以上。live の探した locked も 1 つ以上。
 #[test]
 fn g7_mixed_moves_appear() {
     // 型ごとの (支えの無い手, locked, 天井付き, 壁付き)
     let mut counts: BTreeMap<&str, [usize; 4]> = BTreeMap::new();
+    // 組んだ locked の向き (A の facing を回した向き / その逆) と、組んだ天井付きの真上の物
+    let mut composed: BTreeMap<String, usize> = BTreeMap::new();
     for kind in Kind::ALL {
         let n = counts.entry(kind.name()).or_default();
-        for c in many(kind, 100) {
+        // live の探した locked は少ない (3,334 本で 29 手) ので、本数を増やす
+        let how_many = if kind == Kind::Live { 600 } else { 100 };
+        for c in many(kind, how_many) {
             let mut world = new_world(Config::default());
             for (p, s) in &c.blocks {
                 world.set_state_raw(*p, *s);
@@ -504,30 +515,52 @@ fn g7_mixed_moves_appear() {
                     t += 1;
                     world.tick();
                 }
-                if let Move::Place(p, s) = *mv {
-                    let fam = family_of(s).expect("表の素子");
-                    let below = world.get_state(p.offset(Dir::Down));
-                    if fam.needs_floor
-                        && !below.is_air()
-                        && !below.is_face_sturdy(Dir::Up, SupportType::Full)
-                    {
-                        n[0] += 1;
-                    }
-                    let was_air = world.get_state(p).is_air();
+                let Move::Place(p, s) = *mv else {
                     apply(&mut world, *mv);
-                    let now = world.get_state(p);
-                    if was_air && fam.locks_side && prop(now, "locked") == Some("true") {
-                        n[1] += 1;
+                    continue;
+                };
+                let fam = family_of(s).expect("表の素子");
+                let below = world.get_state(p.offset(Dir::Down));
+                if fam.needs_floor
+                    && !below.is_air()
+                    && !below.is_face_sturdy(Dir::Up, SupportType::Full)
+                {
+                    n[0] += 1;
+                }
+                // 置く前に、横から向いている点いたダイオード (A) を探す
+                let source = FACINGS.into_iter().find(|&d| {
+                    let a = world.get_state(p.offset(d));
+                    family_of(a).is_some_and(|f| f.locks_side)
+                        && prop(a, "facing").and_then(dir_of) == Some(d)
+                });
+                let above = world.get_state(p.offset(Dir::Up)).block().name();
+                let was_air = world.get_state(p).is_air();
+                apply(&mut world, *mv);
+                let now = world.get_state(p);
+                let is_composed = c.planned.contains(&(*tick, *mv));
+                if was_air && fam.lockable && prop(now, "locked") == Some("true") {
+                    n[1] += 1;
+                    if let (true, Some(d)) = (is_composed, source) {
+                        let facing = prop(now, "facing").and_then(dir_of);
+                        let side = if facing == Some(rotate(d)) {
+                            "回した向き"
+                        } else {
+                            "逆の向き"
+                        };
+                        *composed.entry(format!("locked {side}")).or_default() += 1;
                     }
-                    if was_air && now.block() == s.block() {
-                        match prop(s, "face") {
-                            Some("ceiling") => n[2] += 1,
-                            Some("wall") => n[3] += 1,
-                            _ => {}
+                }
+                if was_air && now.block() == s.block() {
+                    match prop(s, "face") {
+                        Some("ceiling") => {
+                            n[2] += 1;
+                            if is_composed {
+                                *composed.entry(format!("天井 {above}")).or_default() += 1;
+                            }
                         }
+                        Some("wall") => n[3] += 1,
+                        _ => {}
                     }
-                } else {
-                    apply(&mut world, *mv);
                 }
             }
         }
@@ -546,6 +579,19 @@ fn g7_mixed_moves_appear() {
         counts["start"][1], 0,
         "start は手の間に tick が進まないので、locked は 0: {counts:?}"
     );
+    assert!(counts["live"][1] > 0, "live の探した locked: {counts:?}");
+    for key in [
+        "locked 回した向き",
+        "locked 逆の向き",
+        "天井 redstone_block",
+        "天井 redstone_lamp",
+        "天井 stone",
+    ] {
+        assert!(
+            composed.get(key).is_some_and(|n| *n > 0),
+            "{key}: {composed:?}"
+        );
+    }
 }
 
 // D1: 同じ引数で 2 回出すと、バイトまで同じ。
@@ -816,6 +862,24 @@ fn c3_missing_and_unreadable() {
         check_one("x", "{\"name\": \"x\", \"expect\": []}", Some("{}")).verdict,
         Verdict::Unreadable
     );
+    // F は読めるが、実行器が回す前に断る (範囲の外の break を両方に持つ) → 読めない。一致には入らない
+    let mut w: Value = serde_json::from_str(&plan).expect("手順");
+    w["inputs"].as_array_mut().expect("inputs").insert(
+        0,
+        json!({"tick": 0, "pos": [-50, 1, -50], "action": "break"}),
+    );
+    let outside = w.to_string();
+    let f = fixture_from_engine(&outside, &[]);
+    let one = check_one("x", &outside, Some(&f));
+    assert_eq!(one.verdict, Verdict::Unreadable, "{:?}", one.lines);
+    assert!(
+        one.lines[0].contains("読めない (F を回せない)"),
+        "{:?}",
+        one.lines
+    );
+    let mut tally = Tally::default();
+    tally.add(one.verdict);
+    assert!(!tally.passed());
     let mut tally = Tally::default();
     tally.add(Verdict::NotCaptured);
     assert!(!tally.passed());
@@ -895,12 +959,16 @@ fn c5_tally() {
         "合計: 8 本・一致 2・合わない 3 ((ア) だけ 1・(イ) だけ 1・両方 1)・撮れなかった 1・読めない 1・対でない 1・手順の無い F 2"
     );
     assert!(!t.passed());
-    assert_eq!(t.mix_line(), "混ぜた手: なし");
+    // (押したマスの素子 × 付き方) の 9 組は 0 でも出す
+    let zeros = "壁付き (redstone_block) 0・壁付き (redstone_lamp) 0・壁付き (stone) 0・天井付き (redstone_block) 0・\
+                 天井付き (redstone_lamp) 0・天井付き (stone) 0・床付き (redstone_block) 0・床付き (redstone_lamp) 0・\
+                 床付き (stone) 0";
+    assert_eq!(t.mix_line(), format!("混ぜた手: {zeros}"));
     t.mix.insert("支えの無い手".into(), 3);
     t.mix.insert("置いた瞬間に locked".into(), 2);
     assert_eq!(
         t.mix_line(),
-        "混ぜた手: 支えの無い手 3・置いた瞬間に locked 2"
+        format!("混ぜた手: {zeros}・支えの無い手 3・置いた瞬間に locked 2")
     );
     let mut ok = Tally::default();
     ok.add(Verdict::Same);
@@ -925,6 +993,15 @@ fn c6_metadata_and_status_codes() {
             "{key}: {problems:?}"
         );
     }
+    let mut v: Value = serde_json::from_str(&f).expect("F");
+    v["region"]["to"][0] = json!(p.to.x + 1);
+    let x = Fixture::parse(&v.to_string()).expect("F");
+    assert!(
+        compare(&p, &x)
+            .problems
+            .iter()
+            .any(|m| m == "region が違う")
+    );
     let mut v: Value = serde_json::from_str(&f).expect("F");
     v["blocks"].as_array_mut().expect("blocks").pop();
     let x = Fixture::parse(&v.to_string()).expect("F");
@@ -973,4 +1050,94 @@ fn c7_not_a_pair() {
     if let Ok(x) = x {
         assert!(paired(&parse_plan(&plan).expect("手順"), &x).is_err());
     }
+    // break の並びが違う (F から break を 1 つ落とす)
+    let mut v: Value = serde_json::from_str(&f).expect("F");
+    let inputs = v["inputs"].as_array_mut().expect("inputs");
+    if let Some(at) = inputs.iter().position(|x| x["action"] == "break") {
+        inputs.remove(at);
+        assert_eq!(verdict(&plan, &v.to_string()).0, Verdict::NotPaired);
+    }
+    // place の順の入れ替え (どちらも手順に含まれるが、部分列でない)。全部 tick 0 の start の手順で
+    let start = (0..50)
+        .filter_map(|i| candidate(Kind::Start, SEED, i))
+        .map(|c| render(&c))
+        .find(|text| {
+            let f: Value = serde_json::from_str(&fixture_from_engine(text, &[])).expect("F");
+            let places: Vec<&Value> = f["inputs"]
+                .as_array()
+                .expect("inputs")
+                .iter()
+                .filter(|x| x["action"] == "place")
+                .collect();
+            places.len() >= 2 && places[0]["block"] != places[1]["block"]
+        })
+        .expect("place が 2 つある start");
+    let mut v: Value = serde_json::from_str(&fixture_from_engine(&start, &[])).expect("F");
+    let inputs = v["inputs"].as_array_mut().expect("inputs");
+    let places: Vec<usize> = (0..inputs.len())
+        .filter(|i| inputs[*i]["action"] == "place")
+        .take(2)
+        .collect();
+    inputs.swap(places[0], places[1]);
+    assert_eq!(verdict(&start, &v.to_string()).0, Verdict::NotPaired);
+}
+
+// C8: 混ぜた手の数え方。支えの無い手は手順の手、locked は F の側、床・壁・天井付きは押したマスの素子ごと。一致の行の tick の数。
+#[test]
+fn c8_mixed_moves_are_counted() {
+    let mut blocks = Vec::new();
+    for z in 0..=4 {
+        for x in 0..=4 {
+            blocks.push(json!({"pos": [x, 0, z], "block": "stone"}));
+        }
+    }
+    let place =
+        |t: u32, p: [i32; 3], b: &str| json!({"tick": t, "pos": p, "action": "place", "block": b});
+    let repeater = |f: &str| format!("repeater[delay=1,facing={f},locked=false,powered=false]");
+    let plan = json!({
+        "name": "own-mix", "description": "混ぜた手の見本", "ticks": 8,
+        "region": {"from": [0, 0, 0], "to": [4, 2, 4]}, "blocks": blocks,
+        "inputs": [
+            place(0, [0, 1, 0], "redstone_block"),
+            place(0, [1, 1, 0], &repeater("west")),
+            place(0, [4, 1, 2], "redstone_lamp[lit=false]"),
+            place(0, [4, 1, 3], "lever[face=wall,facing=south,powered=false]"),
+            place(0, [2, 2, 4], "redstone_block"),
+            place(0, [2, 1, 4], "stone_button[face=ceiling,facing=north,powered=false]"),
+            place(0, [3, 1, 0], "lever[face=floor,facing=north,powered=false]"),
+            place(0, [0, 1, 4], &repeater("north")),
+            place(0, [0, 2, 4], "redstone_wire[east=none,north=none,power=0,south=none,west=none]"),
+            place(4, [2, 1, 0], &repeater("north")),
+        ]
+    })
+    .to_string();
+    let f = fixture_from_engine(&plan, &[]);
+    let one = check_one("own-mix", &plan, Some(&f));
+    assert_eq!(one.verdict, Verdict::Same, "{:?}", one.lines);
+    assert!(one.lines[0].ends_with("・9 tick)"), "{:?}", one.lines);
+    let want: BTreeMap<String, usize> = [
+        ("支えの無い手", 1),
+        ("置いた瞬間に locked", 1),
+        ("壁付き (redstone_lamp)", 1),
+        ("天井付き (redstone_block)", 1),
+        ("床付き (stone)", 1),
+    ]
+    .into_iter()
+    .map(|(k, n)| (k.to_owned(), n))
+    .collect();
+    assert_eq!(one.mix, want);
+}
+
+// 書き出しは、同じ名前のファイルが 1 つでもあれば何も書かずに終了コード 1 (元のファイルは変えない)。
+#[test]
+fn write_all_refuses_an_existing_name() {
+    let dir = std::env::temp_dir().join(format!("rse-gen-write-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("フォルダ");
+    let taken = dir.join("start-61-00001.json");
+    std::fs::write(&taken, "x").expect("書く");
+    let code = write_all(Kind::Start, SEED, 3, dir.to_str().expect("道筋"));
+    assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::FAILURE));
+    assert_eq!(std::fs::read_to_string(&taken).expect("読む"), "x");
+    assert_eq!(std::fs::read_dir(&dir).expect("一覧").count(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
 }

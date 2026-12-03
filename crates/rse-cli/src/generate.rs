@@ -106,8 +106,10 @@ pub(crate) struct Family {
     pub(crate) facing: bool,
     /// 床の支えが要る (上の面が頑丈でない物の上に置く手を、支えの無い手として混ぜる)。
     pub(crate) needs_floor: bool,
-    /// 横から locked にする出力を持つ (ダイオード)。locked の所を組む・探す時に使う。
+    /// 横から locked にする出力を持つ (ダイオード)。locked の所を探す時の隣と、組む時の A (点いて出力する側) に使う。
     pub(crate) locks_side: bool,
+    /// 横から locked になる (ダイオード)。locked の所へ置く手と、組む時の X に置く物に使う。
+    pub(crate) lockable: bool,
 }
 
 const fn plain(name: &'static str, weight: u32) -> Family {
@@ -118,6 +120,7 @@ const fn plain(name: &'static str, weight: u32) -> Family {
         facing: false,
         needs_floor: false,
         locks_side: false,
+        lockable: false,
     }
 }
 
@@ -139,6 +142,7 @@ pub(crate) const FAMILIES: [Family; 8] = [
         facing: true,
         needs_floor: true,
         locks_side: true,
+        lockable: true,
         ..plain("repeater", 18)
     },
     plain("redstone_lamp", 12),
@@ -405,7 +409,7 @@ fn random_place(rng: &mut Rng, world: &World, lay: Layout, at: Pos) -> Move {
         })
         .unwrap_or(&FAMILIES[0]);
     let facing = rng.pick(&FACINGS);
-    if family.locks_side && rng.chance(1, 6) {
+    if family.lockable && rng.chance(1, 6) {
         let spots = locked_spots(world, lay);
         if !spots.is_empty() {
             let (c, f) = rng.pick(&spots);
@@ -577,6 +581,12 @@ pub(crate) struct Circuit {
     pub(crate) lay: Layout,
     pub(crate) blocks: Vec<(Pos, StateId)>,
     pub(crate) inputs: Vec<(u32, Move)>,
+    /// inputs のうち、rest に組んだ所への手 (書き出さない。試験が組の中身を数えるため)。
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "試験だけが読む (組の中身を数える)")
+    )]
+    pub(crate) planned: Vec<(u32, Move)>,
 }
 
 fn circuit_rng(seed: u64, kind: Kind, index: u32) -> Rng {
@@ -586,16 +596,22 @@ fn circuit_rng(seed: u64, kind: Kind, index: u32) -> Rng {
     rng
 }
 
+/// 表の素子を 1 つ選ぶ。候補が 1 つの時は乱数を引かない (素子を足すまで、出す字を変えないため)。
+fn choose<'a>(rng: &mut Rng, list: &[&'a Family]) -> &'a Family {
+    match list {
+        [one] => one,
+        _ => list[rng.below(list.len() as u32) as usize],
+    }
+}
+
 /// rest の組 (locked の所と天井付きの所)。入力で使う手を返す。
 fn compose(rng: &mut Rng, world: &mut World, lay: Layout) -> Vec<Move> {
     let mut planned = Vec::new();
     // locked: RB で点くリピーター A と、A の出力の先の空気のマス X。X へ A と直交する向きのリピーターを置く手を後で出す。
     if rng.chance(1, 2) {
-        let repeater = FAMILIES
-            .iter()
-            .find(|f| f.locks_side)
-            .copied()
-            .unwrap_or(FAMILIES[1]);
+        let sources: Vec<&Family> = FAMILIES.iter().filter(|f| f.locks_side).collect();
+        let targets: Vec<&Family> = FAMILIES.iter().filter(|f| f.lockable).collect();
+        let (source_diode, target) = (choose(rng, &sources), choose(rng, &targets));
         let source = StateId::parse("redstone_block").unwrap_or(StateId::AIR);
         let mut spots = Vec::new();
         for a in lay.cells().into_iter().filter(|c| c.y == 1) {
@@ -612,7 +628,10 @@ fn compose(rng: &mut Rng, world: &mut World, lay: Layout) -> Vec<Move> {
         if !spots.is_empty() {
             let (a, f) = rng.pick(&spots);
             apply(world, Move::Place(a.offset(f), source));
-            apply(world, Move::Place(a, request(&repeater, Mount::Floor, f)));
+            apply(
+                world,
+                Move::Place(a, request(source_diode, Mount::Floor, f)),
+            );
             let across = if rng.chance(1, 2) {
                 rotate(f)
             } else {
@@ -620,7 +639,7 @@ fn compose(rng: &mut Rng, world: &mut World, lay: Layout) -> Vec<Move> {
             };
             planned.push(Move::Place(
                 a.offset(f.opposite()),
-                request(&repeater, Mount::Floor, across),
+                request(target, Mount::Floor, across),
             ));
         }
     }
@@ -660,6 +679,7 @@ pub(crate) fn candidate(kind: Kind, seed: u64, index: u32) -> Option<Circuit> {
     let mut blocks = board(&world, from, to);
     let mut inputs: Vec<(u32, Move)> = Vec::new();
     let mut planned: Vec<Move> = Vec::new();
+    let mut composed_out: Vec<(u32, Move)> = Vec::new();
     if kind == Kind::Start {
         for _ in 0..8 + rng.below(17) {
             if let Some(mv) = random_move(
@@ -722,10 +742,12 @@ pub(crate) fn candidate(kind: Kind, seed: u64, index: u32) -> Option<Circuit> {
                 t += 1;
                 world.tick();
             }
+            let mut composed = false;
             let mv = match planned_left.peek() {
                 Some((pt, mv)) if *pt == tick => {
                     let mv = *mv;
                     planned_left.next();
+                    composed = true;
                     allowed(&world, lay, mv).map(|_| mv)
                 }
                 _ => random_move(
@@ -741,6 +763,9 @@ pub(crate) fn candidate(kind: Kind, seed: u64, index: u32) -> Option<Circuit> {
             if let Some(mv) = mv {
                 apply(&mut world, mv);
                 inputs.push((tick, mv));
+                if composed {
+                    composed_out.push((tick, mv));
+                }
             }
         }
     }
@@ -762,6 +787,7 @@ pub(crate) fn candidate(kind: Kind, seed: u64, index: u32) -> Option<Circuit> {
         lay,
         blocks,
         inputs,
+        planned: composed_out,
     })
 }
 

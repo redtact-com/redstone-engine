@@ -9,10 +9,11 @@
  * 1. `--seed` があれば、`rse gen` で rest・start・live を `--count` 本ずつ `<束>/P` に出す (無ければ P はもうある物)
  * 2. `--to-def` と `--sim` があれば、写す道具で P を `<束>/defs` に写し、`--batch` 本ずつ redstone-sim の
  *    `tools/gt-oracle/run.sh --dir` で撮って、F を `<束>/F` に集める。`flock <lock>` で包む。EULA の印 (GT_ORACLE_ACCEPT_EULA) は
- *    呼ぶ人の環境から渡す (この台本は書かない)。撮れなかった本の理由の行は、run の出力から拾う
+ *    呼ぶ人の環境から渡す (この台本は書かない)。撮れなかった本の理由の行は、run の出力から拾う ([`reasonsFrom`])。
+ *    撮る時は、redstone-sim の work に `<束の名前>-<k>-<時刻>` のフォルダを毎回新しく作る (前の定義を撮らない)
  * 3. `rse gen check <束>/P <束>/F` ((イ) と合計の行)
  * 4. (ア) native は `rse fixture <束>/F/*.json`、wasm は packages/engine-js/test/replay.test.ts。2 つの全文を 1 本ずつ比べる
- * 5. 数を `<束>/report/summary.md` に書く (予約の密度・型ごとの数・混ぜた手・写す道具と採取系の出どころ)
+ * 5. 数を `<束>/report/summary.md` に書く (予約の密度・型ごとの数・混ぜた手・写す道具のファイルの名前と sha256)
  *
  * P と F は同じ束に置いて対で持ち、出し直さない (docs/random-circuits.md)。ほかの台本を import しない (共通の処理は子のプロセスで呼ぶ)。
  */
@@ -83,6 +84,15 @@ function sha256(path: string): string {
   return createHash('sha256').update(readFileSync(path)).digest('hex')
 }
 
+/** 写す道具の行: ファイルの名前と sha256 だけ (手元の道筋を書かない)。読めなければそう書いて続ける */
+function toolLine(path: string): string {
+  try {
+    return `${basename(path)} (sha256 ${sha256(path).slice(0, 16)})`
+  } catch {
+    return `${basename(path)} (sha256 読めない)`
+  }
+}
+
 /** 1. gen */
 function generate(o: Options, P: string): void {
   for (const kind of KINDS) {
@@ -99,15 +109,15 @@ function capture(o: Options, P: string, defs: string, F: string, logs: string): 
   writeFileSync(join(logs, 'to-def.log'), conv.out + conv.err)
   if (conv.code === 2) throw new Error(`写す道具の引数の誤り: ${conv.err}`)
   const reasons = new Map<string, string[]>()
-  for (const line of conv.err.split('\n').filter(l => l.includes(': '))) {
-    const name = line.slice(0, line.indexOf(': '))
-    reasons.set(name, [...(reasons.get(name) ?? []), `写す道具: ${line.slice(line.indexOf(': ') + 2)}`])
+  for (const [name, lines] of reasonsFrom(conv.err, jsonNames(P).map(n => n.slice(0, -5)))) {
+    reasons.set(name, lines.map(l => `写す道具: ${l}`))
   }
   const names = jsonNames(defs)
   const work = join(o.sim!, 'tools', 'gt-oracle', 'work')
   mkdirSync(F, { recursive: true })
   for (let k = 0; k * o.batch < names.length; k++) {
-    const part = `${basename(o.bundle)}-${k}`
+    // 毎回新しいフォルダ (同じ束の名前で流し直しても、前の定義を撮らない)
+    const part = `${basename(o.bundle)}-${k}-${Date.now()}`
     const dir = join(work, part)
     mkdirSync(dir, { recursive: true })
     for (const n of names.slice(k * o.batch, (k + 1) * o.batch)) copyFileSync(join(defs, n), join(dir, n))
@@ -121,20 +131,50 @@ function capture(o: Options, P: string, defs: string, F: string, logs: string): 
     if (runDir === undefined) throw new Error(`run の fixtures が無い: ${m[1]}`)
     writeFileSync(join(logs, `oracle-${k}.run`), `${runDir}\n`)
     for (const n of jsonNames(join(runs, runDir, 'fixtures'))) copyFileSync(join(runs, runDir, 'fixtures', n), join(F, n))
-    for (const line of text.split('\n')) {
-      for (const n of names.slice(k * o.batch, (k + 1) * o.batch)) {
-        const name = n.slice(0, -5)
-        if (line.includes(name) && /失敗|合わない|違う|無い|例外|Error/.test(line)) {
-          reasons.set(name, [...(reasons.get(name) ?? []), line.trim()])
-        }
-      }
-    }
+    const batch = names.slice(k * o.batch, (k + 1) * o.batch).map(n => n.slice(0, -5))
+    for (const [name, lines] of reasonsFrom(text, batch)) reasons.set(name, [...(reasons.get(name) ?? []), ...lines])
   }
   return reasons
 }
 
+/**
+ * 写す道具と run (to-fixture) の出力から、撮れなかった本の理由を拾う。語では選ばない:
+ * 「<名前>: 」で始まる行 (「fixture を書いた」の行を除く) と、それに続く 2 字下げの行を、その名前の理由にまとめる。
+ * 名前を途中に含む行 (「結果の name が … と違う」) も、その名前の理由にする
+ */
+export function reasonsFrom(text: string, names: string[]): Map<string, string[]> {
+  const known = new Set(names)
+  const out = new Map<string, string[]>()
+  let current: string | undefined
+  const add = (name: string, line: string) => out.set(name, [...(out.get(name) ?? []), line])
+  for (const line of text.split('\n')) {
+    if (line.startsWith('  ') && current !== undefined) {
+      add(current, line.trim())
+      continue
+    }
+    current = undefined
+    const at = line.indexOf(': ')
+    const head = at < 0 ? '' : line.slice(0, at)
+    if (known.has(head)) {
+      if (!line.slice(at + 2).startsWith('fixture を書いた')) {
+        current = head
+        add(head, line.slice(at + 2))
+      }
+      continue
+    }
+    // compare の見出し (「### <名前>」) は理由でない
+    if (line.startsWith('#')) continue
+    const inside = [...line.matchAll(/[a-z]+-[0-9a-z]+-[0-9a-z-]+/g)].map(m => m[0]).filter(n => known.has(n))
+    for (const name of new Set(inside)) {
+      current = name
+      add(name, line.trim())
+    }
+  }
+  return out
+}
+
 /** native の `rse fixture` と wasm の replay の試験の全文を、名前ごとに分ける (断りの文の道筋は名前に直す) */
-function byName(text: string): Map<string, string> {
+export function byName(text: string): Map<string, string> {
   const out = new Map<string, string>()
   let current: string | undefined
   for (const line of text.split('\n')) {
@@ -183,7 +223,7 @@ interface FixtureJson {
 }
 
 /** 5. 予約の密度 (F から) */
-function density(F: string) {
+export function density(F: string) {
   let n = 0
   let total = 0
   let empty = 0
@@ -207,7 +247,7 @@ function main(): void {
   const F = join(o.bundle, 'F')
   const logs = join(o.bundle, 'logs')
   const report = join(o.bundle, 'report')
-  for (const d of [logs, report]) mkdirSync(d, { recursive: true })
+  for (const d of [P, defs, F, logs, report]) mkdirSync(d, { recursive: true })
   if (o.seed !== undefined) generate(o, P)
   let reasons = new Map<string, string[]>()
   if (o.toDef !== undefined && o.sim !== undefined) {
@@ -247,7 +287,7 @@ function main(): void {
     differ === undefined ? '- (ア) wasm: 回していない' : `- (ア) wasm: native と全文が違う本 ${differ.length}${differ.length > 0 ? ` (${differ.slice(0, 5).join(', ')} …)` : ''}`,
     `- 予約の密度: orderTotal の平均 ${d.orderTotalMean.toFixed(2)}・予約が 1 件も無い本 ${d.empty} / ${d.n}・同じ tick に 2 チャンクの予約がある本 ${d.twoChunks}`,
     `- 型ごと (一致 / 本): ${KINDS.map(k => `${k} ${byKind.get(k)?.same ?? 0} / ${byKind.get(k)?.n ?? 0}`).join('・')}`,
-    o.toDef === undefined ? '' : `- 写す道具: ${o.toDef.join(' ')} (sha256 ${sha256(o.toDef[o.toDef.length - 1]).slice(0, 16)})`,
+    o.toDef === undefined ? '' : `- 写す道具: ${toolLine(o.toDef[o.toDef.length - 1])}`,
     '',
   ].join('\n')
   writeFileSync(join(report, 'summary.md'), md)

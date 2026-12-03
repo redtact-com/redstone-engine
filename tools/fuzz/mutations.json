@@ -1223,8 +1223,32 @@
    "edits": [
     {
      "file": "crates/rse-cli/src/generate.rs",
-     "before": "    if rng.chance(1, 2) {\n        let repeater",
-     "after": "    if false {\n        let repeater"
+     "before": "    if rng.chance(1, 2) {\n        let sources",
+     "after": "    if false {\n        let sources"
+    }
+   ]
+  },
+  {
+   "name": "rest で settles を呼ばない",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "if !settles(&blocks, from, to) {",
+     "after": "if false && !settles(&blocks, from, to) {"
+    }
+   ]
+  },
+  {
+   "name": "本数で種を変える",
+   "group": "gen と実行器",
+   "source": "この PR",
+   "edits": [
+    {
+     "file": "crates/rse-cli/src/generate.rs",
+     "before": "if let Some(c) = candidate(kind, seed, tried) {",
+     "after": "if let Some(c) = candidate(kind, seed ^ u64::from(count), tried) {"
     }
    ]
   },
@@ -1312,8 +1336,8 @@
     },
     {
      "file": "crates/rse-cli/src/generate.rs",
-     "before": "    for _ in 0..8 {\n        world.tick();\n    }\n    let mut want",
-     "after": "    let order = world.sub_tick();\n    for _ in 0..8 {\n        world.tick();\n    }\n    let mut want"
+     "before": "    for _ in 0..8 {\n        world.tick();\n    }\n    let mut want: Vec<(Pos, StateId)> = blocks\n        .iter()\n        .copied()\n        .filter(|(p, s)| !s.is_air() && within(*p, from, to))\n        .collect();\n    want.sort_by_key(|(p, _)| (p.y, p.z, p.x));\n",
+     "after": "    let order = world.sub_tick();\n    let want = board(&world, from, to);\n    for _ in 0..8 {\n        world.tick();\n    }\n"
     }
    ]
   },
