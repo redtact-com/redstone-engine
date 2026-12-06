@@ -13,7 +13,8 @@
 //!   - trace なし: 順序の列は作れないので、状態の要約の列だけ。
 //!   - 2 つの組み方が同じ golden の状態の列と合うので、trace あり・なしで、全 fixture の毎 tick の状態の要約が同じになる
 //!     (19 §4.4 の「2 つの版の全状態のハッシュが一致する」)。
-//! - golden は自分の実装の記録で、正しさは保証しない。正しさは fixture の expect で決める。
+//! - golden は自分の実装の記録で、正しさは保証しない。正しさは fixture の expect・queue・orderTotal と、
+//!   place の block (26.3 の記録) で決める。
 //!   golden を変える PR は挙動の変更として扱い、典拠のメモの節を本文に書く (19 §4.4・docs/architecture.md §6)。
 
 use crate::fixture::Fixture;
