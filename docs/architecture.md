@@ -134,7 +134,7 @@ rse-java → rse-core → rse-blocks-*  ┐
    - 置いた時の状態 (`Rules::placement_state`。Block#getStateForPlacement に当たる。V04 §4.13 の手順 4): 要求の状態と周りから、置く状態を決める。
      要求が運ぶのは、置くブロックと、プレイヤーの操作で決まる値 (レバーとボタンの face と facing・リピーターの facing) だけで、
      周りで決まる値 (ダストの形・ランプの lit・リピーターの locked ほか) と、置く時にいつも同じ値 (レバーとボタンの powered は偽で V09 §3.1・§4.1、
-     リピーターの powered も偽で V07 §4.13。リピーターの delay は 1。delay は、26.3 の実機でも 1 だったが、メモにはまだ無い仮置き) は要求から読まない。
+     リピーターの powered も偽で、delay はいつも既定の 1。どちらも V07 §4.13 の手順 1) は要求から読まない。
      規則がまだ無い要求は `Placement::Unimplemented` を返す (骨格が UNIMPLEMENTED を立て、何も書かない)。黙って要求の状態を置かない。
    - 支え (`Rules::can_survive`。BlockBehaviour#canSurvive に当たる。同じ手順 5): その状態がその位置に居られるか。支えの条件を持たない素子は真。
    - どちらも世界を読むだけ (`&Level`) の関数で、族の crate に置く。腕の無い種類は rse-engine の末尾の腕に落ち、
