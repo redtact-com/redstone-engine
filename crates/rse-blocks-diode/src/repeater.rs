@@ -88,6 +88,8 @@ pub fn neighbor_changed<R: Rules>(lv: &mut Level<R>, pos: Pos, state: StateId) {
 /// 3. この位置の予約が、この gt にこれから走る (実行待ちの列にある) なら、何もしない。
 /// 4. 優先度を決めて、delay × 2 gt で予約する。優先度は、前が別のダイオードの後ろか側面なら -3
 ///    ([`should_prioritize`])、そうでなく今 ON なら -2、今 OFF なら -1。
+///    [実機 fixture priority-face-to-face・priority-series-vs-self-off・priority-side-lock: 前が直列か側面なら -3、
+///    向かい合わせなら -3 でない]
 ///
 /// 3 と、4 の予約の重複の抑止は、別の関門である (§4.9 の 2 つ目の表)。
 /// - 待っている予約がある時は、3 は当たらず、4 の予約が入れ物の重複の抑止で捨てられる (先の予約の時刻と優先度が残る)。
@@ -127,7 +129,10 @@ pub fn check_tick_on_neighbor<R: Rules>(lv: &mut Level<R>, pos: Pos, state: Stat
 /// 5. 4 で、2 の時に点くべきでなかったら、**書き込みの後に**、delay × 2 gt・優先度 -2 で予約する。優先は見ない。
 ///    連鎖の中でこのリピーターが NC を受けて先に積んでいれば、入れ物の重複の抑止で捨てられる (§5.3)。
 ///
-/// UNVERIFIED(V07-§5.3): 5 の順 (連鎖の中で積む予約と、末尾の予約の順) は、読みどおりにした (台帳は conformance/pending-probes.json)。
+/// [実機 fixture priority-series-vs-self-off・priority-side-lock: 5 の末尾の予約は、ON の書き込みの連鎖の後に積む]
+///
+/// UNVERIFIED(V07-§5.3#2): 連鎖の中でこのリピーターが先に積んでいれば、末尾の予約が捨てられて予約順の番号を 1 つ使う側は、
+/// 読みどおりにした (台帳は conformance/pending-probes.json)。
 ///
 /// [実機 fixture short-pulse-repeater・pulse-2gt-repeater-d2・repeater-pulse-train-101]
 pub fn scheduled_tick<R: Rules>(lv: &mut Level<R>, pos: Pos, state: StateId) {
@@ -151,7 +156,10 @@ pub fn scheduled_tick<R: Rules>(lv: &mut Level<R>, pos: Pos, state: StateId) {
 /// 置いた時のほか、同じ種類のまま状態が変わった時 (powered・locked・delay・facing) も呼ばれる。出力の変わらない
 /// locked と delay の変化でも、前方更新は出る。
 ///
-/// UNVERIFIED(V07-§4.12): locked だけ・delay だけが変わった時の前方更新は、読みどおりに出す (台帳は conformance/pending-probes.json)。
+/// [実機 fixture repeater-locked-front-update: locked を外す向き (true → false) だけが変わった時の前方更新]
+///
+/// UNVERIFIED(V07-§4.12#2): locked を付ける向き (false → true) と、delay だけが変わった時の前方更新は、読みどおりに出す
+/// (台帳は conformance/pending-probes.json)。
 pub fn on_place<R: Rules>(lv: &mut Level<R>, pos: Pos, state: StateId) {
     update_neighbors_in_front(lv, pos, facing(state), block::REPEATER);
 }
