@@ -8,7 +8,10 @@
  *   予約と予約順は盤面に出ず、給電中の盤面は置く順でも割れる (crates/rse-engine/tests/placement.rs の R2〜R4)
  * - 手をエンジンへ入れるのは `applyMove` の 1 か所だけ。編集の流れ (editor.ts) も `buildWorld` も、これを通す
  *   (書き漏らすと、編集の世界と入れ直した世界が黙ってずれる。apps/web/src/editor.test.ts がソースを読んで見張る)
- * - 開始・置き直しの失敗の戻し・trap の後は、どれも `buildWorld` (同じ手を新しい世界へ入れ直す)。設計図を settled で読む道は無い
+ * - 開始・置き直しの失敗の戻し (置き直しで戻らなかった時)・trap の後は、どれも `buildWorld` (同じ手を新しい世界へ入れ直す)。
+ *   設計図を settled で読む道は無い
+ * - 手の列は畳まれる (editor.ts。前と全く同じ状態 (要約が同じ) に戻った区間の手を消す)。だから列は、通った手の全部ではなく、
+ *   「この世界を作る、通った手の列」である
  * - UNVERIFIED: 「編集の世界は、実機で時間を凍結した中で手で組むのと同じ」は V01 §4.8 の読解。手元の 26.3 では、凍結した中へ 1 手ずつ
  *   入れた記録 (サーバのタスクと、パケットの受け口の 2 通り) が、凍結せずに同じ境界へ続けて入れた記録と、盤面・予約の列・番号の差まで
  *   一致した (数は PR #52 の本文)。コミットした正解が無いので印は残す (redstone-engine#45 のチェックリスト)。
@@ -34,6 +37,13 @@ export type Move =
 export interface Design {
   readonly board: Board
   readonly moves: readonly Move[]
+  /**
+   * 編集の世界の状態の要約の値 (engine-js の `stateSummary`。16 桁の 16 進)。開始の入れ直しで、入れ直した世界と比べる (#71)。
+   * 保存しない。同じ Engine (状態表と規則が同じ) の世界とだけ比べる。省くか null なら比べない (編集の流れの作り直しは比べない)
+   */
+  readonly summary?: string | null
+  /** 手順で変化したマスの数の和 (手ごとの変化の列の長さの和)。重い手順の開始を見分ける (player.ts)。省けば 0 と見る */
+  readonly changeCount?: number
 }
 
 /** 設計図の盤面と、入れ直した盤面の違う 1 マス (何も無い側は null) */
@@ -46,12 +56,19 @@ export interface CellDiff {
 }
 
 /**
- * 手の列の上限。編集の流れは、塊 (1 回の `edit`) の前に 1 回だけ見る (塊は途中で切らないので、1 手だけ越えうる)。
- * 手の数の上限で、時間の上限ではない (1 手の時間は盤面で変わる)。出口 (畳み・組み直し) がまだ無いので、普段は当たらない安全網にした。
- * UNVERIFIED: 20,000 は、今の棚の道具で測った入れ直しの時間からの見積もり。常に信号を出す素子の置く・壊すを入れた手で測り直して、
- * 手の数か時間かを決め直す (redstone-engine#45 の PR 14)
+ * 手の列の上限 (手の数)。編集の流れは、塊 (1 回の `edit`) の前に `MAX_CHANGES` と一緒に 1 回だけ見る (塊は途中で切らないので、
+ * 1 手だけ越えうる)。どちらかに達したら、列を伸ばす編集を受けない (開始はできる。ページを開き直すと最初から)。
+ * 入れ直しの時間は手の数でなく変化したマスの数にほぼ比例する (#71 の測り直しで 1 マス 4〜23 µs・1 手 0.005〜4.8 ms) ので、
+ * 手の数は、軽い手の長い列の安全網で、重い手の列は `MAX_CHANGES` が止める
  */
 export const MAX_MOVES = 20_000
+
+/**
+ * 手の列の上限 (手順で変化したマスの数の和。畳んだ手の分は引く)。レッドストーンブロックの置く・壊すは 1 手で 200 マス余りを変え、
+ * 手の数だけでは開始が 1 分を超えうる (#71)。100,000 は、上限の手前の開始を、速い PC で約 2 秒・CPU が 4 倍遅い機械で約 7.5 秒に
+ * 抑える値で、ユーザが決めた (#71 の問い X)
+ */
+export const MAX_CHANGES = 100_000
 
 /** 設計図に、状態表で引けない名前の place がある (世界を作る前に断る) */
 export class UnknownStatesError extends Error {
@@ -131,16 +148,25 @@ export function differsLabel(differs: readonly CellDiff[]): string {
 
 /**
  * 新しい世界へ床を settled で読み、手を順に入れる。入れ直した盤面を、設計図の盤面と全マス・文字列まで比べる。
+ * 設計図が要約 (`summary`) を持てば、手を全部入れて変化を読み切った後の要約の値も比べる (#71)。
  *
  * - 世界を作る前に断る物: 設計図の盤面の鍵の崩れと範囲の外 (board の `cellsToLoad` の RangeError)・引けない名前の place
  *   (`UnknownStatesError`。重ねずに全部集める)
  * - 時計は進めない (`gameTime()` は 0 のまま)。状態コードは、床の読み込みと全部の手の OR
  * - 途中で投げたら、作った世界を捨ててから投げ直す
- * - 違うマス (`differs`) があっても投げない。どうするか (知らせる・設計図を直す) は呼び手が決める。世界は呼び手が持ち、捨てる
- * - 比べるのは盤面だけ (予約の列と要約を読む口は窓口の版 3 にあるが、Design に席が無い。比べを広げるかは #45 の PR 14 で決める。
- *   予約のずれは、毎 tick の変化を比べる試験と placement.rs の R1 が受け持つ)
+ * - 違うマス (`differs`) があっても、要約が違っても (`summaryDiffers`) 投げない。どうするか (知らせる・設計図を直す) は呼び手が決める。
+ *   世界は呼び手が持ち、捨てる。要約は空気でないマスを全部含むので、盤面が違えば要約も違う
+ * - 返す要約 (`summary`) は入れ直した世界の物、`changeCounts` は手ごとの変化の列の長さ (編集の流れが、畳みと和の上限に使う)
  */
-export function buildWorld(engine: Engine, design: Design): { world: RustWorld; board: Board; status: number; differs: CellDiff[] } {
+export function buildWorld(engine: Engine, design: Design): {
+  world: RustWorld
+  board: Board
+  status: number
+  differs: CellDiff[]
+  summary: string
+  summaryDiffers: boolean
+  changeCounts: number[]
+} {
   cellsToLoad(design.board)
   const unknown: string[] = []
   for (const m of design.moves) {
@@ -153,13 +179,18 @@ export function buildWorld(engine: Engine, design: Design): { world: RustWorld; 
   try {
     let status = world.load(toEngineCells(engine.states, cellsToLoad(floor)).cells, 'settled')
     const changes = readChanges(world, engine.states)
+    const changeCounts: number[] = []
     for (const m of design.moves) {
       const r = applyMove(world, engine.states, m)
       status |= r.status
+      changeCounts.push(r.changes.length)
       for (const c of r.changes) changes.push(c)
     }
     const board = applyChanges({ bounds: floor.bounds, blocks: new Map() }, changes)
-    return { world, board, status, differs: diffBoards(design.board, board) }
+    // 変化を読み切った後に読む (読むだけの口も、前に作った変化の窓を古くする)
+    const summary = world.stateSummary()
+    const summaryDiffers = typeof design.summary === 'string' && design.summary !== summary
+    return { world, board, status, differs: diffBoards(design.board, board), summary, summaryDiffers, changeCounts }
   } catch (e) {
     world.dispose()
     throw e

@@ -9,7 +9,7 @@ import { pickRoleOf } from './App'
 import { PRELOAD_NAMES, readChanges, type EngineSource } from './bridge'
 import type { CellDiff, Design, Move } from './design'
 import { Editor } from './editor'
-import { PLAY_INTERVAL_MS, Player, type Timers } from './player'
+import { PLAY_INTERVAL_MS, Player, YIELD_AT_CHANGES, nextFrame, type Timers } from './player'
 import { attachTestHook, type RseTest } from './testHook'
 
 /**
@@ -34,6 +34,7 @@ interface FixtureJson {
 const readFixture = (name: string) => JSON.parse(readFileSync(new URL(`${name}.json`, FIXTURES), 'utf-8')) as FixtureJson
 const TOOL_OF: Record<string, Tool> = {
   lever: 'lever', stone_button: 'button', redstone_wire: 'dust', repeater: 'repeater', redstone_lamp: 'lamp', stone: 'stone',
+  redstone_block: 'redstone_block',
 }
 
 /**
@@ -183,7 +184,8 @@ describe('再生器 (player.ts)', () => {
     expect(REPEATER_FIXTURES, hint).not.toContain('repeater-lock')
   })
 
-  for (const name of ['lever-wire-lamp', 'lamp-off-delay', 'stone-button', ...REPEATER_FIXTURES]) {
+  // redstone-block-static (#71) は expect が空: 道具で組んで開始すると、8 tick 変わらない
+  for (const name of ['lever-wire-lamp', 'lamp-off-delay', 'stone-button', 'redstone-block-static', ...REPEATER_FIXTURES]) {
     it(`${name} を回すと毎 tick expect と一致し、tick (gameTime) が fixture の t と同じ`, async () => {
       const f = readFixture(name)
       const design = await designOf(f)
@@ -209,6 +211,122 @@ describe('再生器 (player.ts)', () => {
       player.stop()
     })
   }
+
+
+  // ── 要約の比べと、重い手順の開始の前に譲る (#71) ──
+
+  /** RB の入力でリピーターに予約を持たせ、RB を消した設計図 (編集の流れで作る。要約と変化したマスの和を持つ) */
+  async function pendingDesign(): Promise<Design> {
+    const editor = new Editor(fileSource())
+    await editor.ready()
+    expect(editor.edit('repeater', 5, 1, 5)).toBe('changed')
+    expect(editor.edit('redstone_block', 4, 1, 5)).toBe('changed')
+    expect(editor.edit('eraser', 4, 1, 5)).toBe('changed')
+    const design = editor.design
+    editor.dispose()
+    return design
+  }
+  const OPENED = '開始した (tick 0)。レバー・ボタン・リピーターを押す・+1 tick・連続'
+
+  // P1・P2
+  it('要約の比べ: 盤面が同じで要約だけが違えば、入れ直した世界で始めて要約の文を出し、onDiffers を 1 回。盤面が違えば盤面の文だけ。要約が同じか null なら知らせない', async () => {
+    const design = await pendingDesign()
+    expect(typeof design.summary).toBe('string')
+    // 要約が同じ
+    const quiet = vi.fn()
+    const a = await started(new Player({ engine: async () => engine, onDiffers: quiet }), design)
+    expect(a.getSnapshot().message).toBe(OPENED)
+    a.stop()
+    // 要約が null (比べない)
+    const b = await started(new Player({ engine: async () => engine, onDiffers: quiet }), { ...design, summary: null, moves: design.moves.slice(0, 1).concat(design.moves.slice(2)) })
+    expect(b.getSnapshot().message).toBe(OPENED)
+    b.stop()
+    expect(quiet).not.toHaveBeenCalled()
+    // 盤面が同じで、RB を置く手を抜いた (予約が無い)
+    const onDiffers = vi.fn()
+    const c = await started(new Player({ engine: async () => engine, onDiffers }), { ...design, moves: [design.moves[0], design.moves[2]] })
+    expect(c.getSnapshot().message).toBe(`${OPENED}。手順を入れ直した世界が、編集の世界と予約などで違った (盤面は同じ)。入れ直した世界で始めた`)
+    expect(onDiffers).toHaveBeenCalledTimes(1)
+    expect(onDiffers).toHaveBeenCalledWith([])
+    c.stop()
+    // 盤面も違う (設計図にだけ石がある): 盤面の文だけ (要約の文は付けない)
+    const both = vi.fn()
+    const board = applyChanges(design.board, [{ x: 9, y: 1, z: 9, state: 'stone' }])
+    const d = await started(new Player({ engine: async () => engine, onDiffers: both }), { ...design, board })
+    expect(d.getSnapshot().message).toBe(`${OPENED}。手順を入れ直した盤面が、設計図と 1 マス違った (最初は (9, 1, 9))。入れ直した盤面で始めた`)
+    expect(both).toHaveBeenCalledTimes(1)
+    d.stop()
+  })
+
+  // P3
+  it('重い手順 (変化したマスの和が YIELD_AT_CHANGES を超える) の開始は、rebuilding と「入れ直している」を出し、1 フレーム譲ってから入れ直す。譲る間に盤面を押すと理由を出し、編集に戻ると始めない。軽い手順は譲らない', async () => {
+    const design = await pendingDesign()
+    const frames: (() => void)[] = []
+    const timers: Timers = { ...manualTimers(), nextFrame: () => new Promise<void>(ok => frames.push(ok)) }
+    // 軽い手順 (和がちょうど閾): 譲らずに始める
+    const light = new Player({ engine: async () => engine, timers })
+    expect(await light.start({ ...design, changeCount: YIELD_AT_CHANGES })).toBe(true)
+    expect(frames).toHaveLength(0)
+    light.stop()
+    // 重い手順: 譲る間は rebuilding
+    const heavy = new Player({ engine: async () => engine, timers })
+    const starting = heavy.start({ ...design, changeCount: YIELD_AT_CHANGES + 1 })
+    await vi.waitFor(() => expect(frames).toHaveLength(1))
+    expect(heavy.getSnapshot()).toMatchObject({ phase: 'rebuilding', message: `手順 ${design.moves.length} 手を新しい世界へ入れ直している` })
+    expect(heavy.world).toBeNull()
+    heavy.notifyBusy()
+    expect(heavy.getSnapshot().message).toBe('手順を新しい世界へ入れ直しているので、盤面は受けない')
+    frames.shift()?.()
+    expect(await starting).toBe(true)
+    expect(heavy.getSnapshot()).toMatchObject({ phase: 'paused', message: OPENED })
+    heavy.stop()
+    // 譲る間に編集に戻る: 始めない
+    const back = new Player({ engine: async () => engine, timers })
+    const cancelled = back.start({ ...design, changeCount: YIELD_AT_CHANGES + 1 })
+    await vi.waitFor(() => expect(frames).toHaveLength(1))
+    back.stop()
+    frames.shift()?.()
+    expect(await cancelled).toBe(false)
+    expect(back.getSnapshot().phase).toBe('idle')
+    expect(back.world).toBeNull()
+  })
+
+  it('既定の譲り方 (nextFrame): 裏のタブ (document.hidden) では譲らない。requestAnimationFrame があれば、その後の setTimeout 0 まで待つ。無ければ setTimeout 0 だけ', async () => {
+    const g = globalThis as unknown as { document?: unknown; requestAnimationFrame?: unknown }
+    const saved = { document: g.document, raf: g.requestAnimationFrame }
+    vi.useFakeTimers()
+    try {
+      // 裏のタブ: 時計を進めなくても、すぐに終わる
+      g.document = { hidden: true }
+      let done = false
+      void nextFrame().then(() => { done = true })
+      await Promise.resolve()
+      expect(done).toBe(true)
+      // requestAnimationFrame がある: 描いた後の setTimeout 0 で終わる
+      g.document = { hidden: false }
+      const rafs: (() => void)[] = []
+      g.requestAnimationFrame = (cb: () => void) => rafs.push(cb)
+      done = false
+      void nextFrame().then(() => { done = true })
+      await Promise.resolve()
+      expect([done, rafs.length]).toEqual([false, 1])
+      rafs[0]()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(done).toBe(true)
+      // requestAnimationFrame が無い (Node): setTimeout 0 だけ
+      g.requestAnimationFrame = undefined
+      done = false
+      void nextFrame().then(() => { done = true })
+      await Promise.resolve()
+      expect(done).toBe(false)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(done).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      g.document = saved.document
+      g.requestAnimationFrame = saved.raf
+    }
+  })
 
   it('開始の文は、押せる物 (レバー・ボタン・リピーター) の全部に合う', async () => {
     const player = await started(new Player({ engine: async () => engine }), emptyDesign())

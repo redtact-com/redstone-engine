@@ -21,14 +21,16 @@ const REPEATER = (facing: string, delay = 1, powered = false, locked = false) =>
   `repeater[delay=${delay},facing=${facing},locked=${locked},powered=${powered}]`
 
 /** 置く道具 (消しゴムのほか) */
-const PLACE_TOOLS: readonly PlaceTool[] = ['lever', 'button', 'dust', 'repeater', 'lamp', 'stone']
+const PLACE_TOOLS: readonly PlaceTool[] = ['lever', 'button', 'dust', 'repeater', 'redstone_block', 'lamp', 'stone']
 /** 向きのある道具と、そのブロックの名前と、その素子を床置きで持つ fixture */
 const ATTACHED: readonly { readonly tool: 'lever' | 'button'; readonly name: string; readonly fixtures: readonly string[] }[] = [
   { tool: 'lever', name: 'lever', fixtures: ['lever-wire-lamp', 'lamp-off-delay'] },
   { tool: 'button', name: 'stone_button', fixtures: ['stone-button'] },
 ]
 /** 向きを持たない道具の置きたい状態 */
-const FIXED: Readonly<Record<Exclude<PlaceTool, 'lever' | 'button' | 'repeater'>, string>> = { dust: DUST_DOT, lamp: LAMP(false), stone: 'stone' }
+const FIXED: Readonly<Record<Exclude<PlaceTool, 'lever' | 'button' | 'repeater'>, string>> = {
+  dust: DUST_DOT, redstone_block: 'redstone_block', lamp: LAMP(false), stone: 'stone',
+}
 const o = (face: AttachedOrientation['face'], facing: Facing): AttachedOrientation => ({ face, facing })
 /** リピーターの向き (facing だけ) */
 const d = (facing: Facing): DiodeOrientation => ({ facing })
@@ -244,8 +246,10 @@ describe('エンジンへ読み込む列 (cellsToLoad)', () => {
 })
 
 describe('道具ごとの置きたい状態', () => {
-  it('道具はレバー・ボタン・ダスト・リピーター・ランプ・石・消しゴムの順。向きを持たない道具は、決まった状態の文字列を作る', () => {
-    expect(TOOLS).toEqual(['lever', 'button', 'dust', 'repeater', 'lamp', 'stone', 'eraser'])
+  it('道具はレバー・ボタン・ダスト・リピーター・レッドストーンブロック・ランプ・石・消しゴムの順。向きを持たない道具は、決まった状態の文字列を作る', () => {
+    expect(TOOLS).toEqual(['lever', 'button', 'dust', 'repeater', 'redstone_block', 'lamp', 'stone', 'eraser'])
+    // 置く道具の一覧 (この試験の PLACE_TOOLS) は、棚の道具から消しゴムを除いた物と同じ (道具を足したら、ここにも足す)
+    expect(PLACE_TOOLS).toEqual(TOOLS.filter(t => t !== 'eraser'))
     for (const [t, want] of Object.entries(FIXED) as [PlaceTool, string][]) {
       expect(placeState(t), t).toBe(want)
       expect(placeState(t, null), t).toBe(want)
@@ -317,7 +321,7 @@ describe('道具ごとの置きたい状態', () => {
       for (const facing of ['east', 'south', 'west'] as const) expect(() => placeState(tool, o('floor', facing)), tool).toThrow(RangeError)
       expect(() => placeState(tool, o('wall', 'up' as Orientation['facing'])), tool).toThrow(RangeError)
     }
-    for (const t of ['dust', 'lamp', 'stone'] as const) expect(() => placeState(t, o('wall', 'north')), t).toThrow(RangeError)
+    for (const t of ['dust', 'redstone_block', 'lamp', 'stone'] as const) expect(() => placeState(t, o('wall', 'north')), t).toThrow(RangeError)
     // レバーとボタンの向きはリピーターの候補でなく、その逆も候補でない
     for (const x of [o('floor', 'north'), o('wall', 'west'), d('up' as Facing)]) expect(() => placeState('repeater', x)).toThrow(RangeError)
     for (const { tool } of ATTACHED) expect(() => placeState(tool, d('north')), tool).toThrow(RangeError)
@@ -338,7 +342,7 @@ describe('道具ごとの置きたい状態', () => {
       expect(nextOrientation(tool, o('wall', 'west')), tool).toBe(ORIENTATIONS[tool][0])
       expect(() => nextOrientation(tool, o('floor', 'east')), tool).toThrow(RangeError)
     }
-    for (const t of ['dust', 'lamp', 'stone'] as const) expect(() => nextOrientation(t, o('floor', 'north')), t).toThrow(RangeError)
+    for (const t of ['dust', 'redstone_block', 'lamp', 'stone'] as const) expect(() => nextOrientation(t, o('floor', 'north')), t).toThrow(RangeError)
     // リピーターも同じ形で 4 つを回る
     expect(['west', 'north', 'east', 'south'].map(f => nextOrientation('repeater', d(f as Facing))))
       .toEqual([d('north'), d('east'), d('south'), d('west')])
@@ -379,8 +383,8 @@ describe('道具ごとの置きたい状態', () => {
       readonly states: { readonly name: readonly string[] }
     }
     const names = new Set(table.states.name)
-    // レバー 5・ボタン 5・リピーター 4 (向きの候補ごと)・ダスト・ランプ・石
-    expect(ALL_PLACE_STATES).toHaveLength(17)
+    // レバー 5・ボタン 5・リピーター 4 (向きの候補ごと)・ダスト・レッドストーンブロック・ランプ・石
+    expect(ALL_PLACE_STATES).toHaveLength(18)
     for (const s of [...ALL_PLACE_STATES, FLOOR_STATE, 'air']) expect(names.has(s), s).toBe(true)
     const defaultOf = (block: string) => {
       const b = table.blocks.find(x => x.name === block)
@@ -389,6 +393,7 @@ describe('道具ごとの置きたい状態', () => {
     }
     expect(defaultOf('redstone_wire')).toBe(placeState('dust'))
     expect(defaultOf('redstone_lamp')).toBe(placeState('lamp'))
+    expect(defaultOf('redstone_block')).toBe(placeState('redstone_block'))
     expect(defaultOf('stone')).toBe(placeState('stone'))
     // レバーの既定は壁付きの north (V09 §3.1)。向きを省いた時は床置きを書くので、既定とは違う
     expect(defaultOf('lever')).toBe(WALL('north'))
@@ -483,7 +488,7 @@ describe('見る (名前の一覧・全部切れか)', () => {
     expect(isAllOff(boardWith({ '0,1,0': LEVER_OFF, '1,1,0': DUST_LINE(0), '2,1,0': DUST_DOT, '3,1,0': LAMP(false) }))).toBe(true)
   })
 
-  it('1 つでも点いていれば false (レバー・ボタン・リピーターの powered=true・ダストの power が 0 でない・ランプの lit=true)', () => {
+  it('1 つでも点いていれば false (レバー・ボタン・リピーターの powered=true・ダストの power が 0 でない・ランプの lit=true・レッドストーンブロックがある)', () => {
     expect(isAllOff(boardWith({ '0,1,0': LEVER_ON }))).toBe(false)
     for (const name of ['stone_button', 'oak_button']) {
       expect(isAllOff(boardWith({ '0,1,0': SWITCH(name, 'floor', 'north', true) })), name).toBe(false)

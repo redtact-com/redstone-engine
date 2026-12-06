@@ -27,7 +27,8 @@ export interface Fixture {
   readonly ticks: number
   readonly region: { readonly from: P3; readonly to: P3 }
   readonly blocks: readonly { readonly pos: P3; readonly block: string }[]
-  readonly inputs: readonly { readonly tick: number; readonly pos: P3; readonly action: string }[]
+  /** 入力。place の時は block (26.3 の記録。置く道具と向きを引くのに使う。答えなので、そのまま要求にはしない) */
+  readonly inputs: readonly { readonly tick: number; readonly pos: P3; readonly action: string; readonly block?: string }[]
   readonly expect: readonly { readonly tick: number; readonly changes: readonly { readonly pos: P3; readonly block: string }[] }[]
 }
 
@@ -46,6 +47,7 @@ export const blockName = (state: string) => (state.includes('[') ? state.slice(0
 /** 置く道具 (画面の道具の棚の data-testid は `tool-<道具>`)。fixture の素子の名前から引く */
 const TOOL_OF: Readonly<Record<string, string>> = {
   lever: 'lever', stone_button: 'button', redstone_wire: 'dust', repeater: 'repeater', redstone_lamp: 'lamp', stone: 'stone',
+  redstone_block: 'redstone_block',
 }
 
 /** blockstate のプロパティの値 (無ければ undefined) */
