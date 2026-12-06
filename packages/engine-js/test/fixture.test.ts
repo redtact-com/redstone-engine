@@ -35,12 +35,24 @@ const fixture = (name: string) => FIXTURES.find(f => f.name === name)?.json ?? '
 const LEVER_WIRE_LAMP = fixture('lever-wire-lamp')
 const LAMP_OFF_DELAY = fixture('lamp-off-delay')
 
-/** SOURCES.md の表の 1 列目に書いた fixture の名前 (`.json` を除く。名前の順。native の listed_in_sources と同じ読み方) */
-const LISTED = readFileSync(join(fixtureDir, 'SOURCES.md'), 'utf-8')
-  .split('\n')
-  .flatMap(line => (line.startsWith('| ') ? [line.slice(2).split(' |')[0]] : []))
-  .flatMap(cell => (cell.endsWith('.json') ? [cell.slice(0, -'.json'.length)] : []))
-  .sort()
+/**
+ * SOURCES.md の表の 1 列目に書いた fixture の名前 (`.json` を除く) と、「予約の列」の列が「あり」か (名前の順。native の
+ * listed_in_sources と同じ読み方)。列は頭の行の名前で探す。値は「あり」か「なし」で、ほかの字なら読む所で落ちる
+ */
+const SOURCE_ROWS: [name: string, queued: boolean][] = (() => {
+  const rows = readFileSync(join(fixtureDir, 'SOURCES.md'), 'utf-8')
+    .split('\n')
+    .flatMap(line => (line.startsWith('| ') && line.endsWith(' |') ? [line.slice(2, -2).split(' | ')] : []))
+  const queue = rows.find(row => row[0] === 'ファイル')?.indexOf('予約の列') ?? -1
+  return rows
+    .flatMap(row => (row[0].endsWith('.json') ? [[row[0].slice(0, -'.json'.length), row[queue]] as const] : []))
+    .map(([name, cell]): [string, boolean] => {
+      if (cell !== 'あり' && cell !== 'なし') throw new Error(`${name}: 予約の列の値が「あり」か「なし」でない: ${cell}`)
+      return [name, cell === 'あり']
+    })
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+})()
+const LISTED = SOURCE_ROWS.map(([name]) => name)
 
 /** lamp-off-delay の期待から t14 の消灯を抜いた JSON。合わない写しで、t14 から最後までランプの 1 マスが合わない (ファイルには触れない) */
 function withoutT14(): string {
@@ -131,6 +143,12 @@ describe('fixture を wasm で回す', () => {
   it('conformance/fixtures の顔ぶれが SOURCES.md の表と同じ', () => {
     expect(FIXTURES.map(f => f.name).sort()).toEqual(LISTED)
     expect(LISTED.length).toBeGreaterThanOrEqual(4)
+    // 「予約の列」の列と、JSON の queue・orderTotal の有無が同じ。写しから 2 つが落ちても (足されても)、実行器は「比べない」
+    // (「比べる」) として回り、ほかの試験と golden は気づかないため (native と同じ)。
+    for (const [name, queued] of SOURCE_ROWS) {
+      const json = JSON.parse(fixture(name))
+      expect(['queue', 'orderTotal'].map(key => key in json), `${name}: SOURCES.md の予約の列と、queue・orderTotal の有無`).toEqual([queued, queued])
+    }
   })
 
   // lever-wire-lamp: レバー → ダスト 3 本 → ランプ。t2 に入れると、同じ tick にダストが 15・14・13 になり、ランプが点く。
@@ -1295,38 +1313,34 @@ type Columns = { tick: number; entries: Entry[] }[]
 const entry = (pos: string, block: string, delay: number, priority: number, order: number): Entry => ({ pos: posOf(pos), block, delay, priority, order })
 const queued = (name: string, b: Board, queue: Columns, orderTotal: number): string => board(name, { ...b, extra: { ...b.extra, queue, orderTotal } })
 
-/** redstone-sim#461 §1 の見本 1。盤面・入力・expect は conformance/26.3/priority-on-vs-self-off-lock.json (928e805 の blob c5e82fd) の写し */
-const SAMPLE1: { board: Board; queue: Columns; total: number; what: string } = (() => {
-  const floor = [-17, -16, -15, -14, -13].flatMap(x => [-4, -3, -2, -1].map(z => [`${x},0,${z}`, 'stone'] as const))
-  const lever = (on: boolean) => `lever[face=floor,facing=north,powered=${on}]`
-  const side = (on: boolean) => `repeater[delay=1,facing=west,locked=false,powered=${on}]`
-  const body = (locked: boolean, on: boolean) => `repeater[delay=2,facing=south,locked=${locked},powered=${on}]`
-  const s = (delay: number, priority: number, order: number) => entry('-15,1,-3', 'repeater', delay, priority, order)
-  const b = (delay: number) => entry('-14,1,-3', 'repeater', delay, -1, 2)
-  return {
-    board: {
-      ticks: 34,
-      from: '-17,0,-4',
-      to: '-13,1,-1',
-      blocks: { ...Object.fromEntries(floor), '-16,1,-3': lever(false), '-15,1,-3': side(false), '-14,1,-3': body(false, false), '-14,1,-2': lever(false) },
-      inputs: [act(4, '-16,1,-3', 'use'), act(4, '-14,1,-2', 'use'), act(5, '-16,1,-3', 'use')],
-      expect: [
-        changes(4, { '-14,1,-2': lever(true), '-16,1,-3': lever(true) }),
-        changes(5, { '-16,1,-3': lever(false) }),
-        changes(6, { '-14,1,-3': body(true, false), '-15,1,-3': side(true) }),
-        changes(8, { '-14,1,-3': body(false, true), '-15,1,-3': side(false) }),
-      ],
-    },
-    queue: [
-      { tick: 4, entries: [s(2, -3, 0), b(4)] },
-      { tick: 5, entries: [s(1, -3, 0), b(3)] },
-      { tick: 6, entries: [s(2, -2, 4), b(2)] },
-      { tick: 7, entries: [s(1, -2, 4), b(1)] },
-    ],
-    total: 5,
-    what: 'tick 0〜34・1400 マス・予約 8 件・番号の合計 5',
+/** fixture の JSON の欄のうち、Board と queue・orderTotal に分けて持つ物 (残りは Board の extra に入れる) */
+const BOARD_KEYS = ['name', 'mcVersion', 'ticks', 'region', 'blocks', 'inputs', 'expect', 'queue', 'orderTotal']
+
+/** conformance/fixtures の 1 本を、試験の Board (blocks は並びのまま list に・残りの欄は extra に) と、queue・orderTotal に分ける */
+function boardOfFile(name: string): { board: Board; queue: Columns; total: number } {
+  const json = JSON.parse(fixture(name))
+  const at = (pos: number[]) => pos.join(',')
+  const board: Board = {
+    version: json.mcVersion,
+    ticks: json.ticks,
+    from: at(json.region.from),
+    to: at(json.region.to),
+    list: json.blocks.map((b: { pos: number[]; block: string }) => [at(b.pos), b.block]),
+    inputs: json.inputs,
+    expect: json.expect,
+    extra: Object.fromEntries(Object.entries(json).filter(([key]) => !BOARD_KEYS.includes(key))),
   }
-})()
+  return { board, queue: json.queue, total: json.orderTotal }
+}
+
+/**
+ * redstone-sim#461 §1 の見本 1。写した conformance/fixtures/priority-on-vs-self-off-lock.json (redstone-sim の 66d531e の blob afa35cb) を読む
+ * (列と orderTotal は見本と字まで同じ。redstone-sim#470)
+ */
+const SAMPLE1: { board: Board; queue: Columns; total: number; what: string } = {
+  ...boardOfFile('priority-on-vs-self-off-lock'),
+  what: 'tick 0〜34・1400 マス・予約 8 件・番号の合計 5',
+}
 
 const UPPER: Cells = { '0,0,0': 'stone', '1,0,0': 'stone', '0,1,0': 'lever[face=floor,facing=north,powered=false]', '1,1,0': UNLIT }
 const LEVER_ON = 'lever[face=floor,facing=north,powered=true]'
@@ -1701,6 +1715,12 @@ function moreCases(): Case[] {
 }
 
 describe('予約の列 (queue と orderTotal)', () => {
+  // 見本 1 は写したファイルから取り出す。取り出しで欄を落としていれば、書き戻した物がファイルと違う
+  it('写した見本 1 を Board と列に分けて書き戻すと、ファイルと JSON として同じ', () => {
+    const file = JSON.parse(fixture('priority-on-vs-self-off-lock'))
+    expect(JSON.parse(queued(file.name, SAMPLE1.board, SAMPLE1.queue, SAMPLE1.total))).toEqual(file)
+  })
+
   const groups: [string, Case[]][] = [
     ['毎 tick の列と番号の合計を比べる', queueCases()],
     ['1 か所の崩れは、どれも合わない', breakCasesOfQueue()],

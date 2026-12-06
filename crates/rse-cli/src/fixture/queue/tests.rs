@@ -18,25 +18,23 @@ fn column(tick: i64, entries: &[String]) -> String {
     format!(r#"{{"tick":{tick},"entries":[{}]}}"#, entries.join(","))
 }
 
-/// redstone-sim#461 §1 の見本 1 (26.3 の実物)。queue と orderTotal は引数。
+/// redstone-sim#461 §1 の見本 1 (26.3 の実物)。写した conformance/fixtures/priority-on-vs-self-off-lock.json を読み、
+/// name を s1 に、queue と orderTotal を引数の物に替える。queue と orderTotal は外して書き出し、末尾にこの順で足す
+/// (この repo の serde_json は書き出す時に鍵を名前の順に並べるので、Value のまま書くと、下の試験が置き換える
+/// `"queue":[],"orderTotal":0` の字が出てこない)。
 fn sample1(queue: &[String], total: &str) -> String {
-    let floor: Vec<String> = (-17..=-13)
-        .flat_map(|x| (-4..=-1).map(move |z| format!(r#"{{"pos":[{x},0,{z}],"block":"stone"}}"#)))
-        .collect();
+    let mut root: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../conformance/fixtures/priority-on-vs-self-off-lock.json"
+    ))
+    .unwrap();
+    let map = root.as_object_mut().unwrap();
+    map.insert("name".into(), "s1".into());
+    map.remove("queue");
+    map.remove("orderTotal");
+    let head = root.to_string();
     format!(
-        r#"{{"name":"s1","mcVersion":"26.3","ticks":34,"region":{{"from":[-17,0,-4],"to":[-13,1,-1]}},"blocks":[{},
-        {{"pos":[-16,1,-3],"block":"lever[face=floor,facing=north,powered=false]"}},
-        {{"pos":[-15,1,-3],"block":"repeater[delay=1,facing=west,locked=false,powered=false]"}},
-        {{"pos":[-14,1,-3],"block":"repeater[delay=2,facing=south,locked=false,powered=false]"}},
-        {{"pos":[-14,1,-2],"block":"lever[face=floor,facing=north,powered=false]"}}],
-        "inputs":[{{"tick":4,"pos":[-16,1,-3],"action":"use"}},{{"tick":4,"pos":[-14,1,-2],"action":"use"}},{{"tick":5,"pos":[-16,1,-3],"action":"use"}}],
-        "expect":[
-        {{"tick":4,"changes":[{{"pos":[-14,1,-2],"block":"lever[face=floor,facing=north,powered=true]"}},{{"pos":[-16,1,-3],"block":"lever[face=floor,facing=north,powered=true]"}}]}},
-        {{"tick":5,"changes":[{{"pos":[-16,1,-3],"block":"lever[face=floor,facing=north,powered=false]"}}]}},
-        {{"tick":6,"changes":[{{"pos":[-14,1,-3],"block":"repeater[delay=2,facing=south,locked=true,powered=false]"}},{{"pos":[-15,1,-3],"block":"repeater[delay=1,facing=west,locked=false,powered=true]"}}]}},
-        {{"tick":8,"changes":[{{"pos":[-14,1,-3],"block":"repeater[delay=2,facing=south,locked=false,powered=true]"}},{{"pos":[-15,1,-3],"block":"repeater[delay=1,facing=west,locked=false,powered=false]"}}]}}],
-        "queue":[{}],"orderTotal":{total}}}"#,
-        floor.join(","),
+        r#"{},"queue":[{}],"orderTotal":{total}}}"#,
+        head.strip_suffix('}').unwrap(),
         queue.join(",")
     )
 }
@@ -75,6 +73,19 @@ fn text_of(json: &str) -> String {
 }
 
 const PASSED: &str = "s1: 一致 (tick 0〜34・1400 マス・予約 8 件・番号の合計 5)";
+
+// 下の行 (ROWS) は、写したファイルの queue と orderTotal と同じ (手で書いた行がずれれば落ちる)。
+#[test]
+fn rows_are_the_queue_of_the_copied_file() {
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../conformance/fixtures/priority-on-vs-self-off-lock.json"
+    ))
+    .unwrap();
+    let rows: serde_json::Value =
+        serde_json::from_str(&format!("[{}]", columns(&ROWS).join(","))).unwrap();
+    assert_eq!(file["queue"], rows);
+    assert_eq!(file["orderTotal"], 5);
+}
 
 #[test]
 fn sample_matches_and_the_written_order_does_not_matter() {

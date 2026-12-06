@@ -4,33 +4,43 @@
 **中身を変えずに**写した物である。
 こちらが測ったデータなので、自由に置ける (docs/ip-policy.md §1)。
 
-| ファイル | 写した元 (redstone-sim) | 元の commit | 撮った版 | 写した時の元の blob | 見ている所 |
-|---|---|---|---|---|---|
-| lever-wire-lamp.json | packages/sim/test/fixtures/lever-wire-lamp.json | efc4357 (追加)・b9fea6a (説明文の直し) | 1.21.1 | 83d2eaa | レバー → ダスト 3 本 → ランプ。t2 に入れると、同じ tick にダストが 15・14・13 になり、ランプが点く |
-| lamp-off-delay.json | packages/sim/test/fixtures/lamp-off-delay.json | b9fea6a | 1.21.1 | cff2be2 | 同じ回路。t2 に入れ、t10 に戻す。ダストは t10 に 0 へ戻り、ランプは 4gt 後の t14 に消える |
-| attenuation-15-16.json | packages/sim/test/fixtures/attenuation-15-16.json | efc4357 (追加) | 1.21.1 | 9a74a47 | レバーに続くダスト 16 本。t2 に入れると、同じ tick に x=1〜15 が 15〜1 になり、x=16 は 0 のまま。t8 に戻すと、同じ tick に全部 0 へ戻る |
-| instant-wire.json | packages/sim/test/fixtures/instant-wire.json | 1ac0949 (追加) | 1.21.1 | 7b1126e | レバーに続くダスト 15 本。t2 に入れると、同じ tick に全部が最後の値 (15〜1) になる (ダストは予約 tick を使わない)。t8 に戻すと、同じ tick に全部 0 へ戻る |
-| stone-button.json | packages/sim/test/fixtures/stone-button.json | b3bbf16 (追加)・b9fea6a (説明文の直し) | 1.21.1 | 34b8261 | 床置きの石のボタン → ダスト 3 本。t2 に押すと、同じ tick にダストが 15・14・13 になる。20 gt 後の予約 tick (t22) でボタンが戻り、同じ tick に全部 0 へ戻る |
-| dust-block-repeater.json | packages/sim/test/fixtures/dust-block-repeater.json | efc4357 (追加)・f56ba59 (skipUntil を外した) | 1.21.1 | 98db35a | レバー → ダスト 2 本 → 石 → リピーター (遅延 1) → ダスト。t2 に入れると、ダストが指す石の充電をリピーターが読み、t4 に点く。t10 に戻すと t12 に消える |
-| dust-line-powering.json | packages/sim/test/fixtures/dust-line-powering.json | a97c779 | 1.21.1 | cc63d3d | リピーター (遅延 1) の先の、直線のダスト 1 本。延長の端のランプは t4 に点いて t16 に消え、直線の横のランプ 2 つは消えたまま |
-| pulse-2gt-repeater-d2.json | packages/sim/test/fixtures/pulse-2gt-repeater-d2.json | 78da522 | 1.21.1 | 5a562a2 | 2 gt のパルス (t2・t4) を遅延 2 (4 gt) のリピーターに入れる。t6 に点き、パルスは遅延と同じ 4 gt に伸びて t10 に消える |
-| repeater-chain-off.json | packages/sim/test/fixtures/repeater-chain-off.json | 78da522 | 1.21.1 | 252bc2d | 遅延 1 のリピーター 2 段。t2 に入れると t4・t6 に点き、t10 に戻すと t12・t14 に消える |
-| repeater-delay-1.json | packages/sim/test/fixtures/repeater-delay-1.json | efc4357 | 1.21.1 | fc4f203 | レバー → ダスト → リピーター (遅延 1) → ダスト 2 本。t2 に入れ、t10 に戻す。点くのも消えるのも 2 gt 後 (t4・t12) |
-| repeater-delay-2.json | packages/sim/test/fixtures/repeater-delay-2.json | efc4357 | 1.21.1 | b975947 | 同じ回路の遅延 2。4 gt 後 (t6・t14) |
-| repeater-delay-3.json | packages/sim/test/fixtures/repeater-delay-3.json | efc4357 | 1.21.1 | 70b5eae | 同じ回路の遅延 3。6 gt 後 (t8・t16) |
-| repeater-delay-4.json | packages/sim/test/fixtures/repeater-delay-4.json | efc4357 | 1.21.1 | 9221896 | 同じ回路の遅延 4。8 gt 後 (t10・t18)。点くのと、レバーを戻す入力が同じ t10 |
-| repeater-lock.json | packages/sim/test/fixtures/repeater-lock.json | e49eac0 | 1.21.1 | 5cdeae9 | 側面の入ったリピーターがロックしている。t2 に入力を入れても動かず、t12 に側面の入力を切ると、t14 に側面が消えてロックが外れ (locked が偽になる)、t16 に点く |
-| repeater-lock-memory.json | packages/sim/test/fixtures/repeater-lock-memory.json | 7218316 | 1.21.1 | 1e76964 | ロックで状態を覚える。t8 に側面が点いてロックし (locked が真になる)、t10 に入力を切っても点いたまま。t20 に側面が消えると、t22 に消える |
-| repeater-nc-own-tick.json | packages/sim/test/fixtures/repeater-nc-own-tick.json | 87215d9 | 1.21.1 | fa99443 | リピーターの予約が走る t4 に、優先度 -3 のリピーターの前方更新が先に届く。実行待ちの予約がある間は積まないので、二重の予約は残らず、t7 に消える |
-| repeater-pulse-train-101.json | packages/sim/test/fixtures/repeater-pulse-train-101.json | 7694c30 | 1.21.1 | c69031e | 背中合わせのリピーター 2 段と 3 段に、2 gt 刻みの 101 (t2・t4・t6・t8) を入れる。優先度 -3 の点灯が、最後の段の自分の OFF (-2) より先に走り、最後の段が 111 に伸びる |
-| short-pulse-repeater.json | packages/sim/test/fixtures/short-pulse-repeater.json | efc4357 | 1.21.1 | e14233c | 1 gt のパルス (t2・t3) を遅延 1 のリピーターが 2 gt に整える (t4 に点き、t6 に消える) |
-| dust-cross-powering.json | conformance/26.3/dust-cross-powering.json | 9112b2d | 26.3 | 3c6dba8 | レッドストーンブロックの上の十字のダスト (15) と、横のレッドストーンブロックで点いた直線のダスト。横と真下のランプは点き、真上のランプは点かない。入力が無く、事象は 0 件。信号の値は見ない (placement.rs の a1_redstone_block_boards_… が、この blocks を手で組んで見る) |
-| redstone-block-static.json | conformance/26.3/redstone-block-static.json | 9112b2d | 26.3 | cfb4bc4 | レッドストーンブロックから伸びたダスト 3 本 (15・14・13) と、点いたままのランプ。入力が無く、事象は 0 件。信号の値は見ない (placement.rs の a1_redstone_block_boards_… が、この blocks を手で組んで見る) |
+| ファイル | 写した元 (redstone-sim) | 元の commit | 撮った版 | 写した時の元の blob | 予約の列 | 見ている所 |
+|---|---|---|---|---|---|---|
+| lever-wire-lamp.json | packages/sim/test/fixtures/lever-wire-lamp.json | efc4357 (追加)・b9fea6a (説明文の直し) | 1.21.1 | 83d2eaa | なし | レバー → ダスト 3 本 → ランプ。t2 に入れると、同じ tick にダストが 15・14・13 になり、ランプが点く |
+| lamp-off-delay.json | packages/sim/test/fixtures/lamp-off-delay.json | b9fea6a | 1.21.1 | cff2be2 | なし | 同じ回路。t2 に入れ、t10 に戻す。ダストは t10 に 0 へ戻り、ランプは 4gt 後の t14 に消える |
+| attenuation-15-16.json | packages/sim/test/fixtures/attenuation-15-16.json | efc4357 (追加) | 1.21.1 | 9a74a47 | なし | レバーに続くダスト 16 本。t2 に入れると、同じ tick に x=1〜15 が 15〜1 になり、x=16 は 0 のまま。t8 に戻すと、同じ tick に全部 0 へ戻る |
+| instant-wire.json | packages/sim/test/fixtures/instant-wire.json | 1ac0949 (追加) | 1.21.1 | 7b1126e | なし | レバーに続くダスト 15 本。t2 に入れると、同じ tick に全部が最後の値 (15〜1) になる (ダストは予約 tick を使わない)。t8 に戻すと、同じ tick に全部 0 へ戻る |
+| stone-button.json | packages/sim/test/fixtures/stone-button.json | b3bbf16 (追加)・b9fea6a (説明文の直し) | 1.21.1 | 34b8261 | なし | 床置きの石のボタン → ダスト 3 本。t2 に押すと、同じ tick にダストが 15・14・13 になる。20 gt 後の予約 tick (t22) でボタンが戻り、同じ tick に全部 0 へ戻る |
+| dust-block-repeater.json | packages/sim/test/fixtures/dust-block-repeater.json | efc4357 (追加)・f56ba59 (skipUntil を外した) | 1.21.1 | 98db35a | なし | レバー → ダスト 2 本 → 石 → リピーター (遅延 1) → ダスト。t2 に入れると、ダストが指す石の充電をリピーターが読み、t4 に点く。t10 に戻すと t12 に消える |
+| dust-line-powering.json | packages/sim/test/fixtures/dust-line-powering.json | a97c779 | 1.21.1 | cc63d3d | なし | リピーター (遅延 1) の先の、直線のダスト 1 本。延長の端のランプは t4 に点いて t16 に消え、直線の横のランプ 2 つは消えたまま |
+| pulse-2gt-repeater-d2.json | packages/sim/test/fixtures/pulse-2gt-repeater-d2.json | 78da522 | 1.21.1 | 5a562a2 | なし | 2 gt のパルス (t2・t4) を遅延 2 (4 gt) のリピーターに入れる。t6 に点き、パルスは遅延と同じ 4 gt に伸びて t10 に消える |
+| repeater-chain-off.json | packages/sim/test/fixtures/repeater-chain-off.json | 78da522 | 1.21.1 | 252bc2d | なし | 遅延 1 のリピーター 2 段。t2 に入れると t4・t6 に点き、t10 に戻すと t12・t14 に消える |
+| repeater-delay-1.json | packages/sim/test/fixtures/repeater-delay-1.json | efc4357 | 1.21.1 | fc4f203 | なし | レバー → ダスト → リピーター (遅延 1) → ダスト 2 本。t2 に入れ、t10 に戻す。点くのも消えるのも 2 gt 後 (t4・t12) |
+| repeater-delay-2.json | packages/sim/test/fixtures/repeater-delay-2.json | efc4357 | 1.21.1 | b975947 | なし | 同じ回路の遅延 2。4 gt 後 (t6・t14) |
+| repeater-delay-3.json | packages/sim/test/fixtures/repeater-delay-3.json | efc4357 | 1.21.1 | 70b5eae | なし | 同じ回路の遅延 3。6 gt 後 (t8・t16) |
+| repeater-delay-4.json | packages/sim/test/fixtures/repeater-delay-4.json | efc4357 | 1.21.1 | 9221896 | なし | 同じ回路の遅延 4。8 gt 後 (t10・t18)。点くのと、レバーを戻す入力が同じ t10 |
+| repeater-lock.json | packages/sim/test/fixtures/repeater-lock.json | e49eac0 | 1.21.1 | 5cdeae9 | なし | 側面の入ったリピーターがロックしている。t2 に入力を入れても動かず、t12 に側面の入力を切ると、t14 に側面が消えてロックが外れ (locked が偽になる)、t16 に点く |
+| repeater-lock-memory.json | packages/sim/test/fixtures/repeater-lock-memory.json | 7218316 | 1.21.1 | 1e76964 | なし | ロックで状態を覚える。t8 に側面が点いてロックし (locked が真になる)、t10 に入力を切っても点いたまま。t20 に側面が消えると、t22 に消える |
+| repeater-nc-own-tick.json | packages/sim/test/fixtures/repeater-nc-own-tick.json | 87215d9 | 1.21.1 | fa99443 | なし | リピーターの予約が走る t4 に、優先度 -3 のリピーターの前方更新が先に届く。実行待ちの予約がある間は積まないので、二重の予約は残らず、t7 に消える |
+| repeater-pulse-train-101.json | packages/sim/test/fixtures/repeater-pulse-train-101.json | 7694c30 | 1.21.1 | c69031e | なし | 背中合わせのリピーター 2 段と 3 段に、2 gt 刻みの 101 (t2・t4・t6・t8) を入れる。優先度 -3 の点灯が、最後の段の自分の OFF (-2) より先に走り、最後の段が 111 に伸びる |
+| short-pulse-repeater.json | packages/sim/test/fixtures/short-pulse-repeater.json | efc4357 | 1.21.1 | e14233c | なし | 1 gt のパルス (t2・t3) を遅延 1 のリピーターが 2 gt に整える (t4 に点き、t6 に消える) |
+| dust-cross-powering.json | conformance/26.3/dust-cross-powering.json | 9112b2d | 26.3 | 3c6dba8 | なし | レッドストーンブロックの上の十字のダスト (15) と、横のレッドストーンブロックで点いた直線のダスト。横と真下のランプは点き、真上のランプは点かない。入力が無く、事象は 0 件。信号の値は見ない (placement.rs の a1_redstone_block_boards_… が、この blocks を手で組んで見る) |
+| redstone-block-static.json | conformance/26.3/redstone-block-static.json | 9112b2d | 26.3 | cfb4bc4 | なし | レッドストーンブロックから伸びたダスト 3 本 (15・14・13) と、点いたままのランプ。入力が無く、事象は 0 件。信号の値は見ない (placement.rs の a1_redstone_block_boards_… が、この blocks を手で組んで見る) |
+| priority-face-to-face.json | conformance/26.3/priority-face-to-face.json | 928e805 (追加)・66d531e (queue と orderTotal。redstone-sim#470) | 26.3 | 3891ffc | あり | レバー → 北向きのリピーター 2 段 → 向かい合わせの南向きのリピーター。1 段目は前が直列のリピーターなので -3、2 段目は前のリピーターが向かい合わせなので -3 にならず -1・-2 (V07 §4.7)。予約 10 件・番号の合計 8 |
+| priority-off-vs-self-off.json | conformance/26.3/priority-off-vs-self-off.json | 928e805 (追加)・66d531e (queue と orderTotal。redstone-sim#470) | 26.3 | 388159b | あり | レバー → リピーター 2 連 (遅延 1・2)。近隣更新で積む OFF (-2) と、tick の中で積む OFF (-2 固定。前のダイオードを見ない) が同じ優先度で並び、予約順で決まる (V07 §4.7・§4.10)。予約 20 件・番号の合計 10 |
+| priority-on-vs-button.json | conformance/26.3/priority-on-vs-button.json | 928e805 (追加)・66d531e (queue と orderTotal。redstone-sim#470) | 26.3 | 7df5dd9 | あり | リピーターの ON (-1) が、石のボタンの戻り (0) より先に走る。ボタンとほかの部品の間に z = 0 のチャンクの境目があり、t27 に走る予約が境目の両側のチャンクに分かれる。予約 32 件・番号の合計 9 |
+| priority-on-vs-lamp.json | conformance/26.3/priority-on-vs-lamp.json | 928e805 (追加)・66d531e (queue と orderTotal。redstone-sim#470) | 26.3 | f3e2e7b | あり | リピーターの ON (-1) が、ランプの消灯 (0) より先に走る。リピーターとレバーの間に z = -16 のチャンクの境目があるが、予約は全部チャンク (-1, -1) にある。予約 10 件・番号の合計 7 |
+| priority-on-vs-self-off-lock.json | conformance/26.3/priority-on-vs-self-off-lock.json | 928e805 (追加)・66d531e (queue と orderTotal。redstone-sim#470) | 26.3 | afa35cb | あり | 見本 1 (redstone-sim#461 §1)。側面のリピーターの tick の中の OFF (-2) が、本体の ON (-1) より先に走ってロックを解く。番号 1 と 3 は tick 4 に重複で捨てられる (V02 §3.6)。予約 8 件・番号の合計 5 |
+| priority-series-vs-self-off.json | conformance/26.3/priority-series-vs-self-off.json | 928e805 (追加)・66d531e (queue と orderTotal。redstone-sim#470) | 26.3 | 41501f7 | あり | リピーター 2 連 (遅延 2・2)。前がダイオードの予約 (-3) が、次段の tick の中の OFF (-2) より先に走る。末尾の OFF の予約は、ON の書き込みの連鎖の後に積まれる (V07 §5.3)。x = 0 のチャンクの境目をまたぎ、t12・t16 に走る予約が両側のチャンクに分かれる。予約 20 件・番号の合計 7 |
+| priority-side-lock.json | conformance/26.3/priority-side-lock.json | 928e805 (追加)・66d531e (queue と orderTotal。redstone-sim#470) | 26.3 | e421fb9 | あり | 側面に入るリピーターの予約 (-3)。先に積んだ予約の優先度が残る (先勝ち。V02 §5.3)。末尾の OFF の予約は連鎖の後 (V07 §5.3)。予約 12 件・番号の合計 8 |
+| repeater-locked-front-update.json | conformance/26.3/repeater-locked-front-update.json | 928e805 (追加)・66d531e (queue と orderTotal。redstone-sim#470) | 26.3 | a1f14e3 | あり | リピーターの locked を外す向き (true → false) だけが変わった時に、前方更新が F と F の下に届く (V07 §4.12)。初めの locked=true は側面と食い違う値 (V07 §5.1)。t6 に側面のランプが消え、その形状更新で locked だけが false になり、F のランプと F の下のランプに t10 の消灯を積ませる (前方更新が無ければ、2 つも側面のランプと同じ t12 に消える)。予約 24 件・番号の合計 12 |
 
 - 写した時の redstone-sim の develop は、lever-wire-lamp と lamp-off-delay が 69cdfc1、attenuation-15-16 と instant-wire が 90454ed (#29)、stone-button も 90454ed (#34)、
   リピーター系の 13 本 (dust-block-repeater から short-pulse-repeater まで) が 72cf4c5 (#35)、dust-cross-powering と redstone-block-static が
-  9112b2d (#49)。
+  9112b2d (#49)、優先度の 8 本 (priority-* の 7 本と repeater-locked-front-update) が 8541722 (redstone-sim#470・#471・#472 の後)。
   blob の列は、その時の `git rev-parse origin/develop:<path>` の先頭 7 桁である。写しが元と同じかは、`git hash-object <ファイル>` と比べて確かめられる。
+- 優先度の 8 本は、26.3 のオラクルで撮った物 (定義は redstone-sim#449 のコメント。928e805) に、redstone-sim#470 (66d531e) で予約の列 (queue と orderTotal) を足した物である。
+  仕分けの表 (redstone-sim の conformance/26.3/README.md) では、8 本とも「相手なし」で合否に使える。
 - 1.21.1 の 18 本は、1.21.1 の実機ハーネスで撮った。dust-cross-powering と redstone-block-static は、26.3 のオラクルで撮った
   (redstone-sim#449。1.21.1 の物と、blocks・inputs・expect は同じ)。lever-wire-lamp と lamp-off-delay は、26.3 のオラクル (redstone-sim#440) で撮り直すと、expect は文字列まで同じだった。26.3 の正解として使う。
 - attenuation-15-16・instant-wire・stone-button と、リピーター系の 13 本は、1.21.1 の写しのままである。redstone-sim の docs/vanilla の V19 §6.6 で「そのまま使える」群 (A1) に入っているので、
@@ -49,6 +59,11 @@
   break は `{tick, pos, action: "break"}` で、クリエイティブの偽プレイヤーで壊した記録である (redstone-sim の docs/vanilla の V04 §8 と redstone-sim#458)。撮る側の欄 (hand) と、断られた place は書かない。
   place の block は期待で、エンジンには名前と face・facing だけを渡し、置いた後のマスを全部の値で比べる (docs/architecture.md §6)。
 - queue (予約の列) と orderTotal (番号の合計) は 1 組。形の正は redstone-sim#461 の conformance/26.3/README.md「予約の列」。書いてなければ、予約を比べない。
+- 表の「予約の列」の列は、その写しが queue と orderTotal を持つか (あり・なし)。2 つの実行器の顔ぶれの試験が、JSON の欄の有無と照らす
+  (写しから queue と orderTotal が落ちても、ほかの試験と golden は気づかないため)。queue つきの物を写す時は「あり」にする。
+- 撮り直しで、盤面は同じで番号の差だけが変わった物は、写さない。順まで緩める形 (redstone-sim#461 §3 の段 1。欄の名前は rank で、orderTotal を持たない) を
+  実行器 2 つが読む PR を先に入れ、その後で redstone-sim の docs/research/19 §7.3 を直す。緩めた時は、CU の回数・捨てた予約の回数・BE の書く順で
+  26.3 の根拠を失うので、#45 のチェックリストの行 (V04 §4.13 の手順 9) と台帳の行は開いたままにする。今の実行器は rank を読まない欄として断る。
 - startGameTime (撮った時の tick 0 の gameTime。書いてなくてもよい) は、0 以上 2^53 − 1 以下の整数の字面であることだけを確かめて、持つだけ。時計は 0 から始まり、比べ方は変わらない。
 - skipUntil と skipReason は読む。skipUntil は redstone-sim の TS の CI でその fixture を it.skip にする印で、skipReason はその理由の文である
   (単独では飛ばない)。どちらも実機の正解ではなく、比べ方は変えない (tick 0 から `ticks` までの毎回、領域の全マス。合わなければ合わないと出す)。

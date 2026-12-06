@@ -1,8 +1,9 @@
 /**
  * 26.3 との突き合わせの (ア) の wasm の側 (docs/random-circuits.md)。F のフォルダを wasm の実行器で回し、報告の全文を書く。
  *
- * - npm test の中では、試験の中に手で書いた queue つきの見本 (redstone-sim#461 §1 の見本 1) を一時フォルダに書いて回す。
- *   束を回す時と同じ道 (フォルダを読む・名前の順に回す・全文を書く) を、CI でも通すため。見本は conformance に置かない。
+ * - npm test の中では、queue つきの見本 (conformance/fixtures/priority-on-vs-self-off-lock.json。redstone-sim#461 §1 の
+ *   見本 1 と字まで同じ) を一時フォルダに写して回す。束を回す時と同じ道 (フォルダを読む・名前の順に回す・全文を書く) を、
+ *   CI でも通すため。
  * - 環境変数 RSE_REPLAY_DIR がある時だけ、そのフォルダの F を回し、全文を RSE_REPLAY_OUT に書く。
  *   tools/fuzz/replay.ts が、native の `rse fixture` の全文と 1 字ずつ比べる。
  * - 変異の当て直しでは回さない (RLIMIT_AS の上限の中では WebAssembly の Memory が取れず、起動しない。docs/random-circuits.md)。
@@ -30,47 +31,11 @@ function replayDir(dir: string, engine: Engine): string[] {
 }
 
 /**
- * redstone-sim#461 §1 の見本 1。盤面・入力・expect は conformance/26.3/priority-on-vs-self-off-lock.json (928e805 の blob c5e82fd)
- * の写しで、queue と orderTotal は見本の値 (fixture.test.ts の SAMPLE1 と同じ)
+ * redstone-sim#461 §1 の見本 1。写した conformance/fixtures/priority-on-vs-self-off-lock.json
+ * (redstone-sim の 66d531e の blob afa35cb) の字そのもの (fixture.test.ts の SAMPLE1 と同じファイル)
  */
 function sample1(): string {
-  const floor = [-17, -16, -15, -14, -13].flatMap(x => [-4, -3, -2, -1].map(z => ({ pos: [x, 0, z], block: 'stone' })))
-  const lever = (on: boolean) => `lever[face=floor,facing=north,powered=${on}]`
-  const side = (on: boolean) => `repeater[delay=1,facing=west,locked=false,powered=${on}]`
-  const body = (locked: boolean, on: boolean) => `repeater[delay=2,facing=south,locked=${locked},powered=${on}]`
-  const s = (delay: number, priority: number, order: number) => ({ pos: [-15, 1, -3], block: 'repeater', delay, priority, order })
-  const b = (delay: number) => ({ pos: [-14, 1, -3], block: 'repeater', delay, priority: -1, order: 2 })
-  return JSON.stringify({
-    name: 'priority-on-vs-self-off-lock',
-    mcVersion: '26.3',
-    ticks: 34,
-    region: { from: [-17, 0, -4], to: [-13, 1, -1] },
-    blocks: [
-      ...floor,
-      { pos: [-16, 1, -3], block: lever(false) },
-      { pos: [-15, 1, -3], block: side(false) },
-      { pos: [-14, 1, -3], block: body(false, false) },
-      { pos: [-14, 1, -2], block: lever(false) },
-    ],
-    inputs: [
-      { tick: 4, pos: [-16, 1, -3], action: 'use' },
-      { tick: 4, pos: [-14, 1, -2], action: 'use' },
-      { tick: 5, pos: [-16, 1, -3], action: 'use' },
-    ],
-    expect: [
-      { tick: 4, changes: [{ pos: [-14, 1, -2], block: lever(true) }, { pos: [-16, 1, -3], block: lever(true) }] },
-      { tick: 5, changes: [{ pos: [-16, 1, -3], block: lever(false) }] },
-      { tick: 6, changes: [{ pos: [-14, 1, -3], block: body(true, false) }, { pos: [-15, 1, -3], block: side(true) }] },
-      { tick: 8, changes: [{ pos: [-14, 1, -3], block: body(false, true) }, { pos: [-15, 1, -3], block: side(false) }] },
-    ],
-    queue: [
-      { tick: 4, entries: [s(2, -3, 0), b(4)] },
-      { tick: 5, entries: [s(1, -3, 0), b(3)] },
-      { tick: 6, entries: [s(2, -2, 4), b(2)] },
-      { tick: 7, entries: [s(1, -2, 4), b(1)] },
-    ],
-    orderTotal: 5,
-  })
+  return readFileSync(new URL('../../../conformance/fixtures/priority-on-vs-self-off-lock.json', import.meta.url), 'utf-8')
 }
 
 describe('F のフォルダを wasm の実行器で回す (26.3 との突き合わせの (ア))', () => {
