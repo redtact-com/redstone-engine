@@ -137,8 +137,10 @@ const sweep = (page: Page) => page.evaluate(async ({ BOX, fade, TURNS }) => {
       look: [s.columnGap, getComputedStyle(box.nextElementSibling!).backgroundImage.replace(/ /g, ''), s.maskImage, `${s.scrollPaddingLeft} ${s.scrollPaddingRight}`],
       // 覆いは箱と同じ場所と大きさ (ずれると、箱の端がぼけない。右端は続きの印が隠すので、絵の比べでは見えない)
       cover: (() => { const f = box.nextElementSibling!.getBoundingClientRect(); return [f.left - bb.left, f.top - bb.top, f.right - bb.right, f.bottom - bb.bottom].map(x => Math.round(x)) })(),
-      // 左の空き・右の空き (最後の道具の右から、動かせる幅の終わりまで)・箱の右の余白・列の終わりの空きの幅
-      ends: [tools[0].left - bb.left + box.scrollLeft, box.scrollWidth - (tools.at(-1)!.right - bb.left + box.scrollLeft), parseFloat(s.paddingRight), box.lastElementChild!.getBoundingClientRect().width].map(x => Math.round(x)),
+      // 左の空き・右の空き (最後の道具の右から、列の終わりの空きの右の端 (= 動かせる幅の終わり。箱の右の余白は 0) まで)・箱の右の余白・
+      // 列の終わりの空きの幅。右の空きは小数の端どうしで測ってから丸める (整数に丸まった scrollWidth と比べると、道具の幅の和の端数で
+      // 1 ずれる。#71 で、CI の書体の「レッドストーンブロック」の幅の端数で 20 が 21 になった)
+      ends: [tools[0].left - bb.left + box.scrollLeft, box.lastElementChild!.getBoundingClientRect().right - tools.at(-1)!.right, parseFloat(s.paddingRight), box.lastElementChild!.getBoundingClientRect().width].map(x => Math.round(x)),
       // 余りのある幅 (向きの場所と開始の組の間が空いている) では、箱は動かない
       slack: (() => {
         const spare = end.getBoundingClientRect().left - (o === null ? bb.right + 92 : o.getBoundingClientRect().right) - 8
