@@ -1,2 +1,4 @@
 # golden は作り直した字と 1 字まで比べる (trace ありの golden check)。core.autocrlf で CRLF に替わると合わなくなるので、LF に固定する
 conformance/golden.tsv text eol=lf
+# fixture の写しは、SOURCES.md の blob の列と生のバイトで比べる (packages/engine-js/test/fixture.test.ts)。CRLF で取り出すと合わなくなるので、LF に固定する
+conformance/fixtures/*.json text eol=lf
