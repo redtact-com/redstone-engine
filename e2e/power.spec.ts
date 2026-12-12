@@ -11,7 +11,8 @@
 
 import { test, expect } from '@playwright/test'
 import {
-  appRoot, blockName, clickCell, expectTick, expectedAt, openReady, placementsOf, readCell, readCells, readFixture, regionCells, watchPage,
+  appRoot, blockName, clickCell, enterInputs, expectTick, expectedAt, openReady, placementsOf, readCell, readCells, readFixture, regionCells,
+  watchPage,
 } from './support'
 
 const STATIC = readFixture('redstone-block-static')
@@ -54,6 +55,44 @@ test('redstone-block-static: 棚のレッドストーンブロック・ダスト
     expect(await readCells(page, 'runAt', region), `t${t}`).toEqual(expectedAt(STATIC, t))
   }
   await expect(root).toHaveAttribute('data-engine-status', '0')
+  expect(log.errors).toEqual([])
+  expect(log.outsideResponded).toEqual([])
+})
+
+/**
+ * #76 が写した hand-* のうち入力が全部 tick 0 の 6 本から、完了条件 (#71) の 3 つの姿を 1 本ずつ持つ 3 本。
+ * 残りの 3 本 (hand-order-lamp-first・hand-order-repeater-first・hand-repeater-then-block) は、同じ道具と流れなので、
+ * apps/web/src/player.test.ts に任せる
+ */
+const HANDS = [
+  'hand-block-then-repeater',   // RB → リピーターは、開始の 1 tick 後に点く
+  'hand-break-lamp-source',     // 点いたランプの電源 (RB) を壊すと、4 gt 後に消える
+  'hand-repeater-ring',         // 輪は押さずに回り続ける
+]
+
+test('hand の 3 本: 道具をマウスで同じ順に置く・押す・消すと、編集の間はリピーターが点かず、点いたランプは点いたまま。開始すると毎 tick 26.3 の expect と同じ', async ({ page }) => {
+  const log = watchPage(page)
+  for (const name of HANDS) {
+    const f = readFixture(name)
+    expect(f.inputs.every(i => i.tick === 0), name).toBe(true)
+    const region = regionCells(f)
+    await openReady(page)
+    const root = appRoot(page)
+    await enterInputs(page, f, 0)
+    // 編集の盤面は tick 0 の expect と同じ (区間 A の入力の後で、時計は 0)。開始の後に動く予約が残っている
+    await expect.poll(() => readCells(page, 'designAt', region), name).toEqual(expectedAt(f, 0))
+    await expect(page.getByTestId('status-message'), name).toContainText('は、開始の後に動く (編集の間は時間が止まっている)')
+    await page.getByTestId('btn-start').click()
+    await expect(root).toHaveAttribute('data-player', 'paused')
+    await expectTick(page, 0)
+    expect(await readCells(page, 'runAt', region), `${name} t0`).toEqual(expectedAt(f, 0))
+    for (let t = 1; t <= f.ticks; t++) {
+      await page.getByTestId('btn-step').click()
+      await expectTick(page, t)
+      expect(await readCells(page, 'runAt', region), `${name} t${t}`).toEqual(expectedAt(f, t))
+    }
+    await expect(root).toHaveAttribute('data-engine-status', '0')
+  }
   expect(log.errors).toEqual([])
   expect(log.outsideResponded).toEqual([])
 })

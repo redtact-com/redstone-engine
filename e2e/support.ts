@@ -77,6 +77,47 @@ export function placementsOf(f: Fixture): Placement[] {
   })
 }
 
+/**
+ * fixture の tick `tick` の入力を、本物のマウスで入れる (#71)。place は棚の道具を押し、向きのある道具は「向き (R)」を押して
+ * `data-face`・`data-facing` が記録と合うまで回してから、マスを左クリックする (記録の block は答えなので、道具と向きを引くのにだけ使う)。
+ * use は同じ向きを選んだリピーターの道具で左クリック (遅延が回る)。break は右クリック (消しゴム)。押すたびに状態コードが 0 であることを見る
+ */
+export async function enterInputs(page: Page, f: Fixture, tick: number): Promise<void> {
+  const chooseOrientation = async (face: string | undefined, facing: string | undefined) => {
+    const button = page.getByTestId('btn-orientation')
+    for (let n = 0; n < 6; n++) {
+      if ((await button.getAttribute('data-face')) === (face ?? null) && (await button.getAttribute('data-facing')) === (facing ?? null)) return
+      await button.click()
+    }
+    throw new Error(`向きを選べない: face=${face} facing=${facing}`)
+  }
+  for (const i of f.inputs.filter(x => x.tick === tick)) {
+    if (i.action === 'place') {
+      const block = i.block as string
+      const tool = TOOL_OF[blockName(block)]
+      if (tool === undefined) throw new Error(`道具の無いブロック: ${block}`)
+      await page.getByTestId(`tool-${tool}`).click()
+      if (tool === 'repeater') await chooseOrientation(undefined, propOf(block, 'facing'))
+      if (tool === 'lever' || tool === 'button') await chooseOrientation(propOf(block, 'face'), propOf(block, 'facing'))
+      await clickCell(page, i.pos)
+      await expect.poll(async () => blockName((await readCell(page, 'designAt', i.pos)) ?? 'air'), `place (${i.pos.join(', ')})`).toBe(blockName(block))
+    } else if (i.action === 'use') {
+      const here = await readCell(page, 'designAt', i.pos)
+      if (here === null || blockName(here) !== 'repeater') throw new Error(`use はリピーターだけ: (${i.pos.join(', ')}) は ${here}`)
+      await page.getByTestId('tool-repeater').click()
+      await chooseOrientation(undefined, propOf(here, 'facing'))
+      await clickCell(page, i.pos)
+      await expect.poll(() => readCell(page, 'designAt', i.pos), `use (${i.pos.join(', ')})`).not.toBe(here)
+    } else if (i.action === 'break') {
+      await clickCell(page, i.pos, 'right')
+      await expect.poll(() => readCell(page, 'designAt', i.pos), `break (${i.pos.join(', ')})`).toBeNull()
+    } else {
+      throw new Error(`入れられない入力: ${i.action}`)
+    }
+    await expect(appRoot(page)).toHaveAttribute('data-engine-status', '0')
+  }
+}
+
 /** region の全マス (y・z・x の小さい順) */
 export function regionCells(f: Fixture): P3[] {
   const out: P3[] = []

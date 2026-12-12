@@ -11,6 +11,7 @@ import type { CellDiff, Design, Move } from './design'
 import { Editor } from './editor'
 import { PLAY_INTERVAL_MS, Player, YIELD_AT_CHANGES, nextFrame, type Timers } from './player'
 import { attachTestHook, type RseTest } from './testHook'
+import { requestOf } from '../../../packages/engine-js/test/fixture'
 
 /**
  * 再生器 (player.ts) の試験。エンジンは本物の wasm (`loadEngineFromFiles`)。設計図は編集の流れで道具を使って置く。
@@ -27,7 +28,8 @@ interface FixtureJson {
   ticks: number
   region: { from: P3; to: P3 }
   blocks: { pos: P3; block: string }[]
-  inputs: { tick: number; pos: P3; action: string }[]
+  /** 入力。place の block は 26.3 の記録 (答え。道具と向きを引くのに使い、そのまま要求にはしない) */
+  inputs: { tick: number; pos: P3; action: string; block?: string }[]
   expect: { tick: number; changes: { pos: P3; block: string }[] }[]
 }
 
@@ -212,6 +214,82 @@ describe('再生器 (player.ts)', () => {
     })
   }
 
+
+
+  // ── 道具で組む 26.3 の手で組む回路 (#71。#76 が写した hand-*) ──
+
+  /**
+   * 初めの盤面が床 (y=0 の石) だけで、入力が 1 つ以上あり、全部 tick 0 の fixture (名前で選ばず、性質で選ぶ)。
+   * 外れる hand-* (hand-lamp-off-first-wins・hand-place-order-a・b・hand-break-restore・hand-look-sneak) は、tick 0 のほかにも
+   * 入力がある (動かす間に置く・壊す・天井付けのレバー)。アプリは動かす間に置く・壊すを受けない
+   */
+  const TICK0_FIXTURES = readdirSync(FIXTURES).filter(n => n.endsWith('.json')).map(n => readFixture(n.slice(0, -'.json'.length)))
+    .filter(f => f.blocks.every(b => b.pos[1] === FLOOR_Y && b.block === FLOOR_STATE))
+    .filter(f => f.inputs.length > 0 && f.inputs.every(i => i.tick === 0))
+
+  /** fixture の tick 0 の入力を、道具で同じ順に入れる。place は道具と向き、use は同じ向きのリピーターで押す、break は消しゴム */
+  async function designByTools(f: FixtureJson): Promise<{ design: Design; tick0: Board }> {
+    const editor = new Editor(fileSource())
+    await editor.ready()
+    for (const i of f.inputs) {
+      let r
+      if (i.action === 'place') {
+        const block = i.block as string
+        const open = block.indexOf('[')
+        const tool = TOOL_OF[open < 0 ? block : block.slice(0, open)]
+        const o: Orientation | null = tool === 'repeater' ? { facing: prop(block, 'facing') as Facing }
+          : tool === 'lever' || tool === 'button' ? { face: prop(block, 'face') as 'floor' | 'wall', facing: prop(block, 'facing') as Facing } : null
+        r = editor.edit(tool, ...onBoard(f, i.pos), o)
+      } else if (i.action === 'use') {
+        const here = editor.board.blocks.get(cellKey(...onBoard(f, i.pos))) as string
+        expect(here, `${f.name} の use は、リピーターだけ`).toMatch(/^repeater\[/)
+        r = editor.edit('repeater', ...onBoard(f, i.pos), { facing: prop(here, 'facing') as Facing })
+      } else {
+        expect(i.action).toBe('break')
+        r = editor.edit('eraser', ...onBoard(f, i.pos))
+      }
+      expect(r, `${f.name} ${i.action} (${i.pos.join(', ')})`).toBe('changed')
+    }
+    const out = { design: editor.design, tick0: editor.board }
+    editor.dispose()
+    return out
+  }
+
+  it('道具で組む hand-* は、入力が全部 tick 0 の 6 本 (#76 の写し)。道具で組んだ手の列は、engine-js の requestOf で写した手の列と 1 字も同じ', async () => {
+    const hint = 'fixture を足したら、道具で組めるかを見る。組めるなら本数と名前を直す'
+    expect(TICK0_FIXTURES.map(f => f.name).sort(), hint).toEqual([
+      'hand-block-then-repeater', 'hand-break-lamp-source', 'hand-order-lamp-first', 'hand-order-repeater-first', 'hand-repeater-ring',
+      'hand-repeater-then-block',
+    ])
+    for (const f of TICK0_FIXTURES) {
+      const { design } = await designByTools(f)
+      const copied: Move[] = f.inputs.map(i => i.action === 'place'
+        ? { kind: 'place', pos: onBoard(f, i.pos), state: engine.states.name(requestOf(engine.resolve(i.block as string), engine)) }
+        : { kind: i.action as 'use' | 'break', pos: onBoard(f, i.pos) })
+      expect(design.moves, f.name).toEqual(copied)
+    }
+  })
+
+  for (const name of ['hand-block-then-repeater', 'hand-break-lamp-source', 'hand-order-lamp-first', 'hand-order-repeater-first', 'hand-repeater-ring', 'hand-repeater-then-block']) {
+    it(`${name} を道具で同じ順に組むと、編集の盤面が tick 0 の expect と同じで、開始すると毎 tick expect と一致し、tick が fixture の t と同じ`, async () => {
+      const f = readFixture(name)
+      const { design, tick0 } = await designByTools(f)
+      const expected = expectedRegion(f)
+      for (const e of f.expect.filter(e => e.tick === 0)) for (const c of e.changes) expected.set(cellKey(...onBoard(f, c.pos)), c.block)
+      expect(regionOf(tick0, f), '編集の盤面').toEqual(expected)
+      const player = await started(new Player({ engine: async () => engine }), design)
+      const want = expectedRegion(f)
+      for (let t = 0; t <= f.ticks; t++) {
+        if (t > 0) player.step()
+        for (const e of f.expect.filter(e => e.tick === t)) for (const c of e.changes) want.set(cellKey(...onBoard(f, c.pos)), c.block)
+        const s = player.getSnapshot()
+        expect(s.tick, `t=${t}`).toBe(t)
+        expect(s.status, `t=${t}`).toBe(0)
+        expect(regionOf(s.board as Board, f), `t=${t}`).toEqual(want)
+      }
+      player.stop()
+    })
+  }
 
   // ── 要約の比べと、重い手順の開始の前に譲る (#71) ──
 
