@@ -174,7 +174,7 @@ pub fn on_remove<R: Rules>(lv: &mut Level<R>, pos: Pos, old: StateId, moved: boo
 }
 
 /// 形状更新 (V07 §4.15。RepeaterBlock.updateShape)。`dir` は自分から、変わった隣へ向かう向き。`other` は運ばれた
-/// 隣の状態 (積んだ時点の物。V04 §5.5)。
+/// 隣の状態 (書いた側が渡した値。積む時にも走る時にも読み直さない。V04 §5.5)。
 ///
 /// - 下から届き、真下が足場にならなければ、空気を返す (骨格が壊す)。
 /// - facing の軸の 2 方向なら、変えない。
@@ -183,9 +183,9 @@ pub fn on_remove<R: Rules>(lv: &mut Level<R>, pos: Pos, old: StateId, moved: boo
 /// locked が変わった状態は、骨格が形状更新のフラグのまま書く (NC は出ない)。その書き込みの中の設置フックから、
 /// 前方更新が出る (§4.12)。
 ///
-/// UNVERIFIED: 下の腕で見るのが、運ばれた状態か世界の今の真下かは、V07 §4.15 に無い。判定の名前 (DiodeBlock.canSurviveOn) が
-/// 真下の状態を受ける物で、ダストの下の腕 (V06 §4.6 の canSurviveOn) が運ばれた状態を見ることから、運ばれた状態とした。
-/// 2 つが食い違うのは、積んだ更新が走る前に真下がまた書き換わった時だけで、今の素子には起こせない。
+/// 下の腕が見るのは、形状更新が運んだ状態で、世界の今の真下は読み直さない (V07 §4.15 の「下の行が見るのは、形状更新が
+/// 運んだ状態である」。DiodeBlock.canSurviveOn に、運ばれた座標と状態をそのまま渡す)。ダストの下の腕 (V06 §4.6) と同じで、
+/// NC の側 ([`crate::survives_neighbor_update`]。世界の今の真下を読む) とは、読む物が違う。
 pub fn update_shape<R: Rules>(
     lv: &Level<R>,
     pos: Pos,
@@ -216,10 +216,10 @@ pub fn use_block<R: Rules>(lv: &mut Level<R>, pos: Pos, state: StateId) -> bool 
 /// - facing: 要求のまま使う。実機は、プレイヤーの水平の向きの逆にする (手順 1)。この入力は、呼び手から受ける。
 /// - locked: 要求から読まず、置く前の世界の側面を読んで決める。
 /// - powered: 要求によらず偽。入力があっても、点くのは置いた後の予約 ([`set_placed_by`]) である。
-/// - delay: 要求によらず 1。V07 §4.13 は、置く時の delay を書いていない (手順 1 が書くのは上の 3 つ)。既定の 1 (V07 §3.1) の
-///   ままとした。成分 (状態の指定) を付けたアイテムの別の書き込み (V04 §4.13 の手順 9) は持たない。
-///
-/// UNVERIFIED: 置く時の delay が既定の 1 のままかは、メモに無い (上の delay の行)。
+/// - delay: 要求によらず 1。置く状態は、既定の状態の facing と locked だけを差し替えた物で、delay はいつも既定の 1 である
+///   (V07 §4.13 の手順 1。コンパレーターの mode も、同じ理由で既定の compare のまま)。
+/// - 成分 (状態の指定) を付けたアイテムの別の書き込み (V04 §4.13 の手順 9) は持たない。ふつうのアイテムは成分を持たない
+///   (V07 §4.13)。
 ///
 /// 足場は見ない。置く手順が、返した状態を [`crate::can_survive`] に掛ける。
 pub fn placement_state<R: Rules>(lv: &Level<R>, pos: Pos, requested: StateId) -> StateId {
@@ -1000,7 +1000,7 @@ mod tests {
     }
 
     // 置いた時の状態 (V07 §4.13 の手順 1): facing は要求のまま。locked は置く前の側面から。powered は偽。
-    // delay は 1 のまま (仮置き。placement_state の注)。
+    // delay はいつも既定の 1 (同じ手順 1)。
     #[test]
     fn placement_state_reads_only_the_facing() {
         for name in ["north", "south", "west", "east"] {

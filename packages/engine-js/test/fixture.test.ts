@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -53,6 +54,27 @@ const SOURCE_ROWS: [name: string, queued: boolean][] = (() => {
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
 })()
 const LISTED = SOURCE_ROWS.map(([name]) => name)
+
+/** git の blob の名前の先頭 7 桁 (`git hash-object` と同じ。`sha1("blob <バイト数>\0" + バイト)`)。字は生のバイトのまま読む */
+function blobOf(bytes: Uint8Array): string {
+  return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex').slice(0, 7)
+}
+
+/**
+ * SOURCES.md の表の行の、fixture の名前 (`.json` を除く) と「写した時の元の blob」の列。列は見出しの字で探す
+ * (表の右に列が足されても読める)。見出しの行は、1 列目が「ファイル」の行
+ */
+function sourceRows(text: string): { name: string; blob: string }[] {
+  const cells = (line: string) => line.replace(/^\| /, '').replace(/ \|$/, '').split(' | ')
+  const lines = text.split('\n').filter(line => line.startsWith('| '))
+  const head = lines.find(line => cells(line)[0] === 'ファイル')
+  const col = head === undefined ? -1 : cells(head).indexOf('写した時の元の blob')
+  if (col < 0) throw new Error('SOURCES.md の表に「写した時の元の blob」の見出しが無い')
+  return lines
+    .map(cells)
+    .filter(row => row[0].endsWith('.json'))
+    .map(row => ({ name: row[0].slice(0, -'.json'.length), blob: row[col] }))
+}
 
 /** lamp-off-delay の期待から t14 の消灯を抜いた JSON。合わない写しで、t14 から最後までランプの 1 マスが合わない (ファイルには触れない) */
 function withoutT14(): string {
@@ -149,6 +171,38 @@ describe('fixture を wasm で回す', () => {
       const json = JSON.parse(fixture(name))
       expect(['queue', 'orderTotal'].map(key => key in json), `${name}: SOURCES.md の予約の列と、queue・orderTotal の有無`).toEqual([queued, queued])
     }
+  })
+
+  // SOURCES.md の blob の列と name の見張り (#70・#21 の行)。写しの字 (盤面を変えない手も) が、表に書いた元の blob と同じで、JSON の name が
+  // ファイルの名前と同じことを見る。blob は生のバイトから作る (CRLF を LF に直してから比べると、CRLF のまま commit した写しを通す。
+  // 取り出しの行末は .gitattributes で LF に固定している)。
+  it('SOURCES.md の表の blob の列がファイルの blob と同じで、JSON の name がファイルの名前と同じ', () => {
+    const rows = sourceRows(readFileSync(join(fixtureDir, 'SOURCES.md'), 'utf-8'))
+    expect(rows.map(r => r.name).sort()).toEqual(LISTED)
+    for (const { name, blob } of rows) {
+      const bytes = readFileSync(join(fixtureDir, `${name}.json`))
+      expect(blobOf(bytes), `${name}: 表の blob の列とファイルの blob`).toBe(blob)
+      expect((JSON.parse(bytes.toString('utf-8')) as { name: unknown }).name, `${name}: JSON の name`).toBe(name)
+    }
+  })
+
+  it('blob は git hash-object と同じ形で、生のバイトから作る。表の blob の列は見出しで探す', () => {
+    // git hash-object の値 (空のファイルと「hello」と改行)。CRLF の字は別の blob になる
+    expect(blobOf(new Uint8Array())).toBe('e69de29')
+    expect(blobOf(Buffer.from('hello\n'))).toBe('ce01362')
+    expect(blobOf(Buffer.from('hello\r\n'))).not.toBe('ce01362')
+    const table = [
+      '| ファイル | 写した時の元の blob | 予約の列 | 見ている所 |',
+      '|---|---|---|---|',
+      '| a.json | 1234567 | あり | 右に列が足されても読む |',
+      '| b.json | 89abcde | なし | 2 行目 |',
+      '| c.md | 0000000 | なし | .json でない行は読まない |',
+    ].join('\n')
+    expect(sourceRows(table)).toEqual([
+      { name: 'a', blob: '1234567' },
+      { name: 'b', blob: '89abcde' },
+    ])
+    expect(() => sourceRows('| ファイル | blob |\n|---|---|\n| a.json | 1234567 |')).toThrow('見出しが無い')
   })
 
   // lever-wire-lamp: レバー → ダスト 3 本 → ランプ。t2 に入れると、同じ tick にダストが 15・14・13 になり、ランプが点く。
