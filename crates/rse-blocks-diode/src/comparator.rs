@@ -874,6 +874,13 @@ mod tests {
         put(&mut lv, EAST, dust(10));
         place(&mut lv);
         assert_eq!(lv.sub_tick(), 0);
+        // 側面に、こちらを向いて点いたリピーターがあっても止まらない (リピーターのロックのようには見ない)。
+        // 入力 15 = 側面 15 で、置いた物は比較なので積む。
+        let mut lv = floored();
+        put(&mut lv, BACK, lever(true));
+        put(&mut lv, EAST, parse("repeater[facing=east,powered=true]"));
+        place(&mut lv);
+        assert_eq!(queue(&lv), [(P, 1, Normal)]);
     }
 
     // 置いた後のフックは、その位置の今の種類を確かめない (V07 §4.13 の手順 4)。置いた物が連鎖で別の物に替わっていても、
