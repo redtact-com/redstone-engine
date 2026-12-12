@@ -879,6 +879,7 @@ mod tests {
         let mut lv = floored();
         put(&mut lv, BACK, lever(true));
         put(&mut lv, EAST, parse("repeater[facing=east,powered=true]"));
+        put(&mut lv, EAST.offset(Dir::East), lever(true));
         place(&mut lv);
         assert_eq!(queue(&lv), [(P, 1, Normal)]);
     }
