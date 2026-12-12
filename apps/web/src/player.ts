@@ -5,7 +5,11 @@
  *   (design.ts の `buildWorld`)。編集の世界で溜まった予約と予約順は、入れ直しで同じ物が出来る (設計図を settled で読む道は無い)。
  *   引けない名前の手は一覧を出して断り (PR #2 の「19 §11 の扱い」の 5)、盤面の鍵の崩れと範囲の外も断る。
  *   入れ直した盤面が設計図と違った時は、入れ直した世界で始め (開始の定義がそれなので)、状態の行と `onDiffers` で知らせる
- *   (編集の流れが、手の列から設計図を作り直す。だから知らせは 1 回だけになる)。
+ *   (編集の流れが、手の列から設計図を作り直す。だから知らせは 1 回だけになる)。盤面が同じで、状態の要約だけが違った時も
+ *   (設計図が要約を持つ時。#71)、入れ直した世界で始め、状態の行と `onDiffers` で知らせる。要約の文は盤面が同じ時だけ出す
+ *   (要約は空気でないマスを全部含むので、盤面が違えば要約も違う)。
+ *   手順で変化したマスの和が `YIELD_AT_CHANGES` を超える重い手順は、phase を rebuilding にして状態の行に出し、1 フレーム譲ってから
+ *   入れ直す (#71。入れ直しは同期で、上限の手前では数秒かかる)。軽い手順は今のまま、同じタスクの中で始める
  *   エンジンの準備の前に押されたら、準備を待ってから始める (19 §6.3)。待つ間に「編集に戻る」を押せば取り消す
  * - 動かす世界は編集の世界と別にする。編集に戻ると、timer を止めて動かす世界を dispose する。動かした後の盤面は残さない
  *   (19 §6.3・20 §1.3・§4.3)
@@ -27,8 +31,11 @@ import { applyChanges, cellKey, cellsToLoad, delayOf, type Board, type CellChang
 import { readChanges, statusMessage } from './bridge'
 import { UnknownStatesError, buildWorld, differsLabel, type CellDiff, type Design } from './design'
 
-/** idle は編集の間。starting は準備を待って始める間。paused と playing は動かす世界がある間 */
-export type PlayerPhase = 'idle' | 'starting' | 'paused' | 'playing'
+/**
+ * idle は編集の間。starting は準備を待って始める間。rebuilding は、準備のできた重い手順を入れ直す前に 1 フレーム譲る間 (#71)。
+ * paused と playing は動かす世界がある間
+ */
+export type PlayerPhase = 'idle' | 'starting' | 'rebuilding' | 'paused' | 'playing'
 
 /** 記録した入力 (20 §5.3 の入力の列) */
 export interface PlayerInput {
@@ -55,6 +62,27 @@ export interface PlayerSnapshot {
 export interface Timers {
   setInterval(handler: () => void, ms: number): unknown
   clearInterval(id: unknown): void
+  /** 1 フレーム譲る (重い手順の開始の前。省けば `nextFrame`) */
+  nextFrame?(): Promise<void>
+}
+
+/** 開始の前に 1 フレーム譲る、手順で変化したマスの和 (これを超える時だけ。#71。手元の最悪で約 0.5 秒・CPU 4 倍で約 2 秒の入れ直し) */
+export const YIELD_AT_CHANGES = 20_000
+
+/**
+ * 既定の譲り方: 裏のタブ (`document.hidden`) では譲らない (requestAnimationFrame が呼ばれず、描く物も無い)。
+ * requestAnimationFrame があれば、その後の setTimeout 0 (描いた後) まで待つ。無ければ (Node) setTimeout 0 だけ
+ */
+export function nextFrame(): Promise<void> {
+  const doc = (globalThis as { document?: { hidden?: boolean } }).document
+  if (doc?.hidden === true) return Promise.resolve()
+  return new Promise(resolve => {
+    const later = () => {
+      globalThis.setTimeout(resolve, 0)
+    }
+    if (typeof globalThis.requestAnimationFrame === 'function') globalThis.requestAnimationFrame(later)
+    else later()
+  })
 }
 
 export interface PlayerOptions {
@@ -64,7 +92,9 @@ export interface PlayerOptions {
   readonly onChanges?: (changes: readonly CellChange[]) => void
   /** trap を受けた (Engine ごと読み直す時) */
   readonly onTrap?: (error: EngineStoppedError) => void
-  /** 開始で入れ直した盤面が、設計図と違った (編集の流れが、手の列から設計図を作り直す) */
+  /**
+   * 開始で入れ直した盤面か要約が、設計図と違った (編集の流れが、手の列から設計図を作り直す)。要約だけが違った時の `differs` は空
+   */
   readonly onDiffers?: (differs: readonly CellDiff[]) => void
   /** 連続の間隔 (既定 100 ms) */
   readonly intervalMs?: number
@@ -132,6 +162,11 @@ export class Player {
       return false
     }
     if (generation !== this.#generation) return false
+    if ((design.changeCount ?? 0) > YIELD_AT_CHANGES) {
+      this.#set({ ...IDLE, phase: 'rebuilding', message: `手順 ${design.moves.length.toLocaleString('en-US')} 手を新しい世界へ入れ直している` })
+      await (this.#timers.nextFrame?.() ?? nextFrame())
+      if (generation !== this.#generation) return false
+    }
 
     try {
       const built = buildWorld(engine, design)
@@ -141,13 +176,14 @@ export class Player {
       this.#world = built.world
       this.#options.onChanges?.(cellsToLoad(opened))
       const tick = built.world.gameTime()
-      const differs = built.differs.length > 0 ? `。手順を入れ直した盤面が、${differsLabel(built.differs)}。入れ直した盤面で始めた` : ''
+      const differs = built.differs.length > 0 ? `。手順を入れ直した盤面が、${differsLabel(built.differs)}。入れ直した盤面で始めた`
+        : built.summaryDiffers ? '。手順を入れ直した世界が、編集の世界と予約などで違った (盤面は同じ)。入れ直した世界で始めた' : ''
       this.#set({
         phase: 'paused', tick, opened, board: opened, status: built.status, inputs: [],
         message: built.status !== 0 ? `読み込みで状態コード: ${statusMessage(built.status)}${differs}`
           : `開始した (tick ${tick})。レバー・ボタン・リピーターを押す・+1 tick・連続${differs}`,
       })
-      if (built.differs.length > 0) this.#options.onDiffers?.(built.differs)
+      if (built.differs.length > 0 || built.summaryDiffers) this.#options.onDiffers?.(built.differs)
       return true
     } catch (e) {
       if (e instanceof UnknownStatesError) {
@@ -208,10 +244,12 @@ export class Player {
     }
   }
 
-  /** 開始の準備を待つ間に盤面を押された: 受けずに、理由を状態の行に出す */
+  /** 開始の準備を待つ間と、重い手順を入れ直す前に譲る間に盤面を押された: 受けずに、理由を状態の行に出す */
   notifyBusy(): void {
     if (this.#snapshot.phase === 'starting') {
       this.#set({ message: 'エンジンの準備を待って始めるところなので、盤面は受けない (取り消すには「編集に戻る」)' })
+    } else if (this.#snapshot.phase === 'rebuilding') {
+      this.#set({ message: '手順を新しい世界へ入れ直しているので、盤面は受けない' })
     }
   }
 

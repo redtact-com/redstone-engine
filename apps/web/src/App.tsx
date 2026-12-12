@@ -14,6 +14,7 @@
  * - 編集で、置いてあるリピーターを同じ道具・同じ向きで押すと、遅延が回る (#28 の決め事 4)。1 回の押しで回すのは押し始めのマスの
  *   1 回だけで、押し始めかは描く側 (`onBlockClick` の `start`) が知らせる。ここでは見分けない (editor.ts が使う)
  * - 開始が準備を待つ間 (starting) も「編集に戻る」を出し、待っている開始を取り消せる。盤面を押されたら理由を状態の行に出す
+ * - 重い手順を入れ直す前に譲る間 (rebuilding。#71) は、開始のボタンを押せない「入れ直している」にするだけ (棚の形は替えない)
  * - ボタンと tick の表示に data-testid、エンジンの準備と状態コードに data 属性を付ける (7 本目の e2e が使う)
  * - 棚 (編集の間の、道具・向き・開始の行) は折り返さない 1 行 (#50)。道具や向きを替えても、棚の高さも canvas の場所も変わらない。
  *   道具だけを横に動く箱に入れ、向きの場所 (いつも 92 px 以上) と開始の組は右に固定する。行の高さは字の大きさの比で決め、
@@ -126,7 +127,7 @@ export function App({ editor, player, viewRef }: AppProps) {
         if (button === 'left') player.use(x, y, z)
         return
       }
-      if (pl.phase === 'starting') player.notifyBusy()
+      if (pl.phase === 'starting' || pl.phase === 'rebuilding') player.notifyBusy()
       else if (button === 'right') editor.edit('eraser', x, y, z)
       else editor.edit(tool, x, y, z, orientation, start)
     },
@@ -279,8 +280,14 @@ export function App({ editor, player, viewRef }: AppProps) {
                 // 待っている開始を取り消す (player.stop)
                 <button data-testid="btn-edit" onClick={() => player.stop()}>編集に戻る</button>
               )}
-              <button data-testid="btn-start" onClick={onStart} disabled={pl.phase === 'starting'} style={ellipsis}>
-                {pl.phase === 'starting' ? '準備を待っている' : '開始'}
+              {/* 重い手順を入れ直す前に譲る間 (rebuilding) は、押せない「入れ直している」にするだけ。編集に戻るは出さず、棚の形も替えない (#71) */}
+              <button
+                data-testid="btn-start"
+                onClick={onStart}
+                disabled={pl.phase === 'starting' || pl.phase === 'rebuilding'}
+                style={ellipsis}
+              >
+                {pl.phase === 'starting' ? '準備を待っている' : pl.phase === 'rebuilding' ? '入れ直している' : '開始'}
               </button>
             </div>
           </>

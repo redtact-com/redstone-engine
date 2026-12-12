@@ -5,7 +5,7 @@ import { GENERATED_DIR, loadEngineFromFiles } from '@redstone-engine/engine-js/n
 import { applyChanges, cellKey, createBoard, type Board, type CellChange } from '@redstone-engine/board'
 import { readChanges } from './bridge'
 import { requestOf } from '../../../packages/engine-js/test/fixture'
-import { ChangesUnreadError, MAX_MOVES, UnknownStatesError, applyMove, buildWorld, diffBoards, differsLabel, moveLabel, type Design, type Move } from './design'
+import { ChangesUnreadError, MAX_CHANGES, MAX_MOVES, UnknownStatesError, applyMove, buildWorld, diffBoards, differsLabel, moveLabel, type Design, type Move } from './design'
 
 /**
  * 設計図 (design.ts) の試験。エンジンは本物の wasm。`buildWorld` を直に呼び、「同じ手を、別の世界へ 1 手ずつ直に入れた物」と比べる
@@ -343,8 +343,10 @@ describe('設計図 (design.ts)', () => {
     expect(count.active).toBeGreaterThan(30)
   })
 
-  // D8。時間は測って出すだけで、合否にしない (CI の機械で揺れる)。合否は、入れ直した盤面と、その後の 64 tick
-  it('2,000 手の列 3 通り (乱数・ダストで全部埋めて全部消す・ダスト 256 マスの真ん中を壊して置く) を入れ直して、盤面とその後の 64 tick が同じ', { timeout: 120_000 }, () => {
+  // D8。時間は測って出すだけで、合否にしない (CI の機械で揺れる)。合否は、入れ直した盤面と、その後の 64 tick。
+  // 3 列は 20,000 手 (手の数の上限) まで伸ばしても、変化したマスの和が上限に届かない (#71)。RB の列は、編集で作れる畳まれない列
+  // (ダスト 254 + 入力がダストの隅のリピーターの盤面の真ん中で RB を置いて壊す) を、和の上限まで入れる
+  it('2,000 手の列 3 通り (乱数・ダストで全部埋めて全部消す・ダスト 256 マスの真ん中を壊して置く) と、和の上限まで入れた RB の列を入れ直して、盤面とその後の 64 tick が同じ。3 列は 20,000 手で和が上限に届かない', { timeout: 120_000 }, () => {
     const N = 2000
     const below = lcg(0x2000)
     const fill: Move[] = []
@@ -366,12 +368,14 @@ describe('設計図 (design.ts)', () => {
       const { world, board: floor } = floored()
       let board = floor
       const moves: Move[] = []
+      let total = 0
       const t0 = performance.now()
       while (moves.length < N) {
         const m = next()
         const changes = direct(world, m)
         if (changes.length === 0) continue
         moves.push(m)
+        total += changes.length
         board = applyChanges(board, changes)
       }
       const edited = performance.now() - t0
@@ -387,14 +391,93 @@ describe('設計図 (design.ts)', () => {
       times.sort((a, b) => a - b)
       const built = buildWorld(engine, design)
       expectSameTicks(world, built.world, 64, name)
+      built.world.dispose()
+      // 20,000 手まで伸ばしても、変化したマスの和は上限に届かない (手の数の上限が先に効く)
+      let moved = moves.length
+      for (let i = 0; i < 20 * MAX_MOVES && moved < MAX_MOVES; i++) {
+        const changes = direct(world, next())
+        if (changes.length === 0) continue
+        moved++
+        total += changes.length
+      }
+      expect(moved, name).toBe(MAX_MOVES)
+      expect(total, name).toBeLessThan(MAX_CHANGES)
+      world.dispose()
+      const ms = (v: number) => v.toFixed(1)
+      lines.push(`${name}: ${N} 手の入れ直し 中央 ${ms(times[4])} ms (最小 ${ms(times[0])}・最大 ${ms(times[8])})。編集の間のエンジンの時間 ${ms(edited)} ms。${MAX_MOVES} 手の変化したマスの和 ${total}`)
+    }
+    // RB の列: 畳まれない形で、変化したマスの和の上限まで
+    {
+      const { world, board: floor } = floored()
+      let board = floor
+      const moves: Move[] = []
+      let total = 0
+      const enter = (m: Move) => {
+        const changes = direct(world, m)
+        expect(changes.length, moveLabel(m)).toBeGreaterThan(0)
+        moves.push(m)
+        total += changes.length
+        board = applyChanges(board, changes)
+      }
+      for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) if (!(x === 8 && z === 8) && !(x === 0 && z === 0)) enter(place(x, z, DUST))
+      enter(place(0, 0, REPEATER('east')))
+      const t0 = performance.now()
+      for (let i = 0; i < 2_000 && total < MAX_CHANGES; i++) enter(i % 2 === 0 ? place(8, 8, 'redstone_block') : brk(8, 8))
+      const edited = performance.now() - t0
+      expect(total).toBeGreaterThanOrEqual(MAX_CHANGES)
+      const design: Design = { board, moves }
+      const times: number[] = []
+      for (let i = 0; i < 3; i++) {
+        const t = performance.now()
+        const b = buildWorld(engine, design)
+        times.push(performance.now() - t)
+        expect(b.differs).toEqual([])
+        expect(b.changeCounts.reduce((a, c) => a + c, 0)).toBe(total)
+        b.world.dispose()
+      }
+      times.sort((a, b) => a - b)
+      const built = buildWorld(engine, design)
+      expectSameTicks(world, built.world, 64, 'RB の列')
       world.dispose()
       built.world.dispose()
       const ms = (v: number) => v.toFixed(1)
-      lines.push(`${name}: ${N} 手の入れ直し 中央 ${ms(times[4])} ms (最小 ${ms(times[0])}・最大 ${ms(times[8])})。編集の間のエンジンの時間 ${ms(edited)} ms`)
+      lines.push(`RB の列 (ダスト 254 + 隅のリピーター。${moves.length} 手・和 ${total}): 入れ直し 中央 ${ms(times[1])} ms (最小 ${ms(times[0])}・最大 ${ms(times[2])})。編集の間のエンジンの時間 ${ms(edited)} ms`)
     }
     // 数は PR の本文に書く (`npm test -- --reporter=default apps/web/src/design.test.ts` で出る)
     console.log(`[design.test D8] ${lines.join('\n[design.test D8] ')}`)
     expect(MAX_MOVES).toBe(20_000)
+    expect(MAX_CHANGES).toBe(100_000)
+  })
+
+  // D9・D10
+  it('要約の比べ: 設計図の要約が入れ直した世界と同じなら summaryDiffers は偽。盤面が同じで要約だけ違う列 (リピーターの入力側に RB を置いて消した列から、RB を置く手を抜く) は真で、盤面の differs は空で、投げずに世界を返す。要約が null か無ければ比べない。手ごとの変化の数を返す', () => {
+    const moves = [place(5, 5, REPEATER('west')), place(4, 5, 'redstone_block'), brk(4, 5)]
+    const { world, design } = directDesign(moves)
+    // 手ごとの変化の数を、別の世界へ 1 手ずつ直に入れて数える
+    const { world: counting } = floored()
+    const counts = design.moves.map(m => direct(counting, m).length)
+    counting.dispose()
+    const summary = world.stateSummary()
+    world.dispose()
+    const same = buildWorld(engine, { ...design, summary })
+    expect(same.summaryDiffers).toBe(false)
+    expect(same.summary).toBe(summary)
+    expect(same.changeCounts).toEqual(counts)
+    same.world.dispose()
+    // RB を置く手を抜く: 盤面は同じ (リピーターだけ) だが、予約が無く、予約順のカウンターも違う
+    const missing: Design = { board: design.board, moves: [moves[0], moves[2]], summary }
+    const diff = buildWorld(engine, missing)
+    expect(diff.differs).toEqual([])
+    expect(diff.summaryDiffers).toBe(true)
+    expect(diff.summary).not.toBe(summary)
+    expect(diff.world.disposed).toBe(false)
+    expect(diff.world.step(1)).toBe(0)
+    diff.world.dispose()
+    for (const quiet of [{ ...missing, summary: null }, { board: missing.board, moves: missing.moves }]) {
+      const b = buildWorld(engine, quiet)
+      expect(b.summaryDiffers).toBe(false)
+      b.world.dispose()
+    }
   })
 })
 
