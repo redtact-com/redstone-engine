@@ -13,8 +13,8 @@
 use crate::{can_survive, comparator, repeater};
 use rse_core::state::block;
 use rse_core::{
-    Behavior, BlockId, Config, Dir, Input, InputOutcome, InputSection, Level, Orientation,
-    Placement, Pos, Rules, StateId, TickPriority, UpdateFlags,
+    Behavior, BlockEntity, BlockId, Config, Dir, Input, InputOutcome, InputSection, Level,
+    Orientation, Placement, Pos, Rules, StateId, TickPriority, UpdateFlags,
 };
 use std::collections::BTreeMap;
 
@@ -246,6 +246,19 @@ pub fn repeater(delay: u8, locked: bool, powered: bool) -> StateId {
     ))
 }
 
+/// 北向きのコンパレーター。
+pub fn comparator(subtract: bool, powered: bool) -> StateId {
+    let mode = if subtract { "subtract" } else { "compare" };
+    parse(&format!(
+        "comparator[facing=north,mode={mode},powered={powered}]"
+    ))
+}
+
+/// 点のダスト。信号の口では 0 だが、ダイオードは power を状態から直に読む。
+pub fn dust(power: i32) -> StateId {
+    parse(&format!("redstone_wire[power={power}]"))
+}
+
 pub type World = Level<Bench>;
 
 /// 石の床 (y=0) を敷いた世界。x と z は -3 から 3 まで。
@@ -303,4 +316,23 @@ pub fn queue(lv: &World) -> Vec<(Pos, i64, TickPriority)> {
         .iter()
         .map(|t| (t.pos, t.trigger, t.priority))
         .collect()
+}
+
+/// 待っている予約の (位置, 種類)。キューの順。予約は種類を持ち、配送の時にその位置のブロックと照らす (V02 §4.6)。
+pub fn kinds(lv: &World) -> Vec<(Pos, BlockId)> {
+    lv.scheduled_ticks()
+        .iter()
+        .map(|t| (t.pos, t.kind))
+        .collect()
+}
+
+/// その位置の BE の値 (コンパレーターの保持値)。
+pub fn stored(lv: &World, pos: Pos) -> Option<i32> {
+    lv.block_entity(pos)
+        .map(|BlockEntity::Comparator { output }| *output)
+}
+
+/// その位置の BE に値を入れる (BE が無ければ落ちる)。
+pub fn store(lv: &mut World, pos: Pos, value: i32) {
+    *lv.block_entity_mut(pos).expect("BE が無い") = BlockEntity::Comparator { output: value };
 }
