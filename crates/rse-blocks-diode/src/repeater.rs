@@ -406,6 +406,29 @@ mod tests {
         ));
     }
 
+    // 側面のコンパレーターによるロック (V07 §4.3 の表の 2 行目): こちらを向いて点いていて、保持値が正の時だけ。
+    // 点いていても保持値が 0 ならロックしない (出力が 0。§5.6)。消えていれば、保持値が正でもロックしない。
+    #[test]
+    fn comparator_locks_a_repeater_only_with_a_stored_value() {
+        let state = repeater(1, false, false);
+        for (text, value, expect) in [
+            ("comparator[facing=east,powered=true]", 7, true),
+            ("comparator[facing=east,powered=true]", 1, true),
+            ("comparator[facing=east,powered=true]", 0, false),
+            ("comparator[facing=east,powered=false]", 7, false),
+            ("comparator[facing=north,powered=true]", 7, false),
+            ("comparator[facing=west,powered=true]", 7, false),
+        ] {
+            let mut lv = bench(state, true);
+            put(&mut lv, EAST, parse(text));
+            store(&mut lv, EAST, value);
+            assert_eq!(is_locked(&lv, P, state), expect, "{text} {value}");
+            // ロックされていれば、NC を受けても積まない。
+            poke(&mut lv);
+            assert_eq!(lv.sub_tick(), i64::from(!expect), "{text} {value}");
+        }
+    }
+
     // レッドストーンブロック (V08 §4.3.1): 後ろにあれば入力 15 で、置いた所でも 1 gt の予約を積む。石を 1 つ挟むと入力にならない
     // (強い信号が 0)。左右にあってもロックしない (V07 §4.3。限定しない読みなら 15 になる所)。
     #[test]
@@ -471,6 +494,8 @@ mod tests {
                         "{front:?} delay {n} powered {powered}"
                     );
                     assert_eq!(lv.get_state(P), repeater(n, false, powered));
+                    // 予約の種類はリピーター (予約は種類を持ち、配送の時にその位置のブロックと照らす)。
+                    assert_eq!(kinds(&lv), [(P, REPEATER)]);
                 }
             }
         }

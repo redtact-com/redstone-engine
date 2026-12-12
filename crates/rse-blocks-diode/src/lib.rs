@@ -1,4 +1,4 @@
-//! 素子の族: ダイオード (V07)。今あるのはリピーターで、コンパレーターは後の PR で足す。
+//! 素子の族: ダイオード (V07)。リピーターとコンパレーター。
 //!
 //! 骨格 (rse-core) の公開の関数だけを使う。ほかの族には依存しない。族の間のやり取りは、状態表で引く
 //! (docs/architecture.md §2)。値が要るダストの power (V07 §4.2) は、振る舞いの種類 (`Behavior::Wire`) と、状態表の
@@ -16,6 +16,7 @@
 //! | [`can_survive_on`]・[`can_survive`] | 足場 | V07 §3.3・§5.10 |
 //! | [`survives_neighbor_update`] | NC を受けた時の、種類と足場の確かめ | V07 §4.6 |
 //! | [`repeater`] | リピーター (予約・tick・ロック・置く・使う・形状更新・信号) | V07 §4 |
+//! | [`comparator`] | コンパレーター (出力値・点灯条件・予約・出力の決め直し・置く・使う・形状更新・信号) | V07 §4.4〜§4.15 |
 //!
 //! 向きの名前は V07 §2.1 のとおり。blockstate の facing は**入力の側** (後ろ) の向きで、出力はその逆に出る。
 #![cfg_attr(not(test), no_std)]
@@ -23,6 +24,7 @@
 // doctest には crate の forbid が効かないので、doctest にも付ける (docs/wasm-abi.md §5)。今は doctest が無い。
 #![doc(test(attr(forbid(unsafe_code))))]
 
+pub mod comparator;
 pub mod repeater;
 
 #[cfg(test)]
