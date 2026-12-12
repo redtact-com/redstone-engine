@@ -1011,18 +1011,22 @@ fn c6_metadata_and_status_codes() {
             .iter()
             .any(|m| m == "初めの盤面が違う")
     );
-    // 腕の無い素子 (コンパレーター) を置くと状態コードが立つ。F はその手が無い形 (エンジンは置かない)
+    // 格子の枠 (1 辺 256 セクション) の外に置くと状態コード (SAFETY) が立つ。F はその手が無い形 (エンジンは置かない)。
+    // 今の表に、行があって腕の無い素子は無いので、UNIMPLEMENTED では作れない
     let mut w: Value = serde_json::from_str(&plan).expect("手順");
-    // tick 0 の初めの手にし、窓の角 (床の上の空気) に置く
-    let corner = json!([p.from.x, 1, p.from.z]);
+    // tick 0 の初めの手にし、窓の角から x へ 5,000 マス離れた所 (枠は 4,096 マス) に置く
+    let far = json!([p.from.x + 5000, 1, p.from.z]);
     w["inputs"].as_array_mut().expect("inputs").insert(
         0,
-        json!({"tick": 0, "pos": corner, "action": "place", "block": "comparator[facing=north,mode=compare,powered=false]"}),
+        json!({"tick": 0, "pos": far, "action": "place", "block": "stone"}),
     );
     let plan2 = w.to_string();
     let f2 = fixture_from_engine(&plan2, &[]);
     let (_, lines) = verdict(&plan2, &f2);
-    assert!(lines.iter().any(|l| l.contains("状態コード")), "{lines:?}");
+    assert!(
+        lines.iter().any(|l| l.contains("状態コード SAFETY")),
+        "{lines:?}"
+    );
 }
 
 // C7: 対でない (F の use・break の並びが違う・F の place が手順に無い)。

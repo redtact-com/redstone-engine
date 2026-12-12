@@ -41,7 +41,9 @@ const TOOL_OF: Record<string, Tool> = {
  * repeater-locked-front-update を除いた 7 本)。
  * repeater-lock は、初めの盤面に入ったレバー・入ったリピーター・それでロックされたリピーターがあるので、道具では組めない。
  * repeater-locked-front-update も、初めの盤面に入ったレバー・点いたランプ・locked が真のリピーターがあるので、道具では組めない:
- * 編集で「使う」を入れるのはリピーターだけで、置いた時はいつも切 (V09 §4.1・V07 §4.13) だから、編集の世界はいつも全部切れである
+ * 編集で「使う」を入れるのはリピーターだけで、置いた時はいつも切 (V09 §4.1・V07 §4.13) だから、編集の世界はいつも全部切れである。
+ * 初めの盤面にコンパレーターがある物 (comparator-nc-own-tick・pulse-gen) も入れない: 棚にコンパレーターの道具が無い
+ * (コンパレーターの道具が入る時 (#45 の PR 18) に戻す)
  */
 const REPEATER_FIXTURES = [
   'dust-block-repeater', 'dust-line-powering', 'pulse-2gt-repeater-d2', 'repeater-chain-off', 'repeater-delay-1', 'repeater-delay-2',
@@ -210,8 +212,12 @@ describe('編集の流れ (editor.ts)', () => {
 
   it('道具で組む fixture は、リピーターのある fixture のうち、初めの盤面が全部切れの物の全部 (repeater-lock と repeater-locked-front-update だけが残る)', () => {
     const boardOf = (f: FixtureJson): Board => ({ bounds: createBoard().bounds, blocks: new Map(f.blocks.map(b => [cellKey(...b.pos), b.block])) })
-    const withRepeater = readdirSync(FIXTURES).filter(n => n.endsWith('.json')).map(n => readFixture(n.slice(0, -'.json'.length)))
+    let withRepeater = readdirSync(FIXTURES).filter(n => n.endsWith('.json')).map(n => readFixture(n.slice(0, -'.json'.length)))
       .filter(f => f.blocks.some(b => b.block.startsWith('repeater[')))
+    // 初めの盤面にコンパレーターがある物は、道具が無いので選ばない (コンパレーターの道具が入る時 (#45 の PR 18) に戻す)
+    const withComparator = withRepeater.filter(f => f.blocks.some(b => b.block.startsWith('comparator['))).map(f => f.name)
+    expect(withComparator).toEqual(['comparator-nc-own-tick', 'pulse-gen'])
+    withRepeater = withRepeater.filter(f => !withComparator.includes(f.name))
     expect(withRepeater).toHaveLength(21)
     expect(withRepeater.filter(f => isAllOff(boardOf(f))).map(f => f.name).sort()).toEqual([...REPEATER_FIXTURES].sort())
     expect(withRepeater.filter(f => !isAllOff(boardOf(f))).map(f => f.name)).toEqual(['repeater-lock', 'repeater-locked-front-update'])
