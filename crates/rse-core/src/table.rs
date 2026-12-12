@@ -203,7 +203,7 @@ pub const BLOCKS: [BlockDef; 10] = [
     // 信号源 (powered によらない。V07 §4.1・V05 §4.3)。当たり判定が薄い板なので非導体で、legacy solid も偽
     // (V05 §4.4.1・§4.7.2)。BE を持ち、出力値はそちらに入る (V07 §3.2)。アナログ出力は持たない (V14 §4.10 の表に無い)。
     // ダストは既定の規則で接続する (水平 4 面とも。V06 §4.1・V07 §4.16)。
-    // 振る舞いの腕はまだ無い (rse-engine の冒頭の注)。
+    // 振る舞いは rse-blocks-diode の comparator.rs (今の表に、行があって腕の無い種類は無い)。
     BlockDef {
         name: "comparator",
         props: &[

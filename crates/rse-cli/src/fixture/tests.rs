@@ -1950,3 +1950,118 @@ fn unplaceable_cell_is_reported_before_the_lit_comparator() {
     ];
     assert_eq!(loaded("1", SMALL, &last, &[]), unloadable("5, 1, 0"));
 }
+
+// ---- コンパレーターを置く手 (BE を作る手。native と wasm で同じ盤面・同じ文・同じ 16 桁) ----
+
+const CMP_OFF: &str = "comparator[facing=west,mode=compare,powered=false]";
+const CMP_ON: &str = "comparator[facing=west,mode=compare,powered=true]";
+const CMP_SUBTRACT: &str = "comparator[facing=west,mode=subtract,powered=false]";
+const CEILING_LEVER: &str = "lever[face=ceiling,facing=north,powered=false]";
+
+/// 石の床の (0, 1, 0) にレッドストーンブロックがある盤面で、tick 0 に (1, 1, 0) へ `record` を置く。2 tick 回す。
+/// 期待は、置いた所では消えていて、1 tick 後に点く。
+fn comparator_beside_rb(record: &str) -> String {
+    let floor = ["0,0,0", "0,0,1", "1,0,0", "1,0,1", "2,0,0", "2,0,1"].map(|p| (p, "stone"));
+    let cells: Vec<String> = floor
+        .iter()
+        .chain([&("0,1,0", "redstone_block")])
+        .map(|(pos, block)| format!(r#"{{"pos":[{pos}],"block":"{block}"}}"#))
+        .collect();
+    board(&[
+        ("TICKS", "2"),
+        ("BLOCKS", &list_of(&cells)),
+        ("INPUTS", &list_of(&[place(0, "1,1,0", record)])),
+        (
+            "EXPECT",
+            &list_of(&[
+                changes(0, &[("1,1,0", CMP_OFF)]),
+                changes(1, &[("1,1,0", CMP_ON)]),
+            ]),
+        ),
+    ])
+}
+
+/// 真下 (1, 0, 0) が天井付きのレバー (上の面が支えにならない) の所へ、コンパレーターを置く盤面。1 tick 回す。
+fn comparator_without_support() -> String {
+    let cells = [
+        ("0,0,0", "stone"),
+        ("1,0,0", CEILING_LEVER),
+        ("2,0,0", "stone"),
+        ("0,1,0", "redstone_block"),
+    ]
+    .map(|(pos, block)| format!(r#"{{"pos":[{pos}],"block":"{block}"}}"#));
+    board(&[
+        ("TICKS", "1"),
+        ("BLOCKS", &list_of(&cells)),
+        ("INPUTS", &list_of(&[place(0, "1,1,0", CMP_OFF)])),
+    ])
+}
+
+/// 回した報告の全文と、毎 tick の状態の要約 (16 桁)。
+fn text_and_summaries(json: &str) -> (String, Vec<String>) {
+    let mut summaries = Vec::new();
+    let report = Fixture::parse(json)
+        .unwrap()
+        .run_observed(|_, world| summaries.push(format!("{:016x}", world.state_summary())))
+        .unwrap();
+    (report.to_string(), summaries)
+}
+
+/// レッドストーンブロックの隣に置いた盤面の、tick 0〜2 の要約。wasm の側 (fixture.test.ts の CMP_PLACED) と同じ字。
+const CMP_PLACED: [&str; 3] = ["4aed81b0d83eed91", "deef34c8478d2dd6", "a5e5ce16a37544c2"];
+/// 支えの無い所へ置いた盤面の、tick 0〜1 の要約。wasm の側 (CMP_REFUSED) と同じ字。
+const CMP_REFUSED: [&str; 2] = ["b7d7691326013bdb", "3d30fe6f59ac38b3"];
+
+// 1. レッドストーンブロックの隣にコンパレーターを置く。置いた所では消えていて値 0 (BE が作られる)、1 tick 後に点く。
+// 2. 記録の値を変えた place (mode=subtract の記録・powered=true の記録) は、盤面が合っていても「記録と違う place」で落ちる
+//    (要求に残すのは face と facing だけで、置いた時の状態は facing だけを読む。世界は 1 と同じなので、要約も同じ)。
+// 3. 支えの無い所への place は、マスが変わらないで落ちる。BE も作られない。
+// wasm の実行器の対の試験 (packages/engine-js/test/fixture.test.ts) が、同じ盤面を、同じ文と同じ 16 桁で見る。
+#[test]
+fn placed_comparator_matches_the_record_and_the_summaries() {
+    let (text, summaries) = text_and_summaries(&comparator_beside_rb(CMP_OFF));
+    assert_eq!(text, "x: 一致 (tick 0〜2・36 マス)");
+    assert_eq!(summaries, CMP_PLACED);
+
+    for record in [CMP_SUBTRACT, CMP_ON] {
+        let (text, summaries) = text_and_summaries(&comparator_beside_rb(record));
+        assert_eq!(
+            text,
+            format!(
+                "x: 不一致 0 マス・状態コード 0 件・記録と違う place 1 件\n  tick 0 の place (1, 1, 0): 期待 {record} / 実際 {CMP_OFF}"
+            )
+        );
+        assert_eq!(summaries, CMP_PLACED, "{record}");
+    }
+
+    let (text, summaries) = text_and_summaries(&comparator_without_support());
+    assert_eq!(
+        text,
+        format!(
+            "x: 不一致 0 マス・状態コード 0 件・記録と違う place 1 件\n  tick 0 の place (1, 1, 0) (マスが変わらない): 期待 {CMP_OFF} / 実際 air"
+        )
+    );
+    assert_eq!(summaries, CMP_REFUSED);
+
+    // 要約の字: 置いた所では BE の値が 0 で予約が 1 件、1 tick 後は値 15 で予約なし。
+    let mut texts = Vec::new();
+    Fixture::parse(&comparator_beside_rb(CMP_OFF))
+        .unwrap()
+        .run_observed(|_, world| {
+            let mut text = String::new();
+            world.write_state_summary(&mut text).unwrap();
+            texts.push(text);
+        })
+        .unwrap();
+    assert!(texts[0].contains("be 1,1,0 comparator 0\n"), "{}", texts[0]);
+    assert!(
+        texts[1].contains("be 1,1,0 comparator 15\n"),
+        "{}",
+        texts[1]
+    );
+    assert!(
+        texts[2].contains("be 1,1,0 comparator 15\n"),
+        "{}",
+        texts[2]
+    );
+}

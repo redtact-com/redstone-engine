@@ -40,10 +40,12 @@ const TOOL_OF: Record<string, Tool> = {
  * リピーターのある fixture のうち、道具で組む物。fixture の置き場から、初めの盤面にリピーターがあり、全部切れの物を選ぶ
  * (名前を書き写さないので、fixture が増えれば、ここも増える。本数は下の試験が見る)。
  * 選ばれないのは repeater-lock と repeater-locked-front-update。初めの盤面に入ったレバー・入ったリピーター・点いたランプ・
- * locked が真のリピーターがあり、全部切れでないので、道具では組めない (editor.test.ts の注)
+ * locked が真のリピーターがあり、全部切れでないので、道具では組めない (editor.test.ts の注)。
+ * 初めの盤面にコンパレーターがある物も選ばない (棚にコンパレーターの道具が無い。コンパレーターの道具が入る時 (#45 の PR 18) に戻す)
  */
 const REPEATER_FIXTURES = readdirSync(FIXTURES).filter(n => n.endsWith('.json')).map(n => readFixture(n.slice(0, -'.json'.length)))
   .filter(f => f.blocks.some(b => b.block.startsWith('repeater[')))
+  .filter(f => !f.blocks.some(b => b.block.startsWith('comparator[')))
   .filter(f => isAllOff({ bounds: createBoard().bounds, blocks: new Map(f.blocks.map(b => [cellKey(...b.pos), b.block])) }))
   .map(f => f.name)
 
@@ -186,6 +188,8 @@ describe('再生器 (player.ts)', () => {
     expect(REPEATER_FIXTURES, hint).toHaveLength(19)
     expect(REPEATER_FIXTURES, hint).not.toContain('repeater-lock')
     expect(REPEATER_FIXTURES, hint).not.toContain('repeater-locked-front-update')
+    // リピーターとコンパレーターの両方がある 2 本は、道具が無いので外れる
+    for (const name of ['comparator-nc-own-tick', 'pulse-gen']) expect(REPEATER_FIXTURES, hint).not.toContain(name)
   })
 
   for (const name of ['lever-wire-lamp', 'lamp-off-delay', 'stone-button', ...REPEATER_FIXTURES]) {
