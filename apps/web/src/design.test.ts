@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { ABI_STATUS, ENGINE_STATUS, Engine, EngineError, EngineStoppedError, RustWorld, type RseExports } from '@redstone-engine/engine-js'
 import { GENERATED_DIR, loadEngineFromFiles } from '@redstone-engine/engine-js/node'
 import { applyChanges, cellKey, createBoard, type Board, type CellChange } from '@redstone-engine/board'
 import { readChanges } from './bridge'
+import { requestOf } from '../../../packages/engine-js/test/fixture'
 import { ChangesUnreadError, MAX_MOVES, UnknownStatesError, applyMove, buildWorld, diffBoards, differsLabel, moveLabel, type Design, type Move } from './design'
 
 /**
@@ -395,4 +396,128 @@ describe('設計図 (design.ts)', () => {
     console.log(`[design.test D8] ${lines.join('\n[design.test D8] ')}`)
     expect(MAX_MOVES).toBe(20_000)
   })
+})
+
+/** conformance/fixtures の fixture のうち、この試験が読む欄 */
+interface HandFixture {
+  name: string
+  ticks: number
+  region: { from: P3; to: P3 }
+  blocks: { pos: P3; block: string }[]
+  inputs: { tick: number; pos: P3; action: 'place' | 'break' | 'use'; block?: string }[]
+  expect: { tick: number; changes: { pos: P3; block: string }[] }[]
+}
+
+const FIXTURE_DIR = new URL('../../../conformance/fixtures/', import.meta.url)
+const readHand = (name: string) => JSON.parse(readFileSync(new URL(`${name}.json`, FIXTURE_DIR), 'utf-8')) as HandFixture
+/** redstone-sim の 26.3 のオラクルで撮った「同じ境界に手で組む」回路 (hand-*。conformance/fixtures/SOURCES.md) の名前 */
+const HANDS = readdirSync(FIXTURE_DIR)
+  .filter(n => n.startsWith('hand-') && n.endsWith('.json'))
+  .map(n => n.slice(0, -'.json'.length))
+  .sort()
+
+/**
+ * hand-* のうち、入力が全部 tick 0 の 6 本 (#70)。編集の世界 (同じ境界に手を順に入れた世界) は、この 6 本の tick 0 と同じ手で作れる。
+ * 外す 5 本 (hand-lamp-off-first-wins・hand-place-order-a・hand-place-order-b・hand-break-restore・hand-look-sneak) は、入力が
+ * tick 0 のほかにもある。`buildWorld` が入れるのは同じ境界 (tick 0) の手だけで、動き出した後の入力は編集の世界の外である。
+ * #45 の PR 14 も、この 6 本を道具で組んで比べる
+ */
+const HAND_TICK0 = [
+  'hand-block-then-repeater',
+  'hand-break-lamp-source',
+  'hand-order-lamp-first',
+  'hand-order-repeater-first',
+  'hand-repeater-ring',
+  'hand-repeater-then-block',
+]
+
+/** 状態の文字列の値 (並びは文字列のまま) */
+const propsOf = (state: string) =>
+  new Map((/\[(.*)\]$/.exec(state)?.[1] ?? '').split(',').filter(kv => kv !== '').map(kv => kv.split('=') as [string, string]))
+
+/**
+ * fixture の入力を、同じ順で手の列に写す。place の block は 26.3 で置いた直後の記録 (答え) なので、engine-js の実行器と同じ
+ * `requestOf` で、名前と face・facing だけを残し、残りを既定の値で埋めた全部の値の字にして渡す (design.ts の `Move` の注)
+ */
+function movesOf(f: HandFixture): Move[] {
+  return f.inputs.map(i =>
+    i.action === 'place' ? { kind: 'place', pos: i.pos, state: engine.states.name(requestOf(engine.resolve(i.block!), engine)) } : { kind: i.action, pos: i.pos },
+  )
+}
+
+/** 期待の盤面 (region の全マス。初めの盤面に、tick t までの expect を当てる) を t ごとに作る */
+function expectedBoards(f: HandFixture): Map<string, string>[] {
+  const air = engine.states.name(0)
+  const want = new Map<string, string>()
+  const [a, b] = [f.region.from, f.region.to]
+  for (let x = a[0]; x <= b[0]; x++) for (let y = a[1]; y <= b[1]; y++) for (let z = a[2]; z <= b[2]; z++) want.set(cellKey(x, y, z), air)
+  for (const { pos, block } of f.blocks) if (want.has(cellKey(...pos))) want.set(cellKey(...pos), block)
+  const out: Map<string, string>[] = []
+  for (let t = 0; t <= f.ticks; t++) {
+    for (const e of f.expect.filter(e => e.tick === t)) for (const c of e.changes) want.set(cellKey(...c.pos), c.block)
+    out.push(new Map(want))
+  }
+  return out
+}
+
+describe('26.3 の手で組む回路 (#70)', () => {
+  // 入力が全部 tick 0 の hand-* は、名指しの 6 本だけ (足した時に、黙ってこの試験から外れない)
+  it('hand-* のうち入力が全部 tick 0 の物は、名指しの 6 本と同じ。ほかの 5 本は tick 0 のほかにも入力がある', () => {
+    expect(HANDS).toHaveLength(11)
+    expect(HANDS.filter(n => readHand(n).inputs.every(i => i.tick === 0))).toEqual(HAND_TICK0)
+  })
+
+  // 手の列に写す place の字: requestOf で削った字は、既定の状態に、記録の face・facing だけを入れた物 (hand-* の place の全部)
+  it('hand-* の place 71 手: requestOf で削った字は、既定の状態に記録の face・facing だけを入れた物', () => {
+    const name = (record: string) => engine.states.name(requestOf(engine.resolve(record), engine))
+    const kept = (record: string) => {
+      const block = record.split('[')[0]
+      const props = propsOf(engine.states.name(engine.resolve(block)))
+      const from = propsOf(record)
+      for (const key of ['face', 'facing']) if (from.has(key)) props.set(key, from.get(key)!)
+      return props.size === 0 ? block : `${block}[${[...props].map(([k, v]) => `${k}=${v}`).join(',')}]`
+    }
+    const places = HANDS.flatMap(n => readHand(n).inputs.flatMap(i => (i.action === 'place' ? [i.block!] : [])))
+    expect(places).toHaveLength(71)
+    for (const record of places) expect(name(record), record).toBe(kept(record))
+    // 名指しの例: 点いた値と接続は既定へ戻り、プレイヤーの操作で決まる face・facing だけが残る
+    expect(name('redstone_wire[east=side,north=none,power=15,south=none,west=side]')).toBe(DUST)
+    expect(name('redstone_lamp[lit=true]')).toBe(LAMP)
+    expect(name('repeater[delay=3,facing=east,locked=true,powered=true]')).toBe(REPEATER('east'))
+    expect(name('lever[face=ceiling,facing=north,powered=true]')).toBe('lever[face=ceiling,facing=north,powered=false]')
+    expect(name('lever[face=wall,facing=south,powered=false]')).toBe('lever[face=wall,facing=south,powered=false]')
+    expect(name('redstone_block')).toBe('redstone_block')
+  })
+
+  // 編集の世界の決め直し (#48) の、コミットできる 26.3 の合否。設計図の盤面は、床 (16 × 16) に、fixture の tick 0 の盤面の y=1 のマスを
+  // 載せた物。buildWorld が手を入れ直した盤面がそれと 1 マスも違わず、その後は step のたびに変化の列で盤面を直し、region の全マスを
+  // expect と比べる (時計は fixture の t と同じ。tick 0 は buildWorld の直後)。fixture の床は 7 × 7 だが、region の中は同じで、
+  // 6 本とも region の端に素子が無いので外の床は効かない。設計図の盤面を settled で読む形に戻すと、6 本とも tick 0 は合い、予約が無いので
+  // 後で割れる (t1〜t4。PR #76 の本文)
+  for (const name of HAND_TICK0) {
+    it(`${name}: 手の列にして buildWorld で入れ直すと、tick 0 の盤面が 26.3 と同じで、その後の毎 tick も region の全マスが expect と同じ`, () => {
+      const f = readHand(name)
+      const want = expectedBoards(f)
+      const blocks = new Map(createBoard().blocks)
+      for (const [key, block] of want[0]) if (key.split(',')[1] === '1' && block !== engine.states.name(0)) blocks.set(key, block)
+      const built = buildWorld(engine, { board: { bounds: createBoard().bounds, blocks }, moves: movesOf(f) })
+      expect(built.differs).toEqual([])
+      expect(built.status).toBe(0)
+      expect(built.world.gameTime()).toBe(0)
+      let board = built.board
+      const wrong: string[] = []
+      for (let t = 0; t <= f.ticks; t++) {
+        if (t > 0) {
+          expect(built.world.step(1)).toBe(0)
+          board = applyChanges(board, readChanges(built.world, engine.states))
+        }
+        for (const [key, block] of want[t]) {
+          const got = board.blocks.get(key) ?? engine.states.name(0)
+          if (got !== block) wrong.push(`t${t} (${key}): 期待 ${block} / 実際 ${got}`)
+        }
+      }
+      built.world.dispose()
+      expect(wrong).toEqual([])
+    })
+  }
 })

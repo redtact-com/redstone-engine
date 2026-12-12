@@ -39,10 +39,13 @@ pub fn placement_state<R: Rules>(lv: &Level<R>, pos: Pos) -> StateId {
 ///
 /// 同じ位置・同じ種類の予約は 1 件しか入らないので、4gt は「予約が無い状態で、点灯中かつ無受電の NC を
 /// 受けた最初の時刻」から数える。窓の中で入力が戻ってまた切れても延びない (V11 §5.1)。
-/// UNVERIFIED(V11-§5.1): 先勝ち (窓の中の 2 回目の立ち下がりの予約は捨てられ、初めの予約の時刻に消える) は、読みどおりにした
-/// (V11 §4.1 の「予約の重複」も同じ所。プローブ P1。台帳は conformance/pending-probes.json)。
+/// 26.3 も先勝ち (窓の中の 2 回目の立ち下がりの予約は捨てられ、初めの予約の時刻に消える。V11 §4.1 の「予約の重複」も同じ所)。
+/// 消灯の tick に受電していれば消えず、次の立ち下がりから改めて 4gt (プローブ P1 の答え。台帳 conformance/pending-probes.json の
+/// V11-§5.1)。
 ///
 /// [実機 fixture lamp-off-delay: t10 にレバーを戻す → t14 に lit=false]
+/// [実機 fixture hand-lamp-off-first-wins: t2 に隣のレッドストーンブロックを壊す → t3 に置き直す → t5 に壊す → t6 に lit=false
+///  (後勝ちなら t9)。t8 に置いて点く。t10 に壊して t11 に置く → t14 も点いたまま。t16 に壊す → t20 に lit=false]
 pub fn neighbor_changed<R: Rules>(lv: &mut Level<R>, pos: Pos, state: StateId) {
     let lit = is_lit(state);
     let powered = lv.has_neighbor_signal(pos);
