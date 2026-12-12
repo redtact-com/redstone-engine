@@ -28,7 +28,7 @@ const encoder = new TextEncoder()
  *
  * - 呼ぶたびに epoch を進める。変化の窓は、作った時の epoch と比べて古さを見る。
  * - wasm の中で trap (WebAssembly.RuntimeError) が起きたら止まった状態にし、以後は wasm を呼ばずに
- *   EngineStoppedError を投げる。trap の後は中の表の借用が戻らず、どの関数も trap し続けるため。
+ *   EngineStoppedError を投げる。trap の後は中の表の借用が戻らず、rse_abi_version のほかの関数は trap し続けるため。
  */
 export class Core {
   readonly #raw: RseExports

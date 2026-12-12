@@ -1415,7 +1415,7 @@ fn abi_matches_the_engine_with_place_and_break() {
                     Behavior::Button => placed_buttons += 1,
                     Behavior::Repeater => {
                         placed_repeaters += 1;
-                        // facing は要求のまま。delay は 1 (メモに無い仮置き)・powered は偽。locked は側面で決まる (V07 §4.13)。
+                        // facing は要求のまま。delay はいつも既定の 1・powered は偽。locked は側面で決まる (V07 §4.13 の手順 1)。
                         let asked = StateId(arg as u16).to_string();
                         let facing = asked.split(',').find(|p| p.starts_with("facing=")).unwrap();
                         let text = after.to_string();

@@ -107,7 +107,7 @@ impl Rules for Engine {
         // - ダストの下 (支えの判定): 運ばれた状態で判定し、世界の今の真下は読まない (V06 §4.6)。
         // - ダストの水平と上: 自分で周りを読むので、運ばれた状態は判定に使わない (V06 §4.6・§4.7)。
         // - レバーとボタン: 運ばれた状態は使わず、世界の今の支えを読む (V09 §4.1)。
-        // - リピーターの下 (足場の判定): 運ばれた状態で判定する (メモに無い仮置き。repeater の update_shape の注)。
+        // - リピーターの下 (足場の判定): 運ばれた状態で判定し、世界の今の真下は読まない (V07 §4.15)。
         //   左右と上下の locked は、世界の今の側面を読む (V07 §4.15)。
         let _ = (pos, dir, other_pos, other);
         match state.behavior() {
@@ -267,7 +267,7 @@ impl Rules for Engine {
             #[cfg(feature = "redstone")]
             Behavior::RedstoneBlock => Placement::State(requested),
             // リピーターは facing を要求のまま使い、locked はその場で読む。powered は偽 (V07 §4.13)。
-            // delay は 1 のまま (仮置き。repeater の placement_state の注)。
+            // delay はいつも既定の 1 (同じ節の手順 1)。
             #[cfg(feature = "diode")]
             Behavior::Repeater => Placement::State(repeater::placement_state(lv, pos, requested)),
             _ => Placement::Unimplemented,
@@ -1226,7 +1226,7 @@ mod tests {
     }
 
     // 振り分けは、運ばれた相手の状態を、リピーターの下の腕にも渡す。世界の今の真下は読まない
-    // (V07 §4.15 に無い仮置き。repeater の update_shape の注)。
+    // (V07 §4.15。repeater の update_shape の注)。
     #[cfg(feature = "diode")]
     #[test]
     fn carried_state_reaches_the_repeater() {

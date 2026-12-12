@@ -81,7 +81,7 @@
   手順と典拠は crates/rse-core/src/input.rs の冒頭にある。
   - リピーターは facing だけを運び、delay・locked・powered は読まない。facing は**入力側**の向きで、信号は facing の逆へ流れる (V07 §2.1・§3.1)。
     見ている向きから決める形 (V07 §4.13。見ている水平の向きの逆が facing) は、エンジンに無い。
-    powered は偽で、locked は置く時の側面で決まる (V07 §4.13)。delay は 1 (26.3 の実機でも 1 だったが、メモにはまだ無い仮置き)。
+    powered は偽で、locked は置く時の側面で決まり、delay はいつも既定の 1 (V07 §4.13 の手順 1)。
     遅延つきのリピーターは、置いた後に「使う」で回して作る (1 → 2 → 3 → 4 → 1。V07 §4.14)。
   - 高さの外と格子の枠の外は、置く前に `rse_load` と同じ確かめ (`Level::can_set_all_raw`) で断る。
     断った時は、世界も格子も変えず、状態コードを後に残さない。
@@ -241,7 +241,7 @@
 - dispose を忘れた世界は、安全網 (FinalizationRegistry) が回収の時に捨てる (19 §6.3)。安全網も Core を通すので、epoch が進む。
   回収の時の例外は外へ出さない。
 - **trap はインスタンスが壊れた印で、Engine ごと捨てて読み直す**。release は panic = abort なので、wasm の中の panic
-  (今の経路では割り当ての失敗) は trap (WebAssembly.RuntimeError) になり、その後は中の表の借用が戻らず、どの関数も trap し続ける。
+  (今の経路では割り当ての失敗) は trap (WebAssembly.RuntimeError) になり、その後は中の表の借用が戻らず、`rse_abi_version` のほかの関数は trap し続ける (`rse_abi_version` だけは値を返す)。
   engine-js は trap を受けたら Engine を止まった状態 (`stopped`) にし、以後は wasm を呼ばずに `EngineStoppedError` を投げる。
   例外の文の頭は、呼んだ操作の名前 (`load`・`changes`・`resolve`・`use`・`place`・`breakBlock`・`gameTime`・`scheduledTicks`・`stateSummary`・`input (種類)` ほか。捨てた世界の HANDLE と、窓口の状態コードの例外も同じ)。止まった Engine では、`dispose` は投げずに終え
   (finally の中で元の例外を隠さない)、安全網も呼ばない。安全網の中で trap が起きた時も、投げずに Engine を止める。
