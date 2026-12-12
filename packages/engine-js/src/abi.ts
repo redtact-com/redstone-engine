@@ -145,7 +145,7 @@ export class EngineError extends Error {
  * wasm の中で trap (WebAssembly.RuntimeError) が起きた後の例外。
  *
  * release の wasm は panic = abort なので、中の panic (今の経路では割り当ての失敗) は trap になる。
- * trap の後はインスタンスの中の表が借りたまま戻らず、どの関数も trap し続ける。
+ * trap の後はインスタンスの中の表が借りたまま戻らず、rse_abi_version のほかの関数は trap し続ける。
  * インスタンスが壊れた印なので、Engine ごと捨てて読み直す (docs/wasm-abi.md §4)。
  */
 export class EngineStoppedError extends Error {

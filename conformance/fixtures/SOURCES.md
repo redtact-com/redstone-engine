@@ -26,13 +26,26 @@
 | short-pulse-repeater.json | packages/sim/test/fixtures/short-pulse-repeater.json | efc4357 | 1.21.1 | e14233c | 1 gt のパルス (t2・t3) を遅延 1 のリピーターが 2 gt に整える (t4 に点き、t6 に消える) |
 | dust-cross-powering.json | conformance/26.3/dust-cross-powering.json | 9112b2d | 26.3 | 3c6dba8 | レッドストーンブロックの上の十字のダスト (15) と、横のレッドストーンブロックで点いた直線のダスト。横と真下のランプは点き、真上のランプは点かない。入力が無く、事象は 0 件。信号の値は見ない (placement.rs の a1_redstone_block_boards_… が、この blocks を手で組んで見る) |
 | redstone-block-static.json | conformance/26.3/redstone-block-static.json | 9112b2d | 26.3 | cfb4bc4 | レッドストーンブロックから伸びたダスト 3 本 (15・14・13) と、点いたままのランプ。入力が無く、事象は 0 件。信号の値は見ない (placement.rs の a1_redstone_block_boards_… が、この blocks を手で組んで見る) |
+| hand-block-then-repeater.json | conformance/26.3/hand-block-then-repeater.json | c9fbdc2 | 26.3 | b8e974b | ランプ → レッドストーンブロック → リピーター (facing=west) を t0 に置く。置いたリピーターが自分で 1 gt の予約を積み、t1 にリピーターとランプが点く (置いた後の予約と、点いて置かない規則) |
+| hand-break-lamp-source.json | conformance/26.3/hand-break-lamp-source.json | c9fbdc2 | 26.3 | ca812ad | レッドストーンブロック → ランプ → レッドストーンブロックを壊す (全部 t0)。ランプは点いて置かれ、壊した時の NC で消灯を予約して t4 に消える |
+| hand-break-restore.json | conformance/26.3/hand-break-restore.json | c9fbdc2 | 26.3 | 3f9b5b2 | 石を挟んだ 3 列 (壁付きレバー・床のレバーとダスト・レッドストーンブロックとリピーター)。撤去フックの NC だけがランプに届く。壊して t9 に置き直すと、ダストとリピーターの列は点き直す (t9・t10)。t15 の空気の break は盤面を変えない。t19 に壊して t20 に置き直したランプの新しい予約は捨てられ、t22 に消える (壊した時に予約も消える規則なら t25)。撤去フック 3 つ (レバー・ダスト・リピーター)・壁付けの向き・壊すをピストン扱いにする・壊したマスの予約を消す、の誤りは、この 1 本だけが落とす (写した時の 31 本の中で) |
+| hand-lamp-off-first-wins.json | conformance/26.3/hand-lamp-off-first-wins.json | c9fbdc2 | 26.3 | bc8a04d | ランプの隣のレッドストーンブロックを置く・壊すを繰り返す (t0・2・3・5・8・10・11・16)。消灯の予約は先勝ち: t6 に消え (後勝ちなら t9)、t8 に点き、t14 は点いたまま (消灯の tick に受電を見る)、t20 に消える (次の立ち下がりから改めて 4 gt)。V11 §5.1 の答え (conformance/pending-probes.json の V11-§5.1)。「消灯の tick で受電を見ない」誤りは、この 1 本だけが落とす (写した時の 31 本の中で) |
+| hand-look-sneak.json | conformance/26.3/hand-look-sneak.json | c9fbdc2 | 26.3 | b7a59fb | しゃがんで押して置いた壁付きレバー (facing=south) と天井付きレバー (facing=north)。t4 に天井付きを使うと、真下のダスト (1,1,3) が 15 (レバーの弱い信号) になり、支えの石の上のランプ (1,4,3) が点く (レバーは支えを強く充電する)。壁付きの支えの上のランプ (3,3,2) は消えたまま。天井付けの取り付けの向き・レバーの弱い信号を真下の読み手へ出すこと・ダストが真上を読むこと・天井付きのレバーが支えを強く充電する向きを取り違える誤りは、fixture ではこの 1 本だけが落とす (写した時の 31 本の中で)。断られた手 (しゃがみ・向き・押す面) は fixture に無い (撮る側の試験が見る) |
+| hand-order-lamp-first.json | conformance/26.3/hand-order-lamp-first.json | c9fbdc2 | 26.3 | 8e6536c | レッドストーンブロック → ダスト → ランプ → リピーター (t0)。リピーターでダストの形が変わっても、ランプへ NC が届かず、点いたまま。hand-order-repeater-first と置く順だけが違う |
+| hand-order-repeater-first.json | conformance/26.3/hand-order-repeater-first.json | c9fbdc2 | 26.3 | 071e870 | レッドストーンブロック → ダスト → リピーター → ランプ (t0)。ダストがランプを指さないので、消えたまま |
+| hand-place-order-a.json | conformance/26.3/hand-place-order-a.json | c9fbdc2 | 26.3 | 9bfbe1f | 1 tick に 1 つ、床のレバー → ダスト 3 つ → ランプ 2 つの順に置く (V04 §8 P10。どれも切れ)。t5 から先は hand-place-order-b と全マス同じ |
+| hand-place-order-b.json | conformance/26.3/hand-place-order-b.json | c9fbdc2 | 26.3 | 3fe1492 | hand-place-order-a と同じ 6 つを、ランプ → ダスト → ランプ → ダスト → レバー → ダストの順に置く。孤立したダストは十字で置かれる |
+| hand-repeater-ring.json | conformance/26.3/hand-repeater-ring.json | c9fbdc2 | 26.3 | 44331d2 | リピーター 2 つ (遅延を回して 2) とダスト 4 つの輪。最後のダストをレッドストーンブロックの隣に置いて給電し、同じ tick にレッドストーンブロックを壊す。t4 から 8 gt の周期。使っても delay が回らない・優先度 -2 と -1 の入れ替え・壊す書き込みで SU を出さない、の誤りは、この 1 本だけが落とす (写した時の 31 本の中で) |
+| hand-repeater-then-block.json | conformance/26.3/hand-repeater-then-block.json | c9fbdc2 | 26.3 | ca335eb | ランプ → リピーター → レッドストーンブロック (t0)。置いた時の予約は無く、レッドストーンブロックの NC で積む 2 gt の予約で t2 に点く |
 
 - 写した時の redstone-sim の develop は、lever-wire-lamp と lamp-off-delay が 69cdfc1、attenuation-15-16 と instant-wire が 90454ed (#29)、stone-button も 90454ed (#34)、
   リピーター系の 13 本 (dust-block-repeater から short-pulse-repeater まで) が 72cf4c5 (#35)、dust-cross-powering と redstone-block-static が
-  9112b2d (#49)。
+  9112b2d (#49)。`hand-*` の 11 本は 8541722 (#70。redstone-sim#472 の後で、11 本の字は元の commit c9fbdc2 から変わっていない)。
   blob の列は、その時の `git rev-parse origin/develop:<path>` の先頭 7 桁である。写しが元と同じかは、`git hash-object <ファイル>` と比べて確かめられる。
 - 1.21.1 の 18 本は、1.21.1 の実機ハーネスで撮った。dust-cross-powering と redstone-block-static は、26.3 のオラクルで撮った
   (redstone-sim#449。1.21.1 の物と、blocks・inputs・expect は同じ)。lever-wire-lamp と lamp-off-delay は、26.3 のオラクル (redstone-sim#440) で撮り直すと、expect は文字列まで同じだった。26.3 の正解として使う。
+- `hand-*` の 11 本は、26.3 のオラクルに、プレイヤーの place・break を入れて撮った「同じ境界に手で組む」回路である (redstone-sim#469。採取系 1fc0f9a)。
+  入力は use・place・break で、初めの盤面は石の床 (7 × 7) だけ。予約の列 (queue) は持たない (段 3 の PR 17 で、予約の列つきの写しに替える)。
 - attenuation-15-16・instant-wire・stone-button と、リピーター系の 13 本は、1.21.1 の写しのままである。redstone-sim の docs/vanilla の V19 §6.6 で「そのまま使える」群 (A1) に入っているので、
   #28 の決め事 3 のとおり、1.21.1 の写しで合否を決める。同じ名前の 26.3 の写しは redstone-sim の conformance/26.3 にあり (9112b2d。1.21.1 との差は 16 本とも 0)、#28 の PR 9 で替える。
 
