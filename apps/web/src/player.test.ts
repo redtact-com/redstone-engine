@@ -40,9 +40,10 @@ const TOOL_OF: Record<string, Tool> = {
 }
 
 /**
- * リピーターのある fixture のうち、道具で組む物 (12 本)。fixture の置き場から、初めの盤面にリピーターがあり、全部切れの物を選ぶ
+ * リピーターのある fixture のうち、道具で組む物。fixture の置き場から、初めの盤面にリピーターがあり、全部切れの物を選ぶ
  * (名前を書き写さないので、fixture が増えれば、ここも増える。本数は下の試験が見る)。
- * 選ばれないのは repeater-lock だけ。初めの盤面に入ったレバーと入ったリピーターがあるので、道具では組めない (editor.test.ts の注)
+ * 選ばれないのは repeater-lock と repeater-locked-front-update。初めの盤面に入ったレバー・入ったリピーター・点いたランプ・
+ * locked が真のリピーターがあり、全部切れでないので、道具では組めない (editor.test.ts の注)
  */
 const REPEATER_FIXTURES = readdirSync(FIXTURES).filter(n => n.endsWith('.json')).map(n => readFixture(n.slice(0, -'.json'.length)))
   .filter(f => f.blocks.some(b => b.block.startsWith('repeater[')))
@@ -80,8 +81,11 @@ function patchedEngine(patch: (real: RseExports) => Partial<RseExports>): Engine
 /** blockstate のプロパティの値 */
 const prop = (state: string, key: string) => new RegExp(`[[,]${key}=([^,\\]]+)`).exec(state)?.[1]
 
-/** 盤面 (x・z は 0 から) に収まるように fixture をずらす量。region の端が負の物だけをずらす */
-const shiftOf = (f: FixtureJson): P3 => [Math.max(0, -f.region.from[0]), 0, Math.max(0, -f.region.from[2])]
+/**
+ * 盤面 (x・z は 0 から) に収まるように fixture をずらす量。region の端 (from) を 0 に寄せる (端が正の物も、15 を超える物も収まる)。
+ * 元の座標でチャンクの境目をまたぐ物も、画面の試験では 1 つのチャンクに入る。境目をまたぐ形は、実行器 2 つが元の座標で見る
+ */
+const shiftOf = (f: FixtureJson): P3 => [-f.region.from[0], 0, -f.region.from[2]]
 /** fixture の座標を、盤面の座標にする */
 const onBoard = (f: FixtureJson, p: P3): P3 => {
   const d = shiftOf(f)
@@ -180,10 +184,11 @@ function thrownStatus(f: () => unknown): number {
 }
 
 describe('再生器 (player.ts)', () => {
-  it('道具で組むリピーターの fixture は 12 本 (repeater-lock のほかの全部)', () => {
+  it('道具で組むリピーターの fixture は 19 本 (repeater-lock と repeater-locked-front-update のほかの全部)', () => {
     const hint = 'fixture を足したら、道具で組めるかを見る。組めるなら本数を直し、組めない物は REPEATER_FIXTURES の選ぶ条件から外す'
-    expect(REPEATER_FIXTURES, hint).toHaveLength(12)
+    expect(REPEATER_FIXTURES, hint).toHaveLength(19)
     expect(REPEATER_FIXTURES, hint).not.toContain('repeater-lock')
+    expect(REPEATER_FIXTURES, hint).not.toContain('repeater-locked-front-update')
   })
 
   // redstone-block-static (#71) は expect が空: 道具で組んで開始すると、8 tick 変わらない

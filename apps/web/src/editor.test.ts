@@ -38,14 +38,18 @@ const TOOL_OF: Record<string, Tool> = {
 }
 
 /**
- * リピーターのある fixture のうち、道具で組む物 (A1 のリピーター系 13 本から repeater-lock を除いた 12 本)。
- * repeater-lock は、初めの盤面に入ったレバー・入ったリピーター・それでロックされたリピーターがあるので、道具では組めない:
+ * リピーターのある fixture のうち、道具で組む物 (A1 のリピーター系 13 本から repeater-lock を除いた 12 本と、優先度の 8 本から
+ * repeater-locked-front-update を除いた 7 本)。
+ * repeater-lock は、初めの盤面に入ったレバー・入ったリピーター・それでロックされたリピーターがあるので、道具では組めない。
+ * repeater-locked-front-update も、初めの盤面に入ったレバー・点いたランプ・locked が真のリピーターがあるので、道具では組めない:
  * 編集で「使う」を入れるのはリピーターだけで、置いた時はいつも切 (V09 §4.1・V07 §4.13) だから、レバーとリピーターは入らない
  * (レッドストーンブロック (#71) を置くと、ダストとランプは点くが、レバーとリピーターは切のまま)
  */
 const REPEATER_FIXTURES = [
   'dust-block-repeater', 'dust-line-powering', 'pulse-2gt-repeater-d2', 'repeater-chain-off', 'repeater-delay-1', 'repeater-delay-2',
   'repeater-delay-3', 'repeater-delay-4', 'repeater-lock-memory', 'repeater-nc-own-tick', 'repeater-pulse-train-101', 'short-pulse-repeater',
+  'priority-face-to-face', 'priority-off-vs-self-off', 'priority-on-vs-button', 'priority-on-vs-lamp', 'priority-on-vs-self-off-lock',
+  'priority-series-vs-self-off', 'priority-side-lock',
 ]
 
 /**
@@ -97,8 +101,11 @@ function patchedEngine(patch: (real: RseExports) => Partial<RseExports>): Engine
 /** blockstate のプロパティの値 */
 const prop = (state: string, key: string) => new RegExp(`[[,]${key}=([^,\\]]+)`).exec(state)?.[1]
 
-/** 盤面 (x・z は 0 から) に収まるように fixture をずらす量。region の端が負の物だけをずらす */
-const shiftOf = (f: FixtureJson): P3 => [Math.max(0, -f.region.from[0]), 0, Math.max(0, -f.region.from[2])]
+/**
+ * 盤面 (x・z は 0 から) に収まるように fixture をずらす量。region の端 (from) を 0 に寄せる (端が正の物も、15 を超える物も収まる)。
+ * 元の座標でチャンクの境目をまたぐ物も、画面の試験では 1 つのチャンクに入る。境目をまたぐ形は、実行器 2 つが元の座標で見る
+ */
+const shiftOf = (f: FixtureJson): P3 => [-f.region.from[0], 0, -f.region.from[2]]
 const add = (p: P3, d: P3): P3 => [p[0] + d[0], p[1] + d[1], p[2] + d[2]]
 
 /** リピーターの向き (blockstate の facing。入力側) */
@@ -203,13 +210,13 @@ describe('編集の流れ (editor.ts)', () => {
     editor.dispose()
   })
 
-  it('道具で組む fixture は、リピーターのある fixture のうち、初めの盤面が全部切れの物の全部 (repeater-lock だけが残る)', () => {
+  it('道具で組む fixture は、リピーターのある fixture のうち、初めの盤面が全部切れの物の全部 (repeater-lock と repeater-locked-front-update だけが残る)', () => {
     const boardOf = (f: FixtureJson): Board => ({ bounds: createBoard().bounds, blocks: new Map(f.blocks.map(b => [cellKey(...b.pos), b.block])) })
     const withRepeater = readdirSync(FIXTURES).filter(n => n.endsWith('.json')).map(n => readFixture(n.slice(0, -'.json'.length)))
       .filter(f => f.blocks.some(b => b.block.startsWith('repeater[')))
-    expect(withRepeater).toHaveLength(13)
+    expect(withRepeater).toHaveLength(21)
     expect(withRepeater.filter(f => isAllOff(boardOf(f))).map(f => f.name).sort()).toEqual([...REPEATER_FIXTURES].sort())
-    expect(withRepeater.filter(f => !isAllOff(boardOf(f))).map(f => f.name)).toEqual(['repeater-lock'])
+    expect(withRepeater.filter(f => !isAllOff(boardOf(f))).map(f => f.name)).toEqual(['repeater-lock', 'repeater-locked-front-update'])
   })
 
   for (const name of ['lever-wire-lamp', 'lamp-off-delay', 'stone-button', ...REPEATER_FIXTURES]) {

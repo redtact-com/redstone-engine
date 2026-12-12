@@ -27,18 +27,31 @@ fn read_fixture(name: &str) -> String {
     std::fs::read_to_string(fixture_dir().join(format!("{name}.json"))).unwrap()
 }
 
-/// SOURCES.md の表の 1 列目に書いた fixture の名前 (`.json` を除く。名前の順)。
-fn listed_in_sources() -> Vec<String> {
+/// SOURCES.md の表の 1 列目に書いた fixture の名前 (`.json` を除く) と、「予約の列」の列が「あり」か (名前の順)。
+/// 列は頭の行の名前で探す (列の並びが変わっても読める)。値は「あり」か「なし」で、ほかの字なら落ちる。
+fn listed_in_sources() -> Vec<(String, bool)> {
     let text = std::fs::read_to_string(fixture_dir().join("SOURCES.md")).unwrap();
-    let mut names: Vec<String> = text
+    let rows: Vec<Vec<&str>> = text
         .lines()
-        .filter_map(|line| line.strip_prefix("| "))
-        .filter_map(|rest| rest.split(" |").next())
-        .filter_map(|cell| cell.strip_suffix(".json"))
-        .map(str::to_owned)
+        .filter_map(|line| line.strip_prefix("| ")?.strip_suffix(" |"))
+        .map(|rest| rest.split(" | ").collect())
         .collect();
-    names.sort();
-    names
+    let head = rows.iter().find(|row| row[0] == "ファイル").unwrap();
+    let queue = head.iter().position(|cell| *cell == "予約の列").unwrap();
+    let mut out: Vec<(String, bool)> = rows
+        .iter()
+        .filter_map(|row| {
+            let name = row[0].strip_suffix(".json")?;
+            let queued = match row[queue] {
+                "あり" => true,
+                "なし" => false,
+                other => panic!("{name}: 予約の列の値が「あり」か「なし」でない: {other}"),
+            };
+            Some((name.to_owned(), queued))
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 /// lamp-off-delay の期待から t14 の消灯を抜いた JSON。合わない写しで、t14 から最後までランプの 1 マスが合わない
@@ -85,9 +98,22 @@ fn small_json(holes: &[(&str, &str)]) -> String {
 // 読むフォルダの顔ぶれは、SOURCES.md の表と同じ。実行器が 1 本を飛ばしても、表に書き忘れても落ちる。
 #[test]
 fn every_fixture_is_listed_in_sources() {
-    let names: Vec<String> = all_fixtures().into_iter().map(|(name, _)| name).collect();
-    assert_eq!(names, listed_in_sources());
+    let fixtures = all_fixtures();
+    let listed = listed_in_sources();
+    let names: Vec<&str> = fixtures.iter().map(|(name, _)| name.as_str()).collect();
+    let rows: Vec<&str> = listed.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, rows);
     assert!(names.len() >= 4, "{names:?}");
+    // 「予約の列」の列と、JSON の queue・orderTotal の有無が同じ。写しから 2 つが落ちても (足されても)、
+    // 実行器は「比べない」(「比べる」) として回り、ほかの試験と golden は気づかないため。
+    for ((name, json), (_, queued)) in fixtures.iter().zip(&listed) {
+        let root: serde_json::Value = serde_json::from_str(json).unwrap();
+        let has = ["queue", "orderTotal"].map(|key| root.get(key).is_some());
+        assert_eq!(
+            has, [*queued; 2],
+            "{name}: SOURCES.md の予約の列と、queue・orderTotal の有無"
+        );
+    }
 }
 
 // conformance/fixtures の全部が、毎 tick・領域の全マスで一致する。合わない物は、全部の報告を出してから落ちる。
