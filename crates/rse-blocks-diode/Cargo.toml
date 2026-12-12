@@ -1,6 +1,6 @@
 [package]
 name = "rse-blocks-diode"
-description = "素子の族: ダイオード (リピーター)"
+description = "素子の族: ダイオード (リピーター・コンパレーター)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

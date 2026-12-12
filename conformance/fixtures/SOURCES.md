@@ -45,14 +45,24 @@
 | hand-place-order-b.json | conformance/26.3/hand-place-order-b.json | c9fbdc2 | 26.3 | 3fe1492 | なし | hand-place-order-a と同じ 6 つを、ランプ → ダスト → ランプ → ダスト → レバー → ダストの順に置く。孤立したダストは十字で置かれる |
 | hand-repeater-ring.json | conformance/26.3/hand-repeater-ring.json | c9fbdc2 | 26.3 | 44331d2 | なし | リピーター 2 つ (遅延を回して 2) とダスト 4 つの輪。最後のダストをレッドストーンブロックの隣に置いて給電し、同じ tick にレッドストーンブロックを壊す。t4 から 8 gt の周期。使っても delay が回らない・優先度 -2 と -1 の入れ替え・壊す書き込みで SU を出さない、の誤りは、この 1 本だけが落とす (写した時の 31 本の中で) |
 | hand-repeater-then-block.json | conformance/26.3/hand-repeater-then-block.json | c9fbdc2 | 26.3 | ca335eb | なし | ランプ → リピーター → レッドストーンブロック (t0)。置いた時の予約は無く、レッドストーンブロックの NC で積む 2 gt の予約で t2 に点く |
+| comparator-compare.json | conformance/26.3/comparator-compare.json | 9112b2d (追加)・441d3a6 (queue と orderTotal。redstone-sim#474) | 26.3 | 3d8e51b | あり | 比較のコンパレーター。後ろはダストの 13、側面は隣の列のダストの 11。t2 に入れると 2 gt 後の t4 に点き、前のダストが 13・12 になる (出力は減らない)。t10 に戻すと t12 に消える。予約は 2 gt・優先度 0 |
+| comparator-subtract.json | conformance/26.3/comparator-subtract.json | 9112b2d (追加)・441d3a6 (queue と orderTotal。redstone-sim#474) | 26.3 | 49316fc | あり | 同じ回路の減算。t4 に点き、前のダストは 13 − 11 の 2・1 になる。t12 に消える |
+| comparator-side-retime.json | conformance/26.3/comparator-side-retime.json | 9112b2d (追加)・441d3a6 (queue と orderTotal。redstone-sim#474) | 26.3 | 9fd21c7 | あり | 比較のコンパレーターの予約が待っている間 (t2 に積んで t4 に走る) に、t4 の入力で側面が 15 になる。入力 15 = 側面 15 なので t4 に点き、15 を出す。t12 に側面を切っても出力値が同じなので予約は積まれず、t16 に入力を切ると t18 に消える |
+| comparator-nc-own-tick.json | conformance/26.3/comparator-nc-own-tick.json | 9112b2d (追加)・441d3a6 (queue と orderTotal。redstone-sim#474) | 26.3 | a1ee8cd | あり | コンパレーターの予約が走る t4 に、優先度 -1 のリピーターの前方更新が先に届く。実行待ちの予約がある間は積まないので、二重の予約は残らない。t5 に入力を切ると、その時に積んだ予約で t7 に消える |
+| pulse-gen.json | conformance/26.3/pulse-gen.json | 9112b2d (追加)・441d3a6 (queue と orderTotal。redstone-sim#474) | 26.3 | 91cc769 | あり | 減算のコンパレーターで作るパルス。後ろはレバーからのダスト (15)、側面は遅延 2 のリピーター。t4 に点いて 15 を出し、t6 にリピーターが点くと 15 − 15 = 0 で t8 に消える (幅 4 gt)。リピーターの予約は、前がコンパレーターの側面なので優先度 -3 |
+| dust-weak-source-mix.json | conformance/26.3/dust-weak-source-mix.json | 9112b2d (追加)・441d3a6 (queue と orderTotal。redstone-sim#474) | 26.3 | 32afce1 | あり | ダスト 3 本 (15・14・13) の先に、コンパレーターの出力 (12) がつながる。t12 に入れて t14 にコンパレーターが点いても、ダストは 13 > 12 なので 15・14・13 のまま変わらない |
 
 - 写した時の redstone-sim の develop は、lever-wire-lamp と lamp-off-delay が 69cdfc1、attenuation-15-16 と instant-wire が 90454ed (#29)、stone-button も 90454ed (#34)、
   リピーター系の 13 本 (dust-block-repeater から short-pulse-repeater まで) が 72cf4c5 (#35)、dust-cross-powering と redstone-block-static が
   9112b2d (#49)、優先度の 8 本 (priority-* の 7 本と repeater-locked-front-update) が 8541722 (redstone-sim#470・#471・#472 の後)。
   `hand-*` の 11 本は 8541722 (#70。redstone-sim#472 の後で、11 本の字は元の commit c9fbdc2 から変わっていない)。
+  コンパレーターの 6 本 (comparator-compare・comparator-subtract・comparator-side-retime・comparator-nc-own-tick・pulse-gen・dust-weak-source-mix) は 441d3a6 (#69。redstone-sim#474 の後)。
   blob の列は、その時の `git rev-parse origin/develop:<path>` の先頭 7 桁である。写しが元と同じかは、`git hash-object <ファイル>` と比べて確かめられる。
 - 優先度の 8 本は、26.3 のオラクルで撮った物 (定義は redstone-sim#449 のコメント。928e805) に、redstone-sim#470 (66d531e) で予約の列 (queue と orderTotal) を足した物である。
   仕分けの表 (redstone-sim の conformance/26.3/README.md) では、8 本とも「相手なし」で合否に使える。
+- コンパレーターの 6 本は、26.3 のオラクルで撮った物 (redstone-sim#449。9112b2d) に、redstone-sim#474 (441d3a6) で予約の列 (queue と orderTotal) を足した物である。
+  仕分けの表 (redstone-sim の conformance/26.3/README.md) では A1 (そのまま使える) に入る。comparator-compare と comparator-subtract の orderTotal (37) は、列に出る番号より大きい
+  (重複で捨てた予約も番号を 1 つ使う。同じ README の「予約の列」の節)。
 - 1.21.1 の 18 本は、1.21.1 の実機ハーネスで撮った。dust-cross-powering と redstone-block-static は、26.3 のオラクルで撮った
   (redstone-sim#449。1.21.1 の物と、blocks・inputs・expect は同じ)。lever-wire-lamp と lamp-off-delay は、26.3 のオラクル (redstone-sim#440) で撮り直すと、expect は文字列まで同じだった。26.3 の正解として使う。
 - `hand-*` の 11 本は、26.3 のオラクルに、プレイヤーの place・break を入れて撮った「同じ境界に手で組む」回路である (redstone-sim#469。採取系 1fc0f9a)。

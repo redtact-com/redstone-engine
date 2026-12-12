@@ -565,11 +565,12 @@ function goldenStates(): Map<string, string> {
   return new Map(rows.map(r => [`${r[name]} ${r[t]}`, r[state]]))
 }
 
-// 窓口の版 3 の 2 つの口 (状態の要約・予約の一覧) を、golden と 26.3 の記録に合わせる (#58)。
-describe('状態の要約と予約の一覧', () => {
-  // settled で読んだ点いていないコンパレーター (値 0 の BE が入る) の要約も、native と同じ。今の fixture には BE を持つブロックが
-  // 無く、下の golden の比べには BE の節が出ないので、wasm の毎 tick の値で golden の形の表を作り、native の `golden check`
-  // (trace なし = 状態の要約の列だけを比べる) に渡す。1 行の値を変えた表は、native がその tick を言って断る。
+// 窓口の状態の要約の口を、golden と native に合わせる (#58)。予約の一覧の口は、実行器が 26.3 の記録と比べる (下の「予約の列 (queue と orderTotal)」)。
+describe('状態の要約', () => {
+  // settled で読んだ点いていないコンパレーター (値 0 の BE が入る) の要約も、native と同じ。fixture の 6 本にコンパレーターがあり、
+  // 下の golden の比べにも BE の節が出る。ここは、試験の中の盤面で native と直に比べる: wasm の毎 tick の値で golden の形の表を
+  // 作り、native の `golden check` (trace なし = 状態の要約の列だけを比べる) に渡す。1 行の値を変えた表は、native がその tick を
+  // 言って断る。
   it('点いていないコンパレーターを読んだ世界の毎 tick の要約が、native と同じ', () => {
     const name = 'be-summary'
     const board = {
@@ -1141,6 +1142,39 @@ function beCases(): Case[] {
   ]
 }
 
+const CMP_OFF = 'comparator[facing=west,mode=compare,powered=false]'
+const CMP_ON = 'comparator[facing=west,mode=compare,powered=true]'
+const CMP_SUBTRACT = 'comparator[facing=west,mode=subtract,powered=false]'
+/** レッドストーンブロックの隣に置いた盤面の、tick 0〜2 の要約。native の側 (fixture/tests.rs の CMP_PLACED) と同じ字 */
+const CMP_PLACED = ['4aed81b0d83eed91', 'deef34c8478d2dd6', 'a5e5ce16a37544c2']
+/** 支えの無い所へ置いた盤面の、tick 0〜1 の要約。native の側 (CMP_REFUSED) と同じ字 */
+const CMP_REFUSED = ['b7d7691326013bdb', '3d30fe6f59ac38b3']
+
+// コンパレーターを置く手 (BE を作る手)。native の placed_comparator_matches_the_record_and_the_summaries と同じ盤面・同じ文・同じ 16 桁。
+// 1. レッドストーンブロックの隣に置く。置いた所では消えていて値 0、1 tick 後に点く。
+// 2. 記録の値を変えた place (mode=subtract の記録・powered=true の記録) は、盤面が合っていても「記録と違う place」で落ちる
+//    (要求に残すのは face と facing だけ。世界は 1 と同じなので、要約も同じ)。
+// 3. 支えの無い所 (真下が天井付きのレバー) への place は、マスが変わらないで落ちる。
+function comparatorCases(): [Case, readonly string[]][] {
+  const besideRb = (record: string): Board => ({
+    ticks: 2,
+    blocks: { ...FLOOR, '0,1,0': 'redstone_block' },
+    inputs: [place(0, '1,1,0', record)],
+    expect: [changes(0, { '1,1,0': CMP_OFF }), changes(1, { '1,1,0': CMP_ON })],
+  })
+  const noSupport: Board = {
+    ticks: 1,
+    list: [['0,0,0', 'stone'], ['1,0,0', CEILING_LEVER], ['2,0,0', 'stone'], ['0,1,0', 'redstone_block']],
+    inputs: [place(0, '1,1,0', CMP_OFF)],
+  }
+  return [
+    [passes('cmp-placed', besideRb(CMP_OFF), 'tick 0〜2・36 マス'), CMP_PLACED],
+    [misplaces('cmp-subtract', besideRb(CMP_SUBTRACT), readBack(0, '1,1,0', CMP_SUBTRACT, CMP_OFF)), CMP_PLACED],
+    [misplaces('cmp-lit', besideRb(CMP_ON), readBack(0, '1,1,0', CMP_ON, CMP_OFF)), CMP_PLACED],
+    [misplaces('cmp-no-support', noSupport, unchanged(0, '1,1,0', CMP_OFF, 'air')), CMP_REFUSED],
+  ]
+}
+
 /** 回した報告の全文か、断りの文 */
 const textOf = (json: string) => {
   try {
@@ -1176,6 +1210,7 @@ describe('入力の place・break と startGameTime', () => {
     ['startGameTime は 0 以上の整数の字面だけを読む', timeCases()],
     ['読まない欄を UTF-8 の順に並べる', keyCases()],
     ['初めの盤面の点いたコンパレーターを断る', beCases()],
+    ['コンパレーターを置く', comparatorCases().map(([c]) => c)],
   ]
   const all = groups.flatMap(([, cases]) => cases)
   for (const [title, cases] of groups) {
@@ -1183,6 +1218,15 @@ describe('入力の place・break と startGameTime', () => {
       for (const [name, json, text] of cases) expect(textOf(json), name).toBe(text)
     })
   }
+
+  // 置いた時に作られる BE と、置いた後の予約が、要約の字に入る。native と同じ 16 桁になる。
+  it('コンパレーターを置いた世界の毎 tick の要約が、native と同じ', () => {
+    for (const [[name, json], want] of comparatorCases()) {
+      const states: string[] = []
+      runFixture(parseFixture(json, engine), engine, undefined, (_tick, world) => states.push(world.stateSummary()))
+      expect(states, name).toEqual(want)
+    }
+  })
 
   // 上の全部を native へ 1 回で渡す。報告は標準出力に順に並び、断りは標準エラーにファイルごとに出る。
   it('native の実行器と、報告も断りも同じ文になる', () => {

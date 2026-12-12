@@ -9,7 +9,7 @@
 |---|---|---|
 | crates/rse-java | Java の意味論の写し (方向の表・位置の詰め方とハッシュ値・HashSet の順・乱数) | なし |
 | crates/rse-core | 骨格 (状態表・世界・書き込みと近隣更新・予約 tick・ブロックイベント・相・入力・信号の問い合わせ・BlockEntity の表・変化の記録・状態コード・状態の要約) | rse-java |
-| crates/rse-blocks-* | 素子の族。1 つ目は rse-blocks-redstone (レバー・ボタン・ダスト・ランプ・レッドストーンブロック)、2 つ目は rse-blocks-diode (リピーター。後でコンパレーターも入る) | rse-core |
+| crates/rse-blocks-* | 素子の族。1 つ目は rse-blocks-redstone (レバー・ボタン・ダスト・ランプ・レッドストーンブロック)、2 つ目は rse-blocks-diode (リピーター・コンパレーター) | rse-core |
 | crates/rse-engine | 組み立て。族を feature で選び、振る舞いの振り分けを持つ | rse-core・rse-blocks-* |
 | crates/rse-wasm | wasm の窓口 (C ABI)。unsafe はここだけ | rse-engine |
 | crates/rse-cli | native の道具 (fixture の実行器・状態表の書き出し・golden の確かめと書き直し・事象の列の JSON (trace の feature)・乱数の回路と手順を出す `gen` と、26.3 の記録との対を比べる `gen check` (docs/random-circuits.md))。serde はここだけ | rse-engine |
@@ -139,8 +139,8 @@ rse-java → rse-core → rse-blocks-*  ┐
      規則がまだ無い要求は `Placement::Unimplemented` を返す (骨格が UNIMPLEMENTED を立て、何も書かない)。黙って要求の状態を置かない。
    - 支え (`Rules::can_survive`。BlockBehaviour#canSurvive に当たる。同じ手順 5): その状態がその位置に居られるか。支えの条件を持たない素子は真。
    - どちらも世界を読むだけ (`&Level`) の関数で、族の crate に置く。腕の無い種類は rse-engine の末尾の腕に落ち、
-     置く入力は UNIMPLEMENTED になる (黙って違う状態を置かない)。状態表に行があって腕の無い種類は、今はコンパレーターだけである
-     (#47。腕は段 3 の PR 11。それまでの動きは rse-engine の冒頭の注)。
+     置く入力は UNIMPLEMENTED になる (黙って違う状態を置かない)。今の表に、行があって腕の無い種類は無い (コンパレーターの腕は #69。
+     族を外した組み立てでは、その族の素子が末尾の腕に落ちる。rse-engine の冒頭の注)。
    - 置いた後のフック (`Rules::set_placed_by`。Block#setPlacedBy に当たる。同じ手順 8・9。#32): 書き込みが真を返し、
      読み直した状態が同じ種類のブロックの時だけ、骨格が読み直した状態で呼ぶ。世界を書き換えてよい (ダイオードの設置の予約)。
      持たない素子は、空の腕を足す。その位置に BE があれば、先に「BE が変わった」の CU が 1 回出る (V04 §4.13 の手順 9。骨格が出す)。
@@ -176,6 +176,9 @@ rse-java → rse-core → rse-blocks-*  ┐
 | 同じ所: 上に当たらず、OFF → ON | -1 | 同上 | V07 §4.7 | 同上 |
 | リピーター: 予約 tick の中で積む OFF (前のダイオードを見ない) | -2 | repeater.rs の `scheduled_tick` | V07 §4.10・§5.3 | `self_off_ignores_the_diode_ahead`・`tick_follows_the_four_row_table` |
 | リピーター: 置いた後 (遅延 1 gt) | 0 | repeater.rs の `set_placed_by` | V07 §4.13 | `set_placed_by_schedules_one_gt_when_it_should_turn_on`・`placing_on_a_live_input_schedules_one_gt` |
+| コンパレーター: 近隣更新 (遅延 2 gt)。前の 1 マスが別のダイオードで、その後ろか側面に入る (点ける時も消す時も、値だけが変わる時も) | -1 | rse-blocks-diode の comparator.rs の `check_tick_on_neighbor` と lib.rs の `should_prioritize` | V07 §4.8 | `neighbor_update_schedules_high_or_normal` (comparator.rs)・`high_runs_before_normal_in_the_same_tick` (rse-engine の tests/comparator.rs) |
+| 同じ所: 上に当たらない | 0 | 同上 | V07 §4.8 | 同上 |
+| コンパレーター: 置いた後 (遅延 1 gt。前のダイオードを見ない) | 0 | comparator.rs の `set_placed_by` | V07 §4.13 | `set_placed_by_schedules_one_gt_when_it_should_turn_on` (comparator.rs)・`placed_on_a_live_input_turns_on_one_tick_later` (tests/comparator.rs) |
 | ランプ: 消灯 | 0 | rse-blocks-redstone の lamp.rs の `neighbor_changed` | V11 §4.1 | golden |
 | ボタン: 押した後の戻り (石と樫で同じ) | 0 | rse-blocks-redstone の button.rs の `use_block` | V09 §3.3・§4.2 | `button_is_dispatched` (rse-engine) |
 
