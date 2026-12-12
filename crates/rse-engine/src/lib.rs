@@ -107,7 +107,7 @@ impl Rules for Engine {
         // - ダストの下 (支えの判定): 運ばれた状態で判定し、世界の今の真下は読まない (V06 §4.6)。
         // - ダストの水平と上: 自分で周りを読むので、運ばれた状態は判定に使わない (V06 §4.6・§4.7)。
         // - レバーとボタン: 運ばれた状態は使わず、世界の今の支えを読む (V09 §4.1)。
-        // - リピーターの下 (足場の判定): 運ばれた状態で判定する (メモに無い仮置き。repeater の update_shape の注)。
+        // - リピーターの下 (足場の判定): 運ばれた状態で判定し、世界の今の真下は読まない (V07 §4.15)。
         //   左右と上下の locked は、世界の今の側面を読む (V07 §4.15)。
         let _ = (pos, dir, other_pos, other);
         match state.behavior() {
@@ -267,7 +267,7 @@ impl Rules for Engine {
             #[cfg(feature = "redstone")]
             Behavior::RedstoneBlock => Placement::State(requested),
             // リピーターは facing を要求のまま使い、locked はその場で読む。powered は偽 (V07 §4.13)。
-            // delay は 1 のまま (仮置き。repeater の placement_state の注)。
+            // delay はいつも既定の 1 (同じ節の手順 1)。
             #[cfg(feature = "diode")]
             Behavior::Repeater => Placement::State(repeater::placement_state(lv, pos, requested)),
             _ => Placement::Unimplemented,
@@ -546,6 +546,125 @@ mod tests {
                 assert!(world.take_status().is_ok(), "{case}");
             }
         }
+    }
+
+    // 弱い信号: 入ったレバーとボタンは、床・壁・天井のどれに付いても、6 方向のどの読み手にも 15 を見せる。切れていれば 0
+    // (V09 §4.1・§4.2。弱い信号は向きを見ない)。読み手から問う形 (骨格の `Level::signal`) で見るので、振り分けの腕と骨格の
+    // どちらで向きを取り違えても落ちる。天井付きの真下の読み手は、conformance の hand-look-sneak の t4 の (1, 1, 3) のダストと同じ向き
+    // (今は単体試験がこの fixture のほかに無かった。#70)。
+    #[cfg(feature = "redstone")]
+    #[test]
+    fn switch_weak_signal_reaches_a_reader_on_every_side() {
+        for name in SWITCHES {
+            for placed in [
+                "face=floor,facing=north",
+                "face=wall,facing=south",
+                "face=ceiling,facing=north",
+            ] {
+                for powered in [true, false] {
+                    let case = format!("{name}[{placed},powered={powered}]");
+                    let mut world = new_world(Config::default());
+                    let spot = Pos::new(0, 5, 0);
+                    world.set_state_raw(spot, parse(&case));
+                    let expect = if powered { 15 } else { 0 };
+                    for dir in Dir::ALL {
+                        assert_eq!(world.signal(spot, dir), expect, "{case} {dir:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    // ダストの撤去の腕 (V06 §4.15 の手順 1): 入ったダストを壊すと、撤去フックが隣を起点に NC を出すので、ダストが充電した石の先の
+    // ランプまで届き、ランプは 4 gt の消灯を積む。書き込みそのものの NC はダストの 6 隣 (石) までで、石は NC を中継しない。
+    // ピストンの移動 (moved) では撤去フックは何もしないので、ランプへは届かない。
+    // conformance では hand-break-restore の t3 の (2, 1, 3) のダストの break だけが見ていた (#70)。
+    #[cfg(feature = "redstone")]
+    #[test]
+    fn breaking_a_powered_wire_reaches_past_the_block_it_powered() {
+        for moved in [false, true] {
+            let mut world = new_world(Config::default());
+            let (lever, wire, stone, lamp) = (
+                Pos::new(0, 1, 0),
+                Pos::new(1, 1, 0),
+                Pos::new(2, 1, 0),
+                Pos::new(3, 1, 0),
+            );
+            for x in 0..=3 {
+                world.set_state_raw(Pos::new(x, 0, 0), block::STONE.default_state());
+            }
+            world.set_state_raw(lever, parse("lever[face=floor,facing=north,powered=true]"));
+            world.set_state_raw(
+                wire,
+                parse("redstone_wire[east=side,north=none,power=15,south=none,west=side]"),
+            );
+            world.set_state_raw(stone, block::STONE.default_state());
+            world.set_state_raw(lamp, parse("redstone_lamp[lit=true]"));
+            assert!(world.has_neighbor_signal(lamp), "moved={moved}");
+            assert!(world.remove_block(wire, moved), "moved={moved}");
+            assert!(!world.has_neighbor_signal(lamp), "moved={moved}");
+            let reached: Vec<Pos> = world.scheduled_ticks().iter().map(|t| t.pos).collect();
+            let expect: &[Pos] = if moved { &[] } else { &[lamp] };
+            assert_eq!(reached, expect, "moved={moved}");
+            assert!(world.take_status().is_ok(), "moved={moved}");
+        }
+    }
+
+    // ダストの撤去の腕 (V06 §4.15 の手順 3): 北にレバー、東にダストのある L 字のダスト (1, 1, 1) で、東のダストを壊すと、残った
+    // ダストの形が南北の線に変わり、南の石を充電する。形の書き込みは NC を出さないので、石の先のランプへ届くのは手順 3 (隣のダストの
+    // 周りの更新) の NC だけである。ランプはその場で点く (V11 §4.1)。
+    #[cfg(feature = "redstone")]
+    #[test]
+    fn breaking_a_wire_reshapes_its_neighbor_and_reaches_the_lamp() {
+        let mut world = new_world(Config::default());
+        for x in 0..=3 {
+            for z in 0..=3 {
+                world.set_state_raw(Pos::new(x, 0, z), block::STONE.default_state());
+            }
+        }
+        let (lever, near, east, stone, lamp) = (
+            Pos::new(1, 1, 0),
+            Pos::new(1, 1, 1),
+            Pos::new(2, 1, 1),
+            Pos::new(1, 1, 2),
+            Pos::new(1, 1, 3),
+        );
+        world.set_state_raw(lever, parse("lever[face=floor,facing=north,powered=false]"));
+        world.set_state_raw(stone, block::STONE.default_state());
+        world.set_state_raw(lamp, parse("redstone_lamp[lit=false]"));
+        let place = |world: &mut World, pos: Pos| {
+            let state = parse("redstone_wire");
+            world
+                .input(InputSection::A, Input::Place { pos, state })
+                .accepted
+        };
+        assert!(place(&mut world, near));
+        assert!(place(&mut world, east));
+        assert!(
+            world
+                .input(InputSection::A, Input::Use { pos: lever })
+                .accepted
+        );
+        assert_eq!(
+            world.get_state(near).to_string(),
+            "redstone_wire[east=side,north=side,power=15,south=none,west=none]"
+        );
+        assert_eq!(
+            world.get_state(lamp).to_string(),
+            "redstone_lamp[lit=false]"
+        );
+
+        assert!(
+            world
+                .input(InputSection::A, Input::Break { pos: east })
+                .accepted
+        );
+        assert_eq!(
+            world.get_state(near).to_string(),
+            "redstone_wire[east=none,north=side,power=15,south=side,west=none]"
+        );
+        assert_eq!(world.get_state(lamp).to_string(), "redstone_lamp[lit=true]");
+        assert!(world.take_status().is_ok());
     }
 
     // 振り分けの NC の腕: レバーとボタンは NC に反応しない。取り付けも見ない (V09 §4.1 の末尾。ボタンも neighborChanged を
@@ -1226,7 +1345,7 @@ mod tests {
     }
 
     // 振り分けは、運ばれた相手の状態を、リピーターの下の腕にも渡す。世界の今の真下は読まない
-    // (V07 §4.15 に無い仮置き。repeater の update_shape の注)。
+    // (V07 §4.15。repeater の update_shape の注)。
     #[cfg(feature = "diode")]
     #[test]
     fn carried_state_reaches_the_repeater() {

@@ -152,7 +152,7 @@ export function delayOf(state: string): string | undefined {
  * - ダスト: 既定の状態 (4 方向とも none・power 0。V06 §3.1)。置いた時の形は周りから決まり、power は 0 (V06 §4.4)
  * - リピーター: 選んだ facing (入力側。V07 §3.1)。向きを省けば候補の先頭 (東へ流す facing=west)。プロパティは
  *   delay・facing・locked・powered (V07 §3.1)。エンジンは facing だけを要求のまま使う。locked はその場の側面で決まり、
- *   powered は偽 (V07 §4.13)、delay は 1 (メモにはまだ無い仮置き。rse-blocks-diode の placement_state の注)。
+ *   powered は偽で、delay はいつも既定の 1 (V07 §4.13 の手順 1)。
  *   だから、要求にはいつも delay=1・locked=false・powered=false を書く
  * - レッドストーンブロック: プロパティを持たない。状態は 1 つで、エンジンはそれを置く。向きに関係なく弱い 15 を出し、強い信号は出さない
  *   (V08 §4.3.1)。置くと、隣のダストとランプはその場で変わる (書き込みの連鎖。V08 §4.3.2・V11 §4.1)
