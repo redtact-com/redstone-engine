@@ -8,9 +8,9 @@
 //! - 信号は、読む所を確かめるための最小の物だけを返す。
 //!   - 入ったレバー: 弱い信号 15 を全方向、強い信号 15 を真下の読み手にだけ (床置きの形。V09 §4.1)。
 //!   - ダスト: 信号の口ではいつも 0。リピーターが power を状態から直に読むこと (V07 §4.2 の手順 3) を見るため。
-//!   - リピーター: 配る版と同じ。
+//!   - リピーターとコンパレーター: 配る版と同じ。
 
-use crate::{can_survive, repeater};
+use crate::{can_survive, comparator, repeater};
 use rse_core::state::block;
 use rse_core::{
     Behavior, BlockId, Config, Dir, Input, InputOutcome, InputSection, Level, Orientation,
@@ -89,8 +89,10 @@ impl Rules for Bench {
                 }
             }
         }
-        if state.behavior() == Behavior::Repeater {
-            repeater::neighbor_changed(lv, pos, state);
+        match state.behavior() {
+            Behavior::Repeater => repeater::neighbor_changed(lv, pos, state),
+            Behavior::Comparator => comparator::neighbor_changed(lv, pos, state),
+            _ => {}
         }
     }
 
@@ -105,6 +107,7 @@ impl Rules for Bench {
         lv.rules.log.push(Ev::Su(pos, dir));
         match state.behavior() {
             Behavior::Repeater => repeater::update_shape(lv, pos, state, dir, other),
+            Behavior::Comparator => comparator::update_shape(state, dir, other),
             _ => state,
         }
     }
@@ -113,22 +116,28 @@ impl Rules for Bench {
 
     fn on_place(lv: &mut Level<Self>, pos: Pos, state: StateId, _old: StateId, _moved: bool) {
         lv.rules.log.push(Ev::Place(pos));
-        if state.behavior() == Behavior::Repeater {
-            repeater::on_place(lv, pos, state);
+        match state.behavior() {
+            Behavior::Repeater => repeater::on_place(lv, pos, state),
+            Behavior::Comparator => comparator::on_place(lv, pos, state),
+            _ => {}
         }
     }
 
     fn on_remove(lv: &mut Level<Self>, pos: Pos, old: StateId, moved: bool) {
         lv.rules.log.push(Ev::Remove(pos));
-        if old.behavior() == Behavior::Repeater {
-            repeater::on_remove(lv, pos, old, moved);
+        match old.behavior() {
+            Behavior::Repeater => repeater::on_remove(lv, pos, old, moved),
+            Behavior::Comparator => comparator::on_remove(lv, pos, old, moved),
+            _ => {}
         }
     }
 
     fn scheduled_tick(lv: &mut Level<Self>, pos: Pos, state: StateId) {
         lv.rules.log.push(Ev::Tick(pos));
-        if state.behavior() == Behavior::Repeater {
-            repeater::scheduled_tick(lv, pos, state);
+        match state.behavior() {
+            Behavior::Repeater => repeater::scheduled_tick(lv, pos, state),
+            Behavior::Comparator => comparator::scheduled_tick(lv, pos, state),
+            _ => {}
         }
     }
 
@@ -139,6 +148,7 @@ impl Rules for Bench {
     fn use_block(lv: &mut Level<Self>, pos: Pos, state: StateId) -> bool {
         match state.behavior() {
             Behavior::Repeater => repeater::use_block(lv, pos, state),
+            Behavior::Comparator => comparator::use_block(lv, pos, state),
             _ => false,
         }
     }
@@ -146,6 +156,7 @@ impl Rules for Bench {
     fn placement_state(lv: &Level<Self>, pos: Pos, requested: StateId) -> Placement {
         match requested.behavior() {
             Behavior::Repeater => Placement::State(repeater::placement_state(lv, pos, requested)),
+            Behavior::Comparator => Placement::State(comparator::placement_state(requested)),
             _ => Placement::Unimplemented,
         }
     }
@@ -155,11 +166,14 @@ impl Rules for Bench {
     }
 
     fn set_placed_by(lv: &mut Level<Self>, pos: Pos, state: StateId) {
-        repeater::set_placed_by(lv, pos, state);
+        match state.behavior() {
+            Behavior::Comparator => comparator::set_placed_by(lv, pos, state),
+            _ => repeater::set_placed_by(lv, pos, state),
+        }
     }
 
     fn new_block_entity(_lv: &Level<Self>, _pos: Pos, state: StateId) -> rse_core::NewBlockEntity {
-        // 配る版と同じ (rse-engine の腕)。この族の試験は BE の値を読まない。
+        // 配る版と同じ (rse-engine の腕)。値 0 で作り、種類で合うかを見る。
         match state.behavior() {
             Behavior::Comparator => {
                 rse_core::NewBlockEntity::Made(rse_core::BlockEntity::Comparator { output: 0 })
@@ -184,18 +198,20 @@ impl Rules for Bench {
         0
     }
 
-    fn signal(_lv: &Level<Self>, _pos: Pos, state: StateId, dir: Dir) -> i32 {
+    fn signal(lv: &Level<Self>, pos: Pos, state: StateId, dir: Dir) -> i32 {
         match state.behavior() {
             Behavior::Repeater => repeater::signal(state, dir),
+            Behavior::Comparator => comparator::signal(lv, pos, state, dir),
             Behavior::Lever if state == lever(true) => 15,
             Behavior::RedstoneBlock => 15,
             _ => 0,
         }
     }
 
-    fn direct_signal(_lv: &Level<Self>, _pos: Pos, state: StateId, dir: Dir) -> i32 {
+    fn direct_signal(lv: &Level<Self>, pos: Pos, state: StateId, dir: Dir) -> i32 {
         match state.behavior() {
             Behavior::Repeater => repeater::direct_signal(state, dir),
+            Behavior::Comparator => comparator::direct_signal(lv, pos, state, dir),
             Behavior::Lever if state == lever(true) && dir == Dir::Up => 15,
             _ => 0,
         }

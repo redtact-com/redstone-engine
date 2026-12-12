@@ -8,13 +8,13 @@
 //!   2 つの腕を 1 つにまとめ、族の attached の関数へ渡す。違うのは「使う」と予約 tick だけ。
 //! - フックを呼ぶ条件と順は骨格が持つ。ここは「どの素子の関数へ渡すか」だけを決める。
 //! - 族の腕には feature の条件を付ける。feature を外すと、その腕は末尾の「未実装」の腕に落ちる。
-//!   まだ腕の無い種類 (コンパレーター・ピストンほか) も、同じ腕に落ちる。
+//!   状態表に行を足して腕をまだ書いていない種類も、同じ腕に落ちる (今の表には無い。既定の組み立てでは、どの行にも腕がある)。
 //!   - 例外は BE の口 (作る・受け付けるか)。BE の値の型は rse-core にあり、族の関数を呼ばないので、条件を付けない。
 //!     ダイオードの族を外した組み立てでも、コンパレーターの BE は作られる (読み込みの断りと状態の要約が、feature で変わらない)。
-//! - コンパレーターは、状態表に行があるが、振る舞いの腕がまだ無い。骨格の更新を出さない書き込み (`set_state_raw`) では、点いていても
-//!   状態コード 0 で、値 0 の BE と一緒に入る。信号の口は 0 を返し、NC か SU が届かない限り状態コードが立たない (腕は PR 11。#45)。
+//! - コンパレーターの出力値は BE が持つ (V07 §3.2)。骨格の更新を出さない書き込み (`set_state_raw`) では、点いていても
+//!   状態コード 0 で、値 0 の BE と一緒に入る (点いていても、出力は 0。V07 §5.6)。決めた値を運ぶ読み込みは段 4 で、
 //!   読み込みの入口 (rse_load と 2 つの実行器) は、点いた物を置く前に断る (`first_unloadable_raw`)。
-//!   ダストの接続とリピーターの優先は行だけで決まるので、もう効く (V07 §4.16・§4.7)。
+//!   ダストの接続とリピーターの優先は行だけで決まるので、ダイオードの族を外した組み立てでも効く (V07 §4.16・§4.7)。
 //! - 信号の問い合わせは世界を書き換えられないので、未実装の種類は 0 を返すだけになる。
 //!   状態コードは、その素子が NC・SU・設置・撤去・予約 tick・入力のどれかを受けた時に立つ。
 //! - 置く入力の 2 つの口 (置いた時の状態・支え) も世界を書き換えられない。未実装の種類は、置いた時の状態の口が
@@ -35,7 +35,7 @@ pub use rse_core::{
 };
 
 #[cfg(feature = "diode")]
-use rse_blocks_diode::repeater;
+use rse_blocks_diode::{comparator, repeater};
 #[cfg(feature = "redstone")]
 use rse_blocks_redstone::{
     RedstoneRules, RedstoneState, attached, button, lamp, lever, redstone_block, wire,
@@ -76,7 +76,7 @@ impl Rules for Engine {
         ori: Option<Orientation>,
         moved: bool,
     ) {
-        // 縦切りの 3 素子・ボタン・リピーターは、送り元・Orientation・「ピストンで動いたか」を読まない (V06 §4.11・V11 §4.1・V07 §4.6)。
+        // 縦切りの 3 素子・ボタン・ダイオードは、送り元・Orientation・「ピストンで動いたか」を読まない (V06 §4.11・V11 §4.1・V07 §4.6)。
         // レッドストーンブロックは、NC に反応しない。
         let _ = (pos, src, ori, moved);
         match state.behavior() {
@@ -91,6 +91,9 @@ impl Rules for Engine {
             Behavior::Lamp => lamp::neighbor_changed(lv, pos, state),
             #[cfg(feature = "diode")]
             Behavior::Repeater => repeater::neighbor_changed(lv, pos, state),
+            // 種類だけを世界から読み直し、ほかは渡された状態で判定する (V07 §4.6)。
+            #[cfg(feature = "diode")]
+            Behavior::Comparator => comparator::neighbor_changed(lv, pos, state),
             _ => lv.raise(Status::UNIMPLEMENTED),
         }
     }
@@ -103,12 +106,12 @@ impl Rules for Engine {
         other_pos: Pos,
         other: StateId,
     ) -> StateId {
-        // 運ばれた相手の状態 (出した側が渡した物。V04 §5.5) を使うのは、ダストとリピーターの下の腕だけ。
+        // 運ばれた相手の状態 (出した側が渡した物。V04 §5.5) を使うのは、ダストとダイオードの下の腕だけ。
         // - ダストの下 (支えの判定): 運ばれた状態で判定し、世界の今の真下は読まない (V06 §4.6)。
         // - ダストの水平と上: 自分で周りを読むので、運ばれた状態は判定に使わない (V06 §4.6・§4.7)。
         // - レバーとボタン: 運ばれた状態は使わず、世界の今の支えを読む (V09 §4.1)。
-        // - リピーターの下 (足場の判定): 運ばれた状態で判定し、世界の今の真下は読まない (V07 §4.15)。
-        //   左右と上下の locked は、世界の今の側面を読む (V07 §4.15)。
+        // - リピーターとコンパレーターの下 (足場の判定): 運ばれた状態で判定し、世界の今の真下は読まない (V07 §4.15)。
+        //   リピーターの左右と上下の locked は、世界の今の側面を読む (V07 §4.15)。
         let _ = (pos, dir, other_pos, other);
         match state.behavior() {
             Behavior::Inert => state,
@@ -121,6 +124,8 @@ impl Rules for Engine {
             Behavior::Lamp | Behavior::RedstoneBlock => state,
             #[cfg(feature = "diode")]
             Behavior::Repeater => repeater::update_shape(lv, pos, state, dir, other),
+            #[cfg(feature = "diode")]
+            Behavior::Comparator => comparator::update_shape(state, dir, other),
             _ => {
                 lv.raise(Status::UNIMPLEMENTED);
                 state
@@ -144,7 +149,7 @@ impl Rules for Engine {
             #[cfg(feature = "redstone")]
             Behavior::Lever | Behavior::Button | Behavior::Lamp | Behavior::RedstoneBlock => {}
             #[cfg(feature = "diode")]
-            Behavior::Repeater => {}
+            Behavior::Repeater | Behavior::Comparator => {}
             _ => lv.raise(Status::UNIMPLEMENTED),
         }
     }
@@ -161,6 +166,8 @@ impl Rules for Engine {
             // 古い状態を見ずに、いつも前方更新を出す (V07 §4.12)。
             #[cfg(feature = "diode")]
             Behavior::Repeater => repeater::on_place(lv, pos, state),
+            #[cfg(feature = "diode")]
+            Behavior::Comparator => comparator::on_place(lv, pos, state),
             _ => lv.raise(Status::UNIMPLEMENTED),
         }
     }
@@ -178,6 +185,8 @@ impl Rules for Engine {
             Behavior::Lamp | Behavior::RedstoneBlock => {}
             #[cfg(feature = "diode")]
             Behavior::Repeater => repeater::on_remove(lv, pos, old, moved),
+            #[cfg(feature = "diode")]
+            Behavior::Comparator => comparator::on_remove(lv, pos, old, moved),
             _ => lv.raise(Status::UNIMPLEMENTED),
         }
     }
@@ -196,6 +205,9 @@ impl Rules for Engine {
             Behavior::Button => button::scheduled_tick(lv, pos, state),
             #[cfg(feature = "diode")]
             Behavior::Repeater => repeater::scheduled_tick(lv, pos, state),
+            // 出力を決め直す。積み直しはしない (V07 §4.10)。
+            #[cfg(feature = "diode")]
+            Behavior::Comparator => comparator::scheduled_tick(lv, pos, state),
             _ => lv.raise(Status::UNIMPLEMENTED),
         }
     }
@@ -213,7 +225,7 @@ impl Rules for Engine {
             | Behavior::RedstoneBlock => false,
             // ダイオードはブロックイベントを出さない (V07 §4.17)。
             #[cfg(feature = "diode")]
-            Behavior::Repeater => false,
+            Behavior::Repeater | Behavior::Comparator => false,
             _ => {
                 lv.raise(Status::UNIMPLEMENTED);
                 false
@@ -237,6 +249,9 @@ impl Rules for Engine {
             // delay を回す (V07 §4.14)。
             #[cfg(feature = "diode")]
             Behavior::Repeater => repeater::use_block(lv, pos, state),
+            // mode を回し、その場で出力を決め直す (V07 §4.14)。
+            #[cfg(feature = "diode")]
+            Behavior::Comparator => comparator::use_block(lv, pos, state),
             _ => {
                 lv.raise(Status::UNIMPLEMENTED);
                 false
@@ -270,6 +285,9 @@ impl Rules for Engine {
             // delay はいつも既定の 1 (同じ節の手順 1)。
             #[cfg(feature = "diode")]
             Behavior::Repeater => Placement::State(repeater::placement_state(lv, pos, requested)),
+            // コンパレーターは facing だけを要求のまま使う。mode は compare・powered は偽 (同じ節の手順 1)。
+            #[cfg(feature = "diode")]
+            Behavior::Comparator => Placement::State(comparator::placement_state(requested)),
             _ => Placement::Unimplemented,
         }
     }
@@ -288,7 +306,7 @@ impl Rules for Engine {
             Behavior::Lamp | Behavior::RedstoneBlock => true,
             // 真下の上面が RIGID (V07 §3.3)。
             #[cfg(feature = "diode")]
-            Behavior::Repeater => rse_blocks_diode::can_survive(lv, pos),
+            Behavior::Repeater | Behavior::Comparator => rse_blocks_diode::can_survive(lv, pos),
             // 未実装の種類は、置いた時の状態の口が先に止めるので、置く手順からはここへ来ない。
             // 来た時は置かない側に倒す。
             _ => false,
@@ -310,6 +328,9 @@ impl Rules for Engine {
             // 点くべきなら、1 gt の予約を積む (V07 §4.13 の手順 4)。
             #[cfg(feature = "diode")]
             Behavior::Repeater => repeater::set_placed_by(lv, pos, state),
+            // 点灯条件が真なら、1 gt の予約を積む (同じ手順)。
+            #[cfg(feature = "diode")]
+            Behavior::Comparator => comparator::set_placed_by(lv, pos, state),
             // 未実装の種類は置けないので、置く手順からはここへ来ない。来た時は黙って捨てない。
             _ => lv.raise(Status::UNIMPLEMENTED),
         }
@@ -363,6 +384,9 @@ impl Rules for Engine {
             Behavior::RedstoneBlock => redstone_block::signal(),
             #[cfg(feature = "diode")]
             Behavior::Repeater => repeater::signal(state, dir),
+            // 点いていて前の読み手にだけ、BE の値 (V07 §4.1)。
+            #[cfg(feature = "diode")]
+            Behavior::Comparator => comparator::signal(lv, pos, state, dir),
             // 材料・ランプは自分の信号を持たない。未実装の種類もここへ落ちる (冒頭の注)。
             _ => 0,
         }
@@ -380,6 +404,8 @@ impl Rules for Engine {
             Behavior::RedstoneBlock => redstone_block::direct_signal(),
             #[cfg(feature = "diode")]
             Behavior::Repeater => repeater::direct_signal(state, dir),
+            #[cfg(feature = "diode")]
+            Behavior::Comparator => comparator::direct_signal(lv, pos, state, dir),
             _ => 0,
         }
     }
@@ -922,10 +948,11 @@ mod tests {
         assert!(world.take_status().is_ok());
     }
 
-    // コンパレーターは状態表に行があるが、振る舞いの腕がまだ無い (どの feature の組み立てでも)。置く・使う・NC・CU・SU・予約 tick・
+    // ダイオードの族を外した組み立て: コンパレーターは状態表に行があるが、振る舞いの腕が無い。置く・使う・NC・CU・SU・予約 tick・
     // 壊すは UNIMPLEMENTED を返す。置く時は何も書かず、変化も予約も無い (予約順の番号も進まない)。信号は 0 で、信号源の印は真。
+    #[cfg(not(feature = "diode"))]
     #[test]
-    fn comparator_is_unimplemented_until_its_family_arm_lands() {
+    fn comparator_is_unimplemented_without_the_feature() {
         let mut world = new_world(Config::default());
         let unimplemented = InputOutcome {
             accepted: false,
@@ -1040,7 +1067,7 @@ mod tests {
     }
 
     // コンパレーターの BE は、どの道で置いても値 0 で入る (V07 §3.2)。feature の条件が無いので、どの組み立てでも同じ。
-    // 振る舞いの腕はまだ無いので、書き込みでは UNIMPLEMENTED が立つが、BE は作られ、壊せば外れる。
+    // ダイオードの族を外した組み立てでは、書き込みで UNIMPLEMENTED が立つが、BE は作られ、壊せば外れる。
     #[test]
     fn comparator_gets_a_zero_be_on_every_path() {
         let spot = Pos::new(0, 1, 0);
@@ -1055,7 +1082,12 @@ mod tests {
             let mut world = new_world(Config::default());
             assert!(world.set_block(spot, state, UpdateFlags::ALL), "{state}");
             assert_eq!(be_output(&world, spot), Some(0), "{state}");
-            assert_eq!(world.take_status(), Status::UNIMPLEMENTED, "{state}");
+            let status = if cfg!(feature = "diode") {
+                Status::OK
+            } else {
+                Status::UNIMPLEMENTED
+            };
+            assert_eq!(world.take_status(), status, "{state}");
             // 壊す。
             assert!(
                 world
@@ -1113,22 +1145,29 @@ mod tests {
             }
         }
         assert_eq!((with_be, made), (16, 16));
-        // 外す前の口は何もしない。東と、石越しの西に受け手のコンパレーターを置く (受け手の腕がまだ無いので、CU が届くと
-        // UNIMPLEMENTED が立つ。PR 11 で腕が入ったら、trace の CU の件数で見る形に替える)。
+        // 外す前の口は何もしない。東と、石越しの西に、床の無い受け手のコンパレーターを置く。CU が届くと、受け手は足場が無くて
+        // 壊れ、変化が出る (ダイオードの族を外した組み立てでは UNIMPLEMENTED が立つ)。trace ありの組み立てでは、更新の記録が
+        // 1 件も増えないことも見る。受け手に入力は無いので、予約の数では見分けられない。
         world.set_state_raw(spot, comparator);
         world.set_state_raw(Pos::new(1, 1, 0), comparator);
         world.set_state_raw(Pos::new(-1, 1, 0), block::STONE.default_state());
         world.set_state_raw(Pos::new(-2, 1, 0), comparator);
         world.drain_changes();
+        #[cfg(feature = "trace")]
+        world.take_trace();
         Engine::pre_remove_side_effects(&mut world, spot, comparator);
+        #[cfg(feature = "trace")]
+        assert!(world.trace().is_empty());
         assert!(world.drain_changes().is_empty());
+        assert_eq!(world.sub_tick(), 0);
         assert_eq!(be_output(&world, spot), Some(0));
         assert!(world.take_status().is_ok());
     }
 
     // ダストは、コンパレーターに状態表の列で接続する (V06 §4.1・V07 §4.16)。16 状態のどれでも、水平 4 面とも。
     // 置く入力でダストを置くと、置いた時の状態は、コンパレーターの方へ伸びた直線になる (接続 1 本。V06 §4.3)。
-    // 斜め (1 段上) のダストは接続しない。状態コードは見ない (腕が無い間は、ダストの NC が届いて UNIMPLEMENTED が立つ)。
+    // 斜め (1 段上) のダストは接続しない。ダストの設置フックの NC がコンパレーターに届くので、ダイオードの族の腕が無ければ、
+    // 状態コードは UNIMPLEMENTED になる (接続は、どの組み立てでも同じ)。
     #[cfg(feature = "redstone")]
     #[test]
     fn wire_connects_to_a_comparator_on_all_four_sides() {
@@ -1149,7 +1188,14 @@ mod tests {
                     pos: wire,
                     state: block::REDSTONE_WIRE.default_state(),
                 };
-                assert!(world.input(InputSection::A, place).accepted, "{state}");
+                let out = world.input(InputSection::A, place);
+                assert!(out.accepted, "{state}");
+                let status = if cfg!(feature = "diode") {
+                    Status::OK
+                } else {
+                    Status::UNIMPLEMENTED
+                };
+                assert_eq!(out.status, status, "{state} {dir:?}");
                 let expect = if matches!(dir, Dir::North | Dir::South) {
                     "redstone_wire[east=none,north=side,power=0,south=side,west=none]"
                 } else {
@@ -1478,8 +1524,8 @@ mod tests {
     // (a) そのマスは空気。周り 24 マスが、点いたまま受電していないランプ (NC が届けば消灯を積む)。
     // (b) そのマスは空気。6 隣が、そのマスに付いたレバー (SU が届けば支えを失って消える)。
     // (c) そのマスは RB。6 隣が、消えたまま受電しているランプ (NC が届けばその場で点く)。
-    // (d) そのマスは空気。水平の 4 隣が、腕の無いコンパレーター (CU・NC・SU のどれが届いても UNIMPLEMENTED が立つ)。コンパレーターの
-    //     腕が入る時 (#45 の PR 11) に替える。
+    // (d) そのマスは空気。水平の 4 隣が、床の無いコンパレーター (CU か NC が届けば、足場が無くて壊れる。ダイオードの族を外した
+    //     組み立てでは、CU・NC・SU のどれが届いても UNIMPLEMENTED が立つ)。
     #[cfg(feature = "redstone")]
     #[test]
     fn redstone_block_hooks_send_nothing() {
@@ -1589,7 +1635,8 @@ mod tests {
                 assert!(world.take_status().is_ok(), "{kind} {what}");
             }
         }
-        // 見張りに歯があること: (a) は NC 1 件で予約を積み、(b) は SU 1 件で消え、(c) は NC 1 件で点き、(d) は CU 1 件で UNIMPLEMENTED が立つ。
+        // 見張りに歯があること: (a) は NC 1 件で予約を積み、(b) は SU 1 件で消え、(c) は NC 1 件で点き、(d) は CU 1 件で 4 つとも壊れる
+        // (ダイオードの族を外した組み立てでは、UNIMPLEMENTED が立つ)。
         let near = spot.offset(Dir::East);
         let mut world = board(0);
         world.neighbor_changed(near, block::STONE, None);
@@ -1602,7 +1649,12 @@ mod tests {
         assert_eq!(world.drain_changes().len(), 1);
         let mut world = board(3);
         world.update_neighbour_for_output_signal(spot, block::REDSTONE_BLOCK);
-        assert_eq!(world.take_status(), Status::UNIMPLEMENTED);
+        if cfg!(feature = "diode") {
+            assert_eq!(world.drain_changes().len(), 4);
+            assert!(world.take_status().is_ok());
+        } else {
+            assert_eq!(world.take_status(), Status::UNIMPLEMENTED);
+        }
     }
 
     // 族を外した組み立て: レッドストーンブロックは状態表に行があるが、振る舞いの腕が無い。ダイオードの族があっても無くても、

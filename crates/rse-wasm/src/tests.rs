@@ -1329,6 +1329,14 @@ fn abi_matches_the_engine_with_place_and_break() {
         "repeater[delay=4,facing=west,locked=true,powered=true]",
         // レッドストーンブロック。置いた所で周りが受電する (V08 §4.3)。
         "redstone_block",
+        // コンパレーター。運ぶのは facing だけ (V07 §4.13)。減算と点いた状態の要求は読まれず、比較・消えた状態で置かれる。
+        // 点いた要求を、読み込みの断り (点いたコンパレーターは運べない) と同じに窓口が断ると、ここで状態コードが食い違う。
+        "comparator[facing=north]",
+        "comparator[facing=east]",
+        "comparator[facing=south]",
+        "comparator[facing=west]",
+        "comparator[facing=east,powered=true]",
+        "comparator[facing=south,mode=subtract]",
     ]
     .map(id);
     // 入った状態の要求 (レバーとボタン) と、置かれる状態 (切れた素子)。
@@ -1370,6 +1378,11 @@ fn abi_matches_the_engine_with_place_and_break() {
     let mut rng = Lcg(0x5EED_0013);
     let (mut placed, mut placed_powered, mut refused, mut unimplemented) = (0, 0, 0, 0);
     let (mut placed_buttons, mut placed_repeaters, mut turned) = (0, 0, 0);
+    let (mut placed_comparators, mut switched) = (0, 0);
+    let mode = StateId(id("comparator") as u16)
+        .block()
+        .prop("mode")
+        .unwrap();
     let (mut longest, mut other_kind) = (0, 0);
     let mut placed_requests = std::collections::BTreeSet::new();
     let delay = StateId(id("repeater") as u16)
@@ -1410,6 +1423,12 @@ fn abi_matches_the_engine_with_place_and_break() {
                 assert_eq!(after, before.cycle(delay), "tick {t} {input:?}");
                 turned += 1;
             }
+            if kind == input_kind::USE && before.behavior() == Behavior::Comparator {
+                // mode が回る (V07 §4.14)。powered は、その場の決め直しで変わりうるので、mode だけを比べる。
+                assert!(want.accepted, "tick {t} {input:?}");
+                assert_eq!(after.value(mode), before.cycle(mode).value(mode));
+                switched += 1;
+            }
             if kind == input_kind::PLACE && want.accepted {
                 match after.behavior() {
                     Behavior::Button => placed_buttons += 1,
@@ -1421,6 +1440,15 @@ fn abi_matches_the_engine_with_place_and_break() {
                         let text = after.to_string();
                         assert!(text.starts_with(&format!("repeater[delay=1,{facing},")));
                         assert!(text.ends_with(",powered=false]"), "{text}");
+                    }
+                    Behavior::Comparator => {
+                        placed_comparators += 1;
+                        // facing は要求のまま。mode はいつも既定の compare・powered は偽 (V07 §4.13 の手順 1)。
+                        let asked = StateId(arg as u16).to_string();
+                        let facing = asked.split(',').find(|p| p.contains("facing=")).unwrap();
+                        let facing = facing.trim_start_matches("comparator[");
+                        let want = format!("comparator[{facing},mode=compare,powered=false]");
+                        assert_eq!(after.to_string(), want, "tick {t} {input:?}");
                     }
                     _ => {}
                 }
@@ -1472,55 +1500,20 @@ fn abi_matches_the_engine_with_place_and_break() {
         .collect();
     assert!(missing.is_empty(), "1 度も置かれない要求: {missing:?}");
     // 置けた入力も、置けずに 0 を返した入力も、入った状態の要求を切れて置いた入力も通った。
-    // palette の種類 (空気・石・レバー・ボタン・ダスト・ランプ・リピーター・レッドストーンブロック) は、既定の組み立てでは全部に
-    // 置いた時の規則があるので、UNIMPLEMENTED は立たない。腕の無いコンパレーターは palette に入れていない。
-    // 規則の無い種類で UNIMPLEMENTED が立つことは、下の a_row_without_an_arm_… と、族を外した組み立ての試験
-    // (rse-engine の lib.rs) が見る。
+    // palette の種類 (空気・石・レバー・ボタン・ダスト・ランプ・リピーター・レッドストーンブロック・コンパレーター) は、既定の
+    // 組み立てでは全部に置いた時の規則があるので、UNIMPLEMENTED は立たない。今の表に、行があって腕の無い種類は無い。
+    // 規則の無い種類で UNIMPLEMENTED が立つことは、rse-core の入力の試験 (試験用の Rules) と、族を外した組み立ての試験
+    // (rse-engine の lib.rs) が見る。窓口が UNIMPLEMENTED を返り値に写す道は、点いたコンパレーターの読み込みの断りと
+    // setblock が持つ (下の load_refuses_a_lit_comparator_… と reloading_the_same_cells_is_quiet)。
     assert!(placed > 50, "{placed}");
     assert!(refused > 50, "{refused}");
     assert!(placed_powered > 5, "{placed_powered}");
     assert!(placed_buttons > 10, "{placed_buttons}");
     assert!(placed_repeaters > 10, "{placed_repeaters}");
     assert!(turned > 5, "{turned}");
+    assert!(placed_comparators > 10, "{placed_comparators}");
+    assert!(switched > 5, "{switched}");
     assert_eq!(unimplemented, 0);
-    assert_eq!(rse_world_free(h), 0);
-}
-
-// 状態表に行があって腕の無い種類 (コンパレーター。#47) は、窓口からも UNIMPLEMENTED が返る。
-// 点いていない物の読み込みは状態コード 0 (更新を出さずに置き、値 0 の BE が入る)。置くと使うは何も書かない。壊すは空気にしてから立つ。
-// 置けない所 (空気でない) は規則より前に 0 で断り、高さの外は窓口が OUT_OF_WORLD で断る。
-// 要求は点いた状態にする。点いた物の読み込みの断り (PR 9) を can_set_all_raw に混ぜると、ここが OUT_OF_WORLD になって落ちる。
-#[test]
-fn a_row_without_an_arm_is_unimplemented_through_the_window() {
-    let h = rse_world_new();
-    let cells = [
-        cell(0, 0, 0, "stone"),
-        cell(1, 0, 0, "stone"),
-        cell(1, 1, 0, "comparator"),
-    ];
-    assert_eq!(load(h, &cells, load_mode::SETTLED), 0);
-    assert_eq!(changes(h).unwrap().len(), 3);
-    let asked = resolve("comparator[facing=east,powered=true]").unwrap();
-    let place = |x: i32, y: i32| rse_input(h, input_kind::PLACE, 2, x, y, 0, asked);
-    assert_eq!(place(0, 1), Status::UNIMPLEMENTED.0);
-    assert_eq!(place(0, 0), 0);
-    assert_eq!(place(0, 400), status::OUT_OF_WORLD);
-    // 窓口を通さずに rse-core の置く手順へ渡すと、高さの外でも、置いた時の状態の口の答えで UNIMPLEMENTED を立てて戻る。
-    let mut direct = new_world(Config::default());
-    let outside = Input::Place {
-        pos: Pos::new(0, 400, 0),
-        state: StateId(asked as u16),
-    };
-    let out = direct.input(InputSection::A, outside);
-    assert!(!out.accepted);
-    assert_eq!(out.status, Status::UNIMPLEMENTED);
-    let input = |kind: u32| rse_input(h, kind, 2, 1, 1, 0, 0);
-    assert_eq!(input(input_kind::USE), Status::UNIMPLEMENTED.0);
-    assert!(changes(h).unwrap().is_empty());
-    assert_eq!(input(input_kind::BREAK), Status::UNIMPLEMENTED.0);
-    assert_eq!(changes(h).unwrap(), [cell(1, 1, 0, "air")]);
-    // 状態コードは、返した後に残らない。
-    assert_eq!(rse_step(h, 1), 0);
     assert_eq!(rse_world_free(h), 0);
 }
 
@@ -1570,7 +1563,8 @@ fn load_refuses_a_lit_comparator_without_writing() {
 }
 
 // 同じ盤面の読み直しは、何も動かさない (状態コード 0・変化 0 件)。点いていないコンパレーターは値 0 の BE と一緒に入る。
-// 点いた物は、窓口のどの道 (読み込み・置く・setblock) でも世界に入らない。
+// 点いた物は、窓口のどの道 (読み込み・置く・setblock) でも世界に入らない。読み込みは断り、置くは点いた要求でも消えた物を置き
+// (V07 §4.13 の手順 1)、setblock は入力の種類ごと UNIMPLEMENTED を返す。
 #[test]
 fn reloading_the_same_cells_is_quiet() {
     let h = rse_world_new();
@@ -1595,11 +1589,12 @@ fn reloading_the_same_cells_is_quiet() {
         state: lit,
     };
     assert_eq!(load(h, &[at], load_mode::SETTLED), Status::UNIMPLEMENTED.0);
-    for kind in [input_kind::PLACE, input_kind::SET_BLOCK] {
-        let section = if kind == input_kind::PLACE { 2 } else { 1 };
-        let got = rse_input(h, kind, section, 0, 1, 0, lit);
-        assert_eq!(got, Status::UNIMPLEMENTED.0, "{kind}");
-    }
+    // 置く: 状態コード 0 で、消えた物が置かれる。後ろに入力が無いので、予約は積まれない。
+    assert_eq!(rse_input(h, input_kind::PLACE, 2, 0, 1, 0, lit), 0);
+    assert_eq!(changes(h).unwrap(), [cell(0, 1, 0, "comparator")]);
+    assert_eq!(scheduled(h).unwrap().0.len(), 0);
+    let got = rse_input(h, input_kind::SET_BLOCK, 1, 0, 1, 0, lit);
+    assert_eq!(got, Status::UNIMPLEMENTED.0);
     // 点いていない物の上に、点いた物 (同じ種類の別の状態) を読むのも断る。
     let over = CellRec { x: 1, y: 1, ..at };
     assert_eq!(
@@ -1618,7 +1613,7 @@ fn be_output(handle: u32, pos: Pos) -> Option<i32> {
     })
 }
 
-// 点いたコンパレーターのいる世界 (窓口からは作れないので、世界を直に触って値 9 の物を置く) へ、同じ盤面を読み直す:
+// 点いたコンパレーターのいる世界 (値 9 は窓口から作れないので、世界を直に触って値 9 の物を置く) へ、同じ盤面を読み直す:
 // 状態コード 0・変化 0 件・値 9 のまま。同じマスが 2 度出る列でも同じ。
 // 断るのは、その件を書く時点の状態が違う時: 違う点いた状態・[石, 同じ]・[空気, 同じ]・[点いていない物, 同じ]。
 // どれも 1 つも書かず (変化 0 件)、値は 9 のまま。窓口が 1 件ずつ世界と比べる形では、後ろの 3 つが通ってしまう。

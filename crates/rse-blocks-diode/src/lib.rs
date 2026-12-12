@@ -23,6 +23,7 @@
 // doctest には crate の forbid が効かないので、doctest にも付ける (docs/wasm-abi.md §5)。今は doctest が無い。
 #![doc(test(attr(forbid(unsafe_code))))]
 
+pub mod comparator;
 pub mod repeater;
 
 #[cfg(test)]

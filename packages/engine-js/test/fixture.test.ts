@@ -36,12 +36,24 @@ const fixture = (name: string) => FIXTURES.find(f => f.name === name)?.json ?? '
 const LEVER_WIRE_LAMP = fixture('lever-wire-lamp')
 const LAMP_OFF_DELAY = fixture('lamp-off-delay')
 
-/** SOURCES.md の表の 1 列目に書いた fixture の名前 (`.json` を除く。名前の順。native の listed_in_sources と同じ読み方) */
-const LISTED = readFileSync(join(fixtureDir, 'SOURCES.md'), 'utf-8')
-  .split('\n')
-  .flatMap(line => (line.startsWith('| ') ? [line.slice(2).split(' |')[0]] : []))
-  .flatMap(cell => (cell.endsWith('.json') ? [cell.slice(0, -'.json'.length)] : []))
-  .sort()
+/**
+ * SOURCES.md の表の 1 列目に書いた fixture の名前 (`.json` を除く) と、「予約の列」の列が「あり」か (名前の順。native の
+ * listed_in_sources と同じ読み方)。列は頭の行の名前で探す。値は「あり」か「なし」で、ほかの字なら読む所で落ちる
+ */
+const SOURCE_ROWS: [name: string, queued: boolean][] = (() => {
+  const rows = readFileSync(join(fixtureDir, 'SOURCES.md'), 'utf-8')
+    .split('\n')
+    .flatMap(line => (line.startsWith('| ') && line.endsWith(' |') ? [line.slice(2, -2).split(' | ')] : []))
+  const queue = rows.find(row => row[0] === 'ファイル')?.indexOf('予約の列') ?? -1
+  return rows
+    .flatMap(row => (row[0].endsWith('.json') ? [[row[0].slice(0, -'.json'.length), row[queue]] as const] : []))
+    .map(([name, cell]): [string, boolean] => {
+      if (cell !== 'あり' && cell !== 'なし') throw new Error(`${name}: 予約の列の値が「あり」か「なし」でない: ${cell}`)
+      return [name, cell === 'あり']
+    })
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+})()
+const LISTED = SOURCE_ROWS.map(([name]) => name)
 
 /** git の blob の名前の先頭 7 桁 (`git hash-object` と同じ。`sha1("blob <バイト数>\0" + バイト)`)。字は生のバイトのまま読む */
 function blobOf(bytes: Uint8Array): string {
@@ -153,6 +165,12 @@ describe('fixture を wasm で回す', () => {
   it('conformance/fixtures の顔ぶれが SOURCES.md の表と同じ', () => {
     expect(FIXTURES.map(f => f.name).sort()).toEqual(LISTED)
     expect(LISTED.length).toBeGreaterThanOrEqual(4)
+    // 「予約の列」の列と、JSON の queue・orderTotal の有無が同じ。写しから 2 つが落ちても (足されても)、実行器は「比べない」
+    // (「比べる」) として回り、ほかの試験と golden は気づかないため (native と同じ)。
+    for (const [name, queued] of SOURCE_ROWS) {
+      const json = JSON.parse(fixture(name))
+      expect(['queue', 'orderTotal'].map(key => key in json), `${name}: SOURCES.md の予約の列と、queue・orderTotal の有無`).toEqual([queued, queued])
+    }
   })
 
   // SOURCES.md の blob の列と name の見張り (#70・#21 の行)。写しの字 (盤面を変えない手も) が、表に書いた元の blob と同じで、JSON の name が
