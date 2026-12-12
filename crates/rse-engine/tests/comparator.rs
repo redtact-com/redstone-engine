@@ -8,7 +8,9 @@
 
 use rse_engine::rse_core::state::block::{COMPARATOR, REPEATER, STONE};
 use rse_engine::rse_core::{BlockEntity, TickPriority};
-use rse_engine::{BlockId, Config, Input, InputOutcome, InputSection, Pos, StateId, World};
+use rse_engine::{
+    BlockId, Config, Input, InputOutcome, InputSection, Pos, StateId, UpdateFlags, World,
+};
 
 const OFF: &str = "comparator[facing=west,mode=compare,powered=false]";
 const ON: &str = "comparator[facing=west,mode=compare,powered=true]";
@@ -120,7 +122,8 @@ fn high_runs_before_normal_in_the_same_tick() {
 // - A (後ろにレッドストーンブロック) の前のマスに、A と直交する向きの B (後ろにレッドストーンブロック) を置く:
 //   B の予約は 1 gt・優先度 0 で、A の予約からの番号の差は 3 (B の書き込みの NC・CU・B の予約)、番号の合計は 4。
 // - 対照。B の出力が A を向く形: B の設置フックの前方更新も A に届くので、差は 4・合計は 5。
-// 値は、手元の 26.3 の記録 (隣り合う 16 通りのうちの 8 通りと 4 通り) と同じである。手元の記録で、コミットした正解ではない。
+// 値は、手元の 26.3 の記録 (be-order の defs1・run1 の n01 ほか 8 通りと、対照の n02 ほか 4 通り) と同じである。
+// 手元の記録で、コミットした正解ではない。
 // CU を出さなければ差 2・合計 3、CU を置いた後のフックの後に出せば差 2・合計 4 になる。
 #[test]
 fn placing_next_to_a_comparator_sends_one_cu() {
@@ -363,4 +366,54 @@ fn refresh_sends_no_cu() {
     world.update_neighbour_for_output_signal(d, COMPARATOR);
     let waiting: Vec<Pos> = queue(&world).iter().map(|t| t.0).collect();
     assert_eq!(waiting, [near, far]);
+}
+
+// 振り分けの腕 (撤去フック): 壊すと、古い状態の向きで前方更新が出る (V07 §4.13 の「撤去」)。
+// 西向きの点いたコンパレーター P・その前 (東) に石・その先に点いたランプを、更新を出さずに置く。P を壊すと、ランプは
+// 撤去フックの前方更新 (石の周り) からだけ NC を受けて、消灯の予約を 1 件積む (壊した書き込みの NC は、P の隣までしか届かない)。
+#[test]
+fn breaking_updates_the_block_ahead_of_the_front() {
+    let mut world = floored();
+    let (p, lamp) = (Pos::new(2, 1, 3), Pos::new(4, 1, 3));
+    raw(&mut world, p, ON);
+    raw(&mut world, Pos::new(3, 1, 3), "stone");
+    raw(&mut world, lamp, "redstone_lamp[lit=true]");
+    world.drain_changes();
+    let out = world.input(InputSection::A, Input::Break { pos: p });
+    assert!(out.accepted && out.status.is_ok());
+    assert_eq!(at(&world, p), "air");
+    assert_eq!(stored(&world, p), None);
+    let waiting: Vec<(Pos, i64)> = queue(&world).iter().map(|t| (t.0, t.2)).collect();
+    assert_eq!(waiting, [(lamp, 4)]);
+}
+
+// 振り分けの腕 (形状更新): 真下が足場でなくなると、形状更新で壊れる (V07 §4.15)。真下の石をフラグ 2 で空気に替えるので、
+// NC は出ず、壊すのは形状更新だけである。BE も外れる。
+#[test]
+fn losing_the_floor_by_a_shape_update_breaks_it() {
+    let mut world = floored();
+    let p = Pos::new(3, 1, 3);
+    placed(&mut world, p, "comparator[facing=west]");
+    assert_eq!(stored(&world, p), Some(0));
+    assert!(world.set_block(Pos::new(3, 0, 3), StateId::AIR, UpdateFlags::CLIENTS));
+    assert_eq!(at(&world, p), "air");
+    assert_eq!(stored(&world, p), None);
+    assert_eq!(world.block_entities().count(), 0);
+}
+
+// 振り分けの腕 (強い信号): 前の導体を強充電し、その先の読み手に届く (V07 §4.1)。
+// レッドストーンブロック → 置いたコンパレーター → 石 → 消えたランプ。2 tick 進めると、値が 15 になり、ランプが点く。
+#[test]
+fn strong_signal_reaches_through_the_block_ahead() {
+    let mut world = floored();
+    let (p, lamp) = (Pos::new(2, 1, 3), Pos::new(4, 1, 3));
+    raw(&mut world, Pos::new(1, 1, 3), "redstone_block");
+    raw(&mut world, Pos::new(3, 1, 3), "stone");
+    raw(&mut world, lamp, "redstone_lamp");
+    placed(&mut world, p, "comparator[facing=west]");
+    tick(&mut world);
+    tick(&mut world);
+    assert_eq!(at(&world, p), ON);
+    assert_eq!(stored(&world, p), Some(15));
+    assert_eq!(at(&world, lamp), "redstone_lamp[lit=true]");
 }

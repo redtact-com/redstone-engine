@@ -694,8 +694,9 @@ fn place_and_break_arguments_are_checked() {
 
 // 置く前に rse_load と同じ確かめ (can_set_all_raw) で、高さの外と格子の枠の外を断る (PR #16 の承認の 2)。
 // rse-core を直に呼ぶと、格子の枠の外は書き込みまで進んで SAFETY になる。高さの外は、規則のある種類なら
-// 置いた時の状態と支えの口を呼んでから書き込みが断るので 0 になる (規則の無い種類なら、置いた時の状態の口の答えで
-// UNIMPLEMENTED を立てて戻る。今の状態表ではコンパレーターだけで、a_row_without_an_arm_… が見る)。
+// 置いた時の状態と支えの口を呼んでから書き込みが断るので 0 になる (規則の無い種類 (族を外した組み立ての素子) なら、
+// 置いた時の状態の口の答えで UNIMPLEMENTED を立てて戻る。今の表に、行があって腕の無い種類は無い。この道は rse-core の
+// input.rs の試験が、試験用の Rules で見る)。
 // 窓口は OUT_OF_WORLD を返し、SAFETY を立てず、世界も格子も変えない。壊すは範囲を確かめず、同じ所でも 0。
 #[test]
 fn place_outside_the_world_is_refused_before_the_engine() {

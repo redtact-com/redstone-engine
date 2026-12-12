@@ -139,7 +139,8 @@ pub fn neighbor_changed<R: Rules>(lv: &mut Level<R>, pos: Pos, state: StateId) {
 /// ロックは見ない (側面に、こちらを向いて入ったダイオードがあっても積む)。1 と、3 の予約の重複の抑止は、別の関門である
 /// (§4.9。リピーターの [`crate::repeater::check_tick_on_neighbor`] の注と同じ)。
 ///
-/// UNVERIFIED: 4 の優先度 (-1 か 0) と、同じ gt・同じ優先度の中の予約順は、26.3 の予約の列でまだ確かめていない。
+/// UNVERIFIED: 4 の優先度 -1 の側と、-1 と 0 が同じ gt に並ぶ順は、コミットした 26.3 の予約の列でまだ確かめていない
+/// (6 本の列のコンパレーターは優先度 0 だけ)。
 /// メモは、読解で決まるとして実機の確かめを求めていない (V07 §4.8)。26.3 の小さい回路で確かめる PR (#45 の PR 16) で外す。
 pub fn check_tick_on_neighbor<R: Rules>(lv: &mut Level<R>, pos: Pos, state: StateId) {
     if lv.will_tick_this_tick(pos, block::COMPARATOR) {
@@ -572,6 +573,16 @@ mod tests {
             assert_eq!(lv.get_state(P), now);
             assert_eq!(lv.rules.take_log(), [Ev::Nc(P, STONE)]);
             assert_eq!(lv.sub_tick(), 0);
+        }
+        // 足場があっても、種類が違えば予約へ進まない (V07 §4.6 の手順 1)。
+        for now in [stone(), repeater(1, false, false)] {
+            let mut lv = floored();
+            put(&mut lv, BACK, lever(true));
+            put(&mut lv, P, now);
+            lv.neighbor_changed_with_state(comparator(false, false), P, STONE, None, false);
+            assert_eq!(lv.get_state(P), now);
+            assert_eq!(lv.sub_tick(), 0);
+            assert_eq!(lv.scheduled_tick_count(), 0);
         }
         // 同じ種類なら、積む (対照)。
         let mut lv = bench(comparator(true, false), true);
