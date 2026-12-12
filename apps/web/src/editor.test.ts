@@ -1504,6 +1504,73 @@ describe('編集の流れ (editor.ts)', () => {
     })
   }
 
+  /**
+   * 向き替えの塊の place だけを数え、構えた後の 2 回目 (= 元の向きの置き直し) を壊す Engine (#71)。
+   * 1 回目は新しい向きの place (支えが無いので断られる)。3 回目からは本物 (作り直しの入れ直し)
+   */
+  function breakingRestore(broken: (real: RseExports, ...args: Parameters<RseExports['rse_input']>) => number) {
+    const seen = { armed: false, places: 0 }
+    const engine = patchedEngine(real => ({
+      rse_input: (...args: Parameters<RseExports['rse_input']>) => {
+        if (seen.armed && args[1] === KIND_PLACE && ++seen.places === 2) return broken(real, ...args)
+        return real.rse_input(...args)
+      },
+    }))
+    return Object.assign(seen, { engine })
+  }
+
+  // E3 (置き直しが投げた時。方針 §3 の 5・条件 3)
+  it('置き直しの失敗の戻しで、元の向きの place が trap: trap の道 (入れる前の設計図に戻し、Engine を 1 回読み直して列から作り直す)', async () => {
+    const odd = breakingRestore(() => {
+      throw new WebAssembly.RuntimeError('unreachable')
+    })
+    const source = fileSource(Promise.resolve(odd.engine))
+    const editor = new Editor(source)
+    await editor.ready()
+    expect(editor.edit('lever', 3, 1, 3)).toBe('changed')
+    const before = editor.design
+    odd.armed = true
+    // 西向き (支えは東の隣 (4, 1, 3)。空) には替えられない
+    expect(editor.edit('lever', 3, 1, 3, wall('west'))).toBe('refused')
+    expect(odd.places).toBe(2)
+    expect(editor.getSnapshot().message).toMatch(/^\(3, 1, 3\) のレバーを元の向きに置き直す所で wasm の中の trap が起きた/)
+    await editor.ready()
+    expect(source.reloads).toBe(1)
+    expect(editor.getSnapshot().engine).toBe('ready')
+    expect(editor.design.moves).toBe(before.moves)
+    expect(editor.board).toBe(before.board)
+    expectWorldIsBoard(editor, '読み直した後')
+    editor.dispose()
+  })
+
+  it('置き直しの失敗の戻しで、元の向きの place が trap でない例外: 作り直しの道 (同じ Engine で列から編集の世界を作り直す。読み直さない)', async () => {
+    const odd = breakingRestore(() => ABI_STATUS.ARGUMENT)
+    const source = fileSource(Promise.resolve(odd.engine))
+    const editor = new Editor(source)
+    const engine = await editor.ready()
+    expect(editor.edit('lever', 3, 1, 3)).toBe('changed')
+    const before = editor.design
+    const old = editor.world as RustWorld
+    const createWorld = vi.spyOn(Engine.prototype, 'createWorld')
+    odd.armed = true
+    expect(editor.edit('lever', 3, 1, 3, wall('west'))).toBe('unchanged')
+    // 新しい向き・壊した置き直し・作り直しの入れ直しの 1 手
+    expect(odd.places).toBe(3)
+    expect(createWorld).toHaveBeenCalledTimes(1)
+    expect(source.reloads).toBe(0)
+    expect(odd.engine.stopped).toBe(false)
+    expect(old.disposed).toBe(true)
+    expect(editor.world).not.toBe(old)
+    expect(editor.design.moves).toBe(before.moves)
+    expect(editor.board).toBe(before.board)
+    expectWorldIsBoard(editor, '作り直した後')
+    const built = buildWorld(engine, editor.design)
+    expect(built.differs).toEqual([])
+    expect(built.summaryDiffers).toBe(false)
+    built.world.dispose()
+    editor.dispose()
+  })
+
   it('置き直しの失敗の戻しは、壊して置き直すのではない: 遅延 3 のリピーターの向き替えが断られても、遅延は 3 のまま', async () => {
     // 北向き (facing=north) のリピーターの place だけを断る疑似の Engine (何もせずに 0 を返す)
     const north = (await loadEngineFromFiles()).states.id(REPEATER('north', 1)) as number
