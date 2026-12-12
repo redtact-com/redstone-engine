@@ -1110,5 +1110,17 @@ mod tests {
         let west = |e: &&Ev| **e == Ev::Nc(WEST, COMPARATOR);
         assert_eq!(log.iter().filter(west).count(), 2);
         assert_eq!(to_front(&log), 0);
+        // 書かない時 (powered が合っている) も、前方更新は、世界の状態の向きでなく、渡された状態の向きで出る。
+        // 世界は北向きのまま残る。
+        let passed = parse("comparator[facing=east,mode=compare,powered=true]");
+        let mut lv = bench(comparator(false, true), false);
+        put(&mut lv, EAST, dust(9));
+        lv.rules.take_log();
+        refresh_output_state(&mut lv, P, passed);
+        let log = lv.rules.take_log();
+        assert_eq!(lv.get_state(P), comparator(false, true));
+        assert_eq!(stored(&lv, P), Some(9));
+        assert_eq!(log.iter().filter(west).count(), 1);
+        assert_eq!(to_front(&log), 0);
     }
 }
