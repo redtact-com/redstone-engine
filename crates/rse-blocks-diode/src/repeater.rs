@@ -131,8 +131,7 @@ pub fn check_tick_on_neighbor<R: Rules>(lv: &mut Level<R>, pos: Pos, state: Stat
 ///
 /// [実機 fixture priority-series-vs-self-off・priority-side-lock: 5 の末尾の予約は、ON の書き込みの連鎖の後に積む]
 ///
-/// UNVERIFIED(V07-§5.3#2): 連鎖の中でこのリピーターが先に積んでいれば、末尾の予約が捨てられて予約順の番号を 1 つ使う側は、
-/// 読みどおりにした (台帳は conformance/pending-probes.json)。
+/// [実機 fixture hand-repeater-ring: 連鎖の中でこのリピーターが先に積んでいれば、末尾の予約は捨てられて予約順の番号を 1 つ使う]
 ///
 /// [実機 fixture short-pulse-repeater・pulse-2gt-repeater-d2・repeater-pulse-train-101]
 pub fn scheduled_tick<R: Rules>(lv: &mut Level<R>, pos: Pos, state: StateId) {
