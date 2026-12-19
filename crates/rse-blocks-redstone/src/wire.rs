@@ -466,8 +466,11 @@ fn update_neighbors_of_neighboring_wires<R: RedstoneRules>(lv: &mut Level<R>, po
 /// 2. 上 → 下の順に、それぞれを起点に NC を出す。
 /// 3. 隣のダストの周りを更新する。
 ///
-/// UNVERIFIED(V06-§4.14): 手順 1 で power が変わると、外側の書き込みは NC も SU も出さない (骨格が読み直して確かめる。
-/// V06 §4.14 の落とし穴)。読みのとおりに書いてある。観測できる差が出るかが [要実機]。
+/// [実機 fixture hand-repeater-ring: 手順 1 で power が変わると、外側の書き込みは NC を出さない (骨格が読み直して確かめる。
+/// V06 §4.14 の落とし穴)]
+///
+/// UNVERIFIED(V06-§4.14#2): 同じ時に外側の書き込みの SU も出さない側は、読みのとおりにした。盤面にも予約の列にも出ないので、
+/// 観測には更新の要求の列 (O5) が要る [要実機] (台帳は conformance/pending-probes.json)。
 pub fn on_place<R: RedstoneRules>(lv: &mut Level<R>, pos: Pos, state: StateId, old: StateId) {
     if is_wire(old) {
         return;
@@ -860,8 +863,9 @@ mod tests {
     }
 
     // 置いた瞬間に給電されるダスト (東隣にレッドストーンブロック) と、されないダストで、周りへ届く更新が違う (V06 §4.14 の落とし穴。
-    // 仮置き。on_place の注)。されない時は、外側の書き込みの NC 6 件 (送り元は空気) と SU 6 件が届く。される時は、外側の NC も SU も
-    // 無く、届くのは power の書き込みの SU 6 件と、評価器・設置フックの NC (送り元はダスト) だけ。
+    // NC の側は hand-repeater-ring で確かめた。SU の側は仮置き (V06-§4.14#2)。on_place の注)。されない時は、外側の書き込みの
+    // NC 6 件 (送り元は空気) と SU 6 件が届く。される時は、外側の NC も SU も無く、届くのは power の書き込みの SU 6 件と、
+    // 評価器・設置フックの NC (送り元はダスト) だけ。
     // 西の石の上にダストがある盤面では、斜めの通知 (V06 §4.7) の数も見る。そのダストは、初めから落ち着いた値にする (自分では書かない)。
     #[test]
     fn wire_placed_on_power_gets_no_outer_updates() {
