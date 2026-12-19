@@ -8,19 +8,31 @@
  *   黙ってずれる
  * - **通った手** (変化の列が空でなかった手) だけを列に足す。断られた place は足さない (何も変えていない)。1 回の `edit` は
  *   1〜2 手の塊で、盤面と列は塊の最後に一緒に直す
+ * - **手の列の畳み** (#71): 列の各長さの後の状態の要約 (engine-js の `stateSummary`) を覚え、塊の後の要約が、前のどこかの長さの
+ *   要約と同じなら、列をそこまで切る (編集の世界はそのまま。要約が同じなので)。だから列は、通った手の全部ではなく、
+ *   「この世界を作る、通った手の列」である。畳めるのは、前と全く同じ状態に戻る手だけで、予約を積む素子 (リピーター・点いたランプ) に
+ *   届く盤面では、予約順のカウンターが進むので畳めない。要約に入らない物 (格子の覆う範囲・読み出しの側に残る物・乱数) は、
+ *   16 × 16 × 2 段の盤面で変化を毎手読み切る編集の世界では差にならない。残るのは 64 ビットの値の衝突だけ (docs/architecture.md §1)。
+ *   要約は、編集の世界が変わって終わる出口の全部 (普通の終わり・入力が投げてそれまでの分を残す・置き直しの戻し・作り直し) で読み直す
+ * - 状態の行: 手を入れた後の文の後ろに、編集の世界に残っている予約の数を足す (「予約 1 件は、開始の後に動く …」)。
+ *   レッドストーンブロックを置くと、隣のダストとランプはその場で変わるが、リピーターは予約が溜まるだけで、点いたランプの電源を消しても
+ *   消灯の予約が残るだけで、どちらも開始の後に動く (V01 §4.8・V07 §4.13・V11 §4.1)
  * - 置く: 空のマスは place。違う置き方 (ブロックか向き) のマスは break → place の 2 手で替える (実機の操作と同じ)。
  *   同じ置き方 (board の `isSamePlacement`) なら呼ばない。消しゴムは break
  * - 「使う」を入れるのはリピーターだけで、レバーとボタンには入れない (#28 の決め事 4)。リピーターの道具で、同じ置き方のリピーターを
  *   押すと、use を 1 回入れて遅延を回す (1 → 2 → 3 → 4 → 1。V07 §4.14)。入れるのは、押し始め (呼び手の `start`) の時だけ。
  *   描く側 (view-3d) は、2D で押したまま動かすと pointermove のたびに、同じマスでも呼ぶので、そのままでは手ぶれだけで遅延が
  *   何回も回る。だから 1 回の押しで使うのは押し始めのマスの 1 回だけで、なぞって通ったマスと、同じ押しの中で置いたマスには使わない
- * - 向きだけ違う置き直し (同じブロック) は、断られたら全部戻る。新しい向きに置けなければ、塊の手を列に足さずに、
- *   **列から編集の世界を作り直す** (design.ts の `buildWorld`。壊して置き直すのは、壊さなかったのと同じ世界にならない)。
+ * - 向きだけ違う置き直し (同じブロック) は、断られたら全部戻る。新しい向きに置けなければ、塊の手を列に足さずに、**元の状態を
+ *   置き直し、要約が塊の前と同じなら、そのまま終わる** (#71。編集の流れはレバーとボタンに「使う」を入れないので、多くは戻る)。
+ *   戻らない時 (予約を持つリピーターか、電源を失って点いたままのランプが近隣更新の届く所にあり、予約順のカウンターが進む) と、
+ *   置き直しが trap でない例外を投げた時は、**列から編集の世界を作り直す** (design.ts の `buildWorld`)。置き直しの手は列に足さない。
  *   設計図は同じ参照のまま。入力が投げた時と、変化を読めなかった時は、置き換えと同じ扱い (それまでに入った分が残る)
  * - 失敗の覚え: 置けなかった (マス, 置きたい状態) を、結果・文・状態コードごと覚え、**手の列が変わるか、入れ直した盤面で設計図を
  *   直すまで**、同じ組はエンジンへ入れずに同じ答えを返す (世界は手の列だけで決まるので、列が同じなら同じ理由で断られる)。描く側は 2D で押したまま動かすと
  *   同じマスも押し直すので、覚えが無いと、置けない向きでなぞるだけで世界を何十回も作り直す
- * - 手の列の上限 (design.ts の `MAX_MOVES`) は、塊の前で 1 回見る。達したら、列を伸ばす編集を受けない (開始はできる)
+ * - 手の列の上限 (design.ts の `MAX_MOVES` と `MAX_CHANGES`。手の数と、手順で変化したマスの数の和) は、塊の前で 1 回見る。
+ *   どちらかに達したら、列を伸ばす編集を受けない (開始はできる。ページを開き直すと最初から)
  * - 押したマスのほかで消えた物 (支えを消すか置き換えて落ちた壁付きのレバーとボタン) も、状態の行に出す
  * - 向きのある道具 (レバー・ボタン・リピーター) は、呼び手 (画面の棚) が選んだ向きを要求に書く。支えがあるかはエンジンが確かめ、
  *   支えの無い向きは置かれない (V09 §4.1)。その時は、選んだ向きの支えの側を状態の行に出す
@@ -59,7 +71,7 @@ import {
   type Tool,
 } from '@redstone-engine/board'
 import { statusMessage, type EngineSource } from './bridge'
-import { ChangesUnreadError, MAX_MOVES, applyMove, buildWorld, differsLabel, type Design, type Move } from './design'
+import { ChangesUnreadError, MAX_CHANGES, MAX_MOVES, applyMove, buildWorld, differsLabel, type Design, type Move } from './design'
 
 /** エンジンの準備 (状態の行と data 属性に出す) */
 export type EngineState = 'loading' | 'ready' | 'failed'
@@ -83,7 +95,8 @@ export interface EditorSnapshot {
  *   (世界は生きていて、入った分はもう世界にあるので、設計図にも列にも入れる。理由は状態の行)
  *   違うブロックへの置き換えで、壊したが置けなかった (支えの無い向き) 時も changed (壊した分は世界にある。理由は状態の行)
  * - unchanged: 入力したが、何も変わらなかった (置けない所。支えの無い向きほか)。向きだけ違う置き直しが置けず、
- *   列から編集の世界を作り直した時もこれ (設計図は同じ参照のまま)。失敗の覚えで、エンジンへ入れずに答えた時も同じ
+ *   元の状態を置き直して戻した時と、列から編集の世界を作り直した時もこれ (設計図は同じ参照のまま)。失敗の覚えで、
+ *   エンジンへ入れずに答えた時も同じ
  * - same: 同じ置き方 (ブロックと向き) なので、エンジンを呼ばずに済んだ (リピーターは、押し始めでない時だけ。押し始めなら使う)
  * - refused: 断った・入れられなかった。設計図は変わらない (範囲の外・準備の前・手の列の上限・trap。trap では塊ごと捨てて、
  *   列から作り直す)。変化を読めなかった後の作り直しが失敗した時も refused だが、その手は列に入っていて、読み直しの後に設計図へ出る
@@ -92,7 +105,8 @@ export type EditResult = 'changed' | 'unchanged' | 'same' | 'refused'
 
 /** 道具の名前 (画面の道具の棚と状態の行で使う。ここ 1 か所だけに置く) */
 export const TOOL_LABELS: Readonly<Record<Tool, string>> = Object.freeze({
-  lever: 'レバー', button: 'ボタン', dust: 'ダスト', repeater: 'リピーター', lamp: 'ランプ', stone: '石', eraser: '消しゴム',
+  lever: 'レバー', button: 'ボタン', dust: 'ダスト', repeater: 'リピーター', redstone_block: 'レッドストーンブロック', lamp: 'ランプ', stone: '石',
+  eraser: '消しゴム',
 })
 
 /** 水平の向きの名前 */
@@ -175,6 +189,11 @@ const NOT_READY: Readonly<Record<'loading' | 'load' | 'world', string>> = Object
   world: '編集の世界を作れなかったので',
 })
 
+/** 予約の数の句 (状態の行の後ろに足す)。0 件なら足さない */
+function pendingNote(pending: number): string {
+  return pending > 0 ? `。予約 ${pending} 件は、開始の後に動く (編集の間は時間が止まっている)` : ''
+}
+
 /** 覚えた失敗 (同じ (マス, 置きたい状態) に、手の列が変わるまで返す答え) */
 interface Failure {
   readonly result: EditResult
@@ -189,8 +208,15 @@ export class Editor {
   #engine: Engine | null = null
   #world: RustWorld | null = null
   #ready: Promise<Engine>
-  /** 手の列 (通った手だけ)。伸ばす時は新しい配列に替える (先に渡した設計図は変わらない) */
+  /** 手の列 (通った手だけ。畳んだ区間は無い)。伸ばす・畳む時は新しい配列に替える (先に渡した設計図は変わらない) */
   #moves: readonly Move[] = []
+  /** 手ごとの変化の列の長さ (`#moves` と同じ並び) と、その和 (`MAX_CHANGES` と比べる) */
+  #counts: readonly number[] = []
+  #total = 0
+  /** 編集の世界の今の要約。世界が無い時は null */
+  #summary: string | null = null
+  /** 畳みの覚え: 列の長さ k の後の要約 → k (今の長さまで) */
+  #seen = new Map<string, number>()
   /** 失敗の覚え。鍵は「マスの鍵|置きたい状態」。手の列が変わったら全部忘れる */
   readonly #failed = new Map<string, Failure>()
   /** 読み込みの番号。古い読み込みの結果は捨てる */
@@ -218,9 +244,11 @@ export class Editor {
     return this.#snapshot.board
   }
 
-  /** 設計図 (手の列と盤面の組)。開始はこれを受ける。後の手で、先に取った物は変わらない */
+  /**
+   * 設計図 (手の列と盤面の組・編集の世界の要約・変化したマスの和)。開始はこれを受ける。後の手で、先に取った物は変わらない
+   */
   get design(): Design {
-    return { board: this.#snapshot.board, moves: this.#moves }
+    return { board: this.#snapshot.board, moves: this.#moves, summary: this.#summary, changeCount: this.#total }
   }
 
   /** 準備ができた Engine。準備の前と失敗の時は null */
@@ -271,9 +299,12 @@ export class Editor {
     const same = isSamePlacement(here, wanted)
     const cycling = same && tool === 'repeater' && start
     if (same && !cycling) return 'same'
-    // 手の列の上限: 塊の前で 1 回だけ見る (塊は途中で切らない)
-    if (this.#moves.length >= MAX_MOVES) {
-      this.#set({ message: `手順が上限 (${MAX_MOVES.toLocaleString('en-US')} 手) になったので、これより先の編集は受けない。開始はできる。ページを開き直すと最初から` })
+    // 手の列の上限 (手の数と、変化したマスの数の和): 塊の前で 1 回だけ見る (塊は途中で切らない)
+    if (this.#moves.length >= MAX_MOVES || this.#total >= MAX_CHANGES) {
+      this.#set({
+        message: `手順が上限 (${MAX_MOVES.toLocaleString('en-US')} 手か、変化したマス ${MAX_CHANGES.toLocaleString('en-US')}) になったので、`
+          + 'これより先の編集は受けない。開始はできる。ページを開き直すと最初から',
+      })
       return 'refused'
     }
     // 失敗の覚え: 手の列が変わらない間、同じ (マス, 置きたい状態) はエンジンへ入れずに、覚えた答えを返す
@@ -287,8 +318,9 @@ export class Editor {
     const turning = !cycling && here !== undefined && wanted !== undefined && isSameBlock(here, wanted)
 
     const pos: Pos3 = [x, y, z]
-    /** この塊の、通った手 (変化の列が空でなかった手) */
+    /** この塊の、通った手 (変化の列が空でなかった手) と、その変化の数 */
     const passed: Move[] = []
+    const counts: number[] = []
     const changes: CellChange[] = []
     let status = 0
     let entering: Move | null = null
@@ -298,6 +330,7 @@ export class Editor {
       status |= r.status
       if (r.changes.length === 0) return
       passed.push(move)
+      counts.push(r.changes.length)
       changes.push(...r.changes)
     }
     try {
@@ -312,8 +345,8 @@ export class Editor {
       }
       if (e instanceof ChangesUnreadError && entering !== null) {
         // 入力は戻ったが、変化を読めなかった: 入ったか分からないので、その手も列に足し、列から世界と盤面を作り直す
-        // (断られていた手が混ざっても、入れ直しでまた断られるだけ)
-        this.#commit([...passed, entering])
+        // (断られていた手が混ざっても、入れ直しでまた断られるだけ。変化の数は作り直しで数え直す)
+        this.#commit([...passed, entering], [...counts, 0])
         const rebuilt = this.#rebuild()
         if (!rebuilt.ok) return 'refused'
         const now = this.#snapshot.board
@@ -321,11 +354,12 @@ export class Editor {
         return now === board ? 'unchanged' : 'changed'
       }
       // 入力が投げた (その手は入っていない)。世界は生きているので、それまでに通った手は列にも設計図にも入れる
-      this.#commit(passed)
+      this.#commit(passed, counts)
+      const pending = this.#settle(world)
       const next = applyChanges(board, changes)
       const kept = next === board ? '' : '。それまでに入った分は残した'
       const what = cycling ? `の${label}を使えなかった` : `に${label}を入れられなかった`
-      this.#set({ board: next, message: `(${x}, ${y}, ${z}) ${what}: ${(e as Error).message}${kept}` })
+      this.#set({ board: next, message: `(${x}, ${y}, ${z}) ${what}: ${(e as Error).message}${kept}${pending}` })
       return next === board ? 'refused' : 'changed'
     }
     const next = applyChanges(board, changes)
@@ -336,20 +370,41 @@ export class Editor {
     const support = o === null ? '' : supportHint(o, x, y, z)
 
     if (turning && !placed) {
-      // 新しい向きに置けなかった: 塊の手 (壊した分) を列に足さずに、列から編集の世界を作り直す。設計図は同じ参照のまま
-      const rebuilt = this.#rebuild()
-      if (!rebuilt.ok) return 'refused'
+      // 新しい向きに置けなかった: 塊の手 (壊した分) を列に足さずに、元の状態を置き直す。要約が塊の前と同じなら、そのまま終わる
+      // (#71。列は伸びず、設計図は同じ参照のまま)。戻らない時と、置き直しが trap でない例外を投げた時は、列から編集の世界を作り直す
+      let restored = false
+      try {
+        const r = applyMove(world, engine.states, { kind: 'place', pos, state: here as string })
+        status |= r.status
+        restored = this.#summary !== null && world.stateSummary() === this.#summary
+      } catch (e) {
+        if (e instanceof EngineStoppedError) {
+          this.#lost(e, `(${x}, ${y}, ${z}) の${TOOL_LABELS[tool]}を元の向きに置き直す所で wasm の中の trap が起きた。入れる前の設計図に戻し、エンジンを読み直す`)
+          return 'refused'
+        }
+      }
       const message = status !== 0
         ? `(${x}, ${y}, ${z}) の${label}で状態コード: ${statusMessage(status)}`
         : `(${x}, ${y}, ${z}) の${TOOL_LABELS[tool]}の向きを変えられなかった${support}。前の向きのまま`
+      if (restored) {
+        // 状態コードは塊の物で上書きする (列の手で立つ状態コードは、その手を入れた時にもう出している)
+        const shown = message + this.#settle(world)
+        this.#set({ status, message: shown })
+        if (memo !== null) this.#failed.set(memo, { result: 'unchanged', message: shown, status })
+        return 'unchanged'
+      }
+      const rebuilt = this.#rebuild()
+      if (!rebuilt.ok) return 'refused'
+      const pending = this.#pendingNote()
       // 状態コードは塊の物で上書きする (列の手で立つ状態コードは、その手を入れた時にもう出している)
-      this.#set({ status, message: message + rebuilt.note })
+      this.#set({ status, message: message + rebuilt.note + pending })
       // 設計図を直した時は覚えない (断られたのは、ずれた世界での答え)
-      if (memo !== null && rebuilt.note === '') this.#failed.set(memo, { result: 'unchanged', message, status })
+      if (memo !== null && rebuilt.note === '') this.#failed.set(memo, { result: 'unchanged', message: message + pending, status })
       return this.#snapshot.board === board ? 'unchanged' : 'changed'
     }
 
-    this.#commit(passed)
+    this.#commit(passed, counts)
+    const pending = this.#settle(world)
     const delay = after === undefined ? undefined : delayOf(after)
     let message: string
     if (status !== 0) message = `(${x}, ${y}, ${z}) の${label}で状態コード: ${statusMessage(status)}`
@@ -360,7 +415,7 @@ export class Editor {
       const broke = next === board ? `(${x}, ${y}, ${z}) には` : `(${x}, ${y}, ${z}) は壊したが、`
       message = `${broke}${label}を置けなかった${support}`
     }
-    message += droppedNote(board, next, changes, key)
+    message += droppedNote(board, next, changes, key) + pending
     this.#set({ board: next, status, message })
     const result: EditResult = next === board ? 'unchanged' : 'changed'
     // 空のマスへの断り (列は伸びていない): 同じ要求は、列が変わるまで入れ直さない
@@ -395,11 +450,60 @@ export class Editor {
     this.#drop()
   }
 
-  /** 通った手を列に足す。列が変わったら、失敗の覚えを全部忘れる */
-  #commit(moves: readonly Move[]): void {
+  /** 通った手 (と、その変化の数) を列に足す。列が変わったら、失敗の覚えを全部忘れる */
+  #commit(moves: readonly Move[], counts: readonly number[]): void {
     if (moves.length === 0) return
     this.#moves = [...this.#moves, ...moves]
+    this.#counts = [...this.#counts, ...counts]
+    this.#total += counts.reduce((a, b) => a + b, 0)
     this.#failed.clear()
+  }
+
+  /**
+   * 編集の世界が変わって終わった後: 要約を読み直し、列の前のどこかの長さの要約と同じなら、列をそこまで畳む (k より長い分の覚えは捨てる。
+   * 列が変わるので、失敗の覚えも忘れる)。状態の行の後ろに足す、予約の数の句を返す。
+   * 読む所が投げたら、要約を忘れ (畳まず、開始で比べない)、句は足さない (世界が壊れていれば、次の入力が今の道で扱う)
+   */
+  #settle(world: RustWorld): string {
+    let summary: string
+    let pending: number
+    try {
+      summary = world.stateSummary()
+      pending = world.scheduledTicks().ticks.length
+    } catch {
+      this.#summary = null
+      this.#seen = new Map()
+      return ''
+    }
+    this.#summary = summary
+    const k = this.#seen.get(summary)
+    if (k !== undefined && k < this.#moves.length) {
+      this.#moves = this.#moves.slice(0, k)
+      this.#counts = this.#counts.slice(0, k)
+      this.#total = this.#counts.reduce((a, b) => a + b, 0)
+      for (const [s, n] of this.#seen) if (n > k) this.#seen.delete(s)
+      this.#failed.clear()
+    } else {
+      this.#seen.set(summary, this.#moves.length)
+    }
+    return pendingNote(pending)
+  }
+
+  /** 今の編集の世界の、予約の数の句 (作り直した後に使う。読めなければ足さない) */
+  #pendingNote(): string {
+    try {
+      return pendingNote(this.#world?.scheduledTicks().ticks.length ?? 0)
+    } catch {
+      return ''
+    }
+  }
+
+  /** 作り直した世界に合わせて、手ごとの変化の数・和・要約・畳みの覚えを置き直す (前の世界で覚えた要約は使わない) */
+  #restart(built: ReturnType<typeof buildWorld>): void {
+    this.#counts = built.changeCounts
+    this.#total = built.changeCounts.reduce((a, b) => a + b, 0)
+    this.#summary = built.summary
+    this.#seen = new Map([[built.summary, this.#moves.length]])
   }
 
   /**
@@ -417,8 +521,10 @@ export class Editor {
     this.#world = null
     try {
       old?.dispose()
-      const built = buildWorld(engine, this.design)
+      // 作り直しは要約を比べない (違いは盤面で知らせる。要約は作り直した世界の物に置き直す)
+      const built = buildWorld(engine, { board: this.#snapshot.board, moves: this.#moves })
       this.#world = built.world
+      this.#restart(built)
       const differs = built.differs.length > 0
       if (differs) this.#failed.clear()
       this.#set({ board: differs ? built.board : this.#snapshot.board, status: built.status })
@@ -476,7 +582,7 @@ export class Editor {
   #attach(engine: Engine): void {
     let built: ReturnType<typeof buildWorld>
     try {
-      built = buildWorld(engine, this.design)
+      built = buildWorld(engine, { board: this.#snapshot.board, moves: this.#moves })
     } catch (e) {
       this.#failure = 'world'
       this.#set({ engine: 'failed', states: null, message: `編集の世界を作れない: ${(e as Error).message}` })
@@ -484,6 +590,7 @@ export class Editor {
     }
     this.#engine = engine
     this.#world = built.world
+    this.#restart(built)
     const differs = built.differs.length > 0
     if (differs) this.#failed.clear()
     const note = differs ? `。手順を入れ直した盤面が、${differsLabel(built.differs)}ので、設計図を直した` : ''
@@ -506,6 +613,8 @@ export class Editor {
     const world = this.#world
     this.#world = null
     this.#engine = null
+    this.#summary = null
+    this.#seen = new Map()
     world?.dispose()
   }
 

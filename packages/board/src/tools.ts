@@ -1,5 +1,6 @@
 /**
- * 道具: レバー・ボタン・ダスト・リピーター・ランプ・石・消しゴム。置く道具は、エンジンの置く入力 (#13) へ渡す「置きたい状態」を作る。
+ * 道具: レバー・ボタン・ダスト・リピーター・レッドストーンブロック・ランプ・石・消しゴム。置く道具は、エンジンの置く入力 (#13) へ渡す
+ * 「置きたい状態」を作る。
  *
  * 置きたい状態は、プロパティを全部書いた `StateTable.name` の形 (名前順・`minecraft:` なし) の文字列にする。
  * 置いた後の本当の状態 (ダストの形と power・ランプの lit) はエンジンが置く時に決め、盤面は返った変化で直す。
@@ -15,13 +16,15 @@
 import { blockNameOf, isEmptyState, propOf } from './board'
 
 /** 道具の種類 */
-export type Tool = 'lever' | 'button' | 'dust' | 'repeater' | 'lamp' | 'stone' | 'eraser'
+export type Tool = 'lever' | 'button' | 'dust' | 'repeater' | 'redstone_block' | 'lamp' | 'stone' | 'eraser'
 
 /** 置く道具 (消しゴムのほか) */
 export type PlaceTool = Exclude<Tool, 'eraser'>
 
-/** 道具の並び (道具の棚に出す順) */
-export const TOOLS: readonly Tool[] = Object.freeze(['lever', 'button', 'dust', 'repeater', 'lamp', 'stone', 'eraser'] as const)
+/**
+ * 道具の並び (道具の棚に出す順)。レッドストーンブロックはリピーターの後 (#71。開いた直後に棚に見える道具の数が、足す前と同じ)
+ */
+export const TOOLS: readonly Tool[] = Object.freeze(['lever', 'button', 'dust', 'repeater', 'redstone_block', 'lamp', 'stone', 'eraser'] as const)
 
 /** 水平の向き (blockstate の facing の値) */
 export type Facing = 'north' | 'east' | 'south' | 'west'
@@ -90,6 +93,7 @@ export const ORIENTATIONS: Readonly<Record<PlaceTool, readonly Orientation[]>> =
   button: ATTACHED_ORIENTATIONS,
   dust: Object.freeze([]),
   repeater: DIODE_ORIENTATIONS,
+  redstone_block: Object.freeze([]),
   lamp: Object.freeze([]),
   stone: Object.freeze([]),
 })
@@ -150,6 +154,8 @@ export function delayOf(state: string): string | undefined {
  *   delay・facing・locked・powered (V07 §3.1)。エンジンは facing だけを要求のまま使う。locked はその場の側面で決まり、
  *   powered は偽で、delay はいつも既定の 1 (V07 §4.13 の手順 1)。
  *   だから、要求にはいつも delay=1・locked=false・powered=false を書く
+ * - レッドストーンブロック: プロパティを持たない。状態は 1 つで、エンジンはそれを置く。向きに関係なく弱い 15 を出し、強い信号は出さない
+ *   (V08 §4.3.1)。置くと、隣のダストとランプはその場で変わる (書き込みの連鎖。V08 §4.3.2・V11 §4.1)
  * - ランプ: 既定の状態 (lit=false)。置いた時の lit は、受電しているかで決まる (V11 §4.1)
  * - 石: プロパティを持たない材料。状態は 1 つで、エンジンはそれを置く (V11 §4.1)。満杯の立方体なので、
  *   どの面も頑丈で、壁付きのレバーとボタンの支えになる
@@ -170,6 +176,7 @@ export function placeState(tool: PlaceTool, o?: Orientation | null): string {
       return `repeater[delay=1,facing=${chosen.facing},locked=false,powered=false]`
     }
     case 'dust':
+    case 'redstone_block':
     case 'lamp':
     case 'stone':
       if (o !== undefined && o !== null) throw new RangeError(`${tool} は向きを持たない`)
@@ -181,8 +188,9 @@ export function placeState(tool: PlaceTool, o?: Orientation | null): string {
 const ATTACHED_NAMES: Readonly<Record<'lever' | 'button', string>> = Object.freeze({ lever: 'lever', button: 'stone_button' })
 
 /** 向きを持たない道具の置きたい状態 */
-const FIXED_STATES: Readonly<Record<'dust' | 'lamp' | 'stone', string>> = Object.freeze({
+const FIXED_STATES: Readonly<Record<'dust' | 'redstone_block' | 'lamp' | 'stone', string>> = Object.freeze({
   dust: 'redstone_wire[east=none,north=none,power=0,south=none,west=none]',
+  redstone_block: 'redstone_block',
   lamp: 'redstone_lamp[lit=false]',
   stone: 'stone',
 })
@@ -205,7 +213,7 @@ const ORIENTATION_KEYS = ['face', 'facing'] as const
 
 /**
  * 置き直さずに済むか: 同じブロック (`isSameBlock`) で、置きたい状態が持つ向きのプロパティ (face・facing) も同じ。
- * 向きを持たないブロック (ダスト・ランプ・石) は名前だけで比べる。入っているかほかの値 (レバーとボタンの powered・
+ * 向きを持たないブロック (ダスト・レッドストーンブロック・ランプ・石) は名前だけで比べる。入っているかほかの値 (レバーとボタンの powered・
  * ダストの形と power・ランプの lit・リピーターの delay と locked と powered) は比べない (置いた後の値はエンジンが決める)。
  *
  * 編集の流れは、これが偽のマスを置き換える (壊す → 置く)。だから違う向きを選んでレバーやボタンやリピーターを押すと、その向きに

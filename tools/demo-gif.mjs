@@ -23,6 +23,10 @@
 //     ダスト 3。レバーを入れて +1 tick ずつ、先のダストが 15 になるまで → 3D でリピーターを押して遅延を 3 → 4 → 1 と回す →
 //     レバーを切って +1 tick ずつ、先のダストが 0 になるまで。点くまでの tick の数は fixture repeater-delay-2 の、入れた tick から
 //     先のダストが 15 になる tick まで。消えるまでは fixture repeater-delay-1 の、切った tick から先のダストが 0 になる tick まで
+//   - redstone-block (#71): レッドストーンブロック → ダスト 3 → ランプ (置いた所で点く。fixture redstone-block-static の盤面) →
+//     fixture hand-repeater-ring の入力どおりに輪を組む (レッドストーンブロックを置いて消す。リピーターは点かず、状態の行に予約の数が出る) →
+//     開始して +1 tick ずつ、輪が 2 周するまで。1 周の tick の数は hand-repeater-ring の expect から作り (初めて変わる tick の盤面に
+//     戻るまで)、毎 tick、輪の region を expect と比べる
 // - tick は +1 tick で進め、連続は使わない (同じ機械で撮り直すと、同じ GIF になる)
 // - CI では回さない (テクスチャを外から取るため)。GIF は PR の本文に raw の URL で貼る物で、README には載せない
 //
@@ -86,6 +90,13 @@ const FLOOR_LEVER_OFF = 'lever[face=floor,facing=north,powered=false]'
  */
 const REPEATER_TURNS = [['north', '南向き ↓'], ['east', '西向き ←'], ['south', '北向き ↑'], ['west', '東向き →']]
 const repeaterState = (delay, powered) => `repeater[delay=${delay},facing=west,locked=false,powered=${powered}]`
+/**
+ * レッドストーンブロックの台本の 2 つの回路のずらし (fixture の座標 + ずらし = 盤面の座標)。redstone-block-static (x=0〜4・z=0) は
+ * x=6〜10・z=6 へ、hand-repeater-ring の素子 (x=1〜4・z=2〜3) は x=6〜9・z=8〜9 へ置く。2 つの間は 1 マス空ける (どちらの素子も
+ * 隣り合わない)。3D は盤面の真ん中へ寄るので、どちらも真ん中の近くに置く
+ */
+const STATIC_SHIFT = [6, 0, 6]
+const RING_SHIFT = [5, 0, 6]
 
 function parseArgs(argv) {
   const opts = { scenario: 'lamp-off-delay', out: null, port: 4331, build: true, frames: null }
@@ -153,6 +164,39 @@ function repeaterDelay(delay) {
   }
   const [on, off] = f.inputs.map(i => i.tick)
   return { on: after(on, 15), off: after(off, 0) }
+}
+
+/** fixture の tick `tick` の盤面 (y=1 のマス。初めの盤面に、tick までの expect を当てる)。鍵 'x,y,z' → 文字列 (空気は null) */
+function boardAt(f, tick) {
+  const out = new Map()
+  const [a, b] = [f.region.from, f.region.to]
+  for (let x = a[0]; x <= b[0]; x++) for (let z = a[2]; z <= b[2]; z++) out.set([x, 1, z].join(','), null)
+  const put = (pos, block) => {
+    if (pos[1] === 1) out.set(pos.join(','), block.split('[')[0] === 'air' ? null : block)
+  }
+  for (const { pos, block } of f.blocks) put(pos, block)
+  for (const e of f.expect) if (e.tick <= tick) for (const c of e.changes) put(c.pos, c.block)
+  return out
+}
+
+/**
+ * 輪の 1 周の tick の数 (fixture hand-repeater-ring): 初めて盤面が変わる tick (first) から後の盤面の列の周期 (period。first から
+ * fixture の終わりまで、どの tick の盤面も period 後の盤面と同じになる一番小さい数)。撮るのは first + 2 周 まで (fixture の ticks の中であること)
+ */
+function ringTiming() {
+  const f = readFixture('hand-repeater-ring')
+  if (!f.inputs.every(i => i.tick === 0)) throw new Error('hand-repeater-ring の入力が tick 0 だけでない')
+  const same = (p, q) => [...p].every(([k, v]) => q.get(k) === v)
+  const first = Math.min(...f.expect.filter(e => e.tick > 0).map(e => e.tick))
+  const boards = Array.from({ length: f.ticks + 1 }, (_, t) => boardAt(f, t))
+  let period = null
+  for (let p = 1; first + 2 * p <= f.ticks && period === null; p++) {
+    let ok = true
+    for (let t = first; t + p <= f.ticks && ok; t++) ok = same(boards[t], boards[t + p])
+    if (ok) period = p
+  }
+  if (period === null) throw new Error('hand-repeater-ring の盤面が、fixture の中で 2 周しない')
+  return { first, period, ticks: first + 2 * period }
 }
 
 // ── GIF (redstone-sim の tools/demo/lib.mjs の encodeGif。redstone-sim#326) ──
@@ -318,9 +362,24 @@ const twoFrames = page => page.evaluate(() => new Promise(r => {
   }))
 }))
 
-async function clickCell(page, pos) {
+async function clickCell(page, pos, button = 'left') {
   const p = await pointOf(page, pos)
-  await page.mouse.click(p.x, p.y)
+  await page.mouse.click(p.x, p.y, { button })
+}
+
+/** 窓口でマスをまとめて読む (1 回の evaluate)。鍵 'x,y,z' → 文字列 */
+async function readMany(page, reader, cells) {
+  const got = await page.evaluate(([r, ps]) => ps.map(p => window.__rseTest[r](...p)), [reader, cells])
+  return new Map(cells.map((c, i) => [c.join(','), got[i]]))
+}
+
+/** fixture の盤面 (鍵は fixture の座標) と、ずらして置いた盤面を比べる。外れたら止める */
+async function checkBoard(page, what, reader, want, shift) {
+  const at = key => key.split(',').map((n, i) => Number(n) + shift[i])
+  const cells = [...want.keys()].map(at)
+  const got = await readMany(page, reader, cells)
+  const wrong = [...want].filter(([k, v]) => got.get(at(k).join(',')) !== v).map(([k, v]) => `(${at(k).join(',')}) は ${got.get(at(k).join(','))} (${v} のはず)`)
+  if (wrong.length > 0) throw new Error(`${what}: ${reader} が違う: ${wrong.join(' / ')}`)
 }
 
 /**
@@ -582,6 +641,99 @@ async function repeaterScenario({ page, shot, on, off }) {
 }
 
 /**
+ * 最初の画面 → 2D を 2 つの回路の範囲に寄せる → レッドストーンブロック → ダスト 3 → ランプ (置いた所で点く) → 輪を hand-repeater-ring の
+ * 入力どおりに組む (リピーターは棚の向きを R で選び、同じ道具で押して遅延 2。レッドストーンブロックを置いてダストを足し、右クリックで消す) →
+ * 開始 (3D。寄らない) → +1 tick ずつ、輪が 2 周するまで (#71)
+ */
+async function redstoneBlockScenario({ page, shot, first, period, ticks }) {
+  const stat = readFixture('redstone-block-static')
+  const ring = readFixture('hand-repeater-ring')
+  const move = (pos, shift) => pos.map((n, i) => n + shift[i])
+  const statCells = stat.blocks.filter(b => b.pos[1] === 1).map(b => ({ pos: move(b.pos, STATIC_SHIFT), block: b.block }))
+  const ringCells = [...new Set(ring.inputs.map(i => i.pos.join(',')))].map(k => move(k.split(',').map(Number), RING_SHIFT))
+  const statWant = boardAt(stat, 0)
+  // 輪の region (7 × 7) は、空けた行で redstone-block-static の列に重なる。重なるマスは redstone-block-static の側で比べる
+  const statKeys = new Set(statCells.map(c => c.pos.join(',')))
+  const ringAt = t => new Map([...boardAt(ring, t)].filter(([k]) => !statKeys.has(move(k.split(',').map(Number), RING_SHIFT).join(','))))
+  const nameOf = block => block.split('[')[0]
+  const TOOL = { redstone_block: 'redstone_block', redstone_wire: 'dust', redstone_lamp: 'lamp', repeater: 'repeater' }
+  const LABEL = { redstone_block: 'レッドストーンブロック', redstone_wire: 'ダスト', redstone_lamp: 'ランプ', repeater: 'リピーター' }
+  const orientation = page.getByTestId('btn-orientation')
+  const chooseFacing = async facing => {
+    for (let n = 0; n < 5 && (await orientation.getAttribute('data-facing')) !== facing; n++) await page.keyboard.press('r')
+    if ((await orientation.getAttribute('data-facing')) !== facing) throw new Error(`リピーターの向き ${facing} を選べない`)
+  }
+
+  await shot('最初の画面', 1000)
+  await zoomTo(page, [...statCells.map(c => c.pos), ...ringCells], { deltaY: -100, share: 0.4 })
+
+  // 1. レッドストーンブロック → ダスト 3 → ランプ (x の小さい順。fixture redstone-block-static の盤面)。置いた所で点く
+  for (const { pos, block } of [...statCells].sort((p, q) => p.pos[0] - q.pos[0])) {
+    await page.getByTestId(`tool-${TOOL[nameOf(block)]}`).click()
+    await clickCell(page, pos)
+    const lit = nameOf(block) === 'redstone_wire' ? `${LABEL.redstone_wire} (強さ ${/power=(\d+)/.exec(block)[1]})` : nameOf(block) === 'redstone_lamp' ? 'ランプ (点く)' : LABEL[nameOf(block)]
+    await check(page, `${LABEL[nameOf(block)]}を置く`, 'designAt', pos, s => s === block)
+    await shot(lit, nameOf(block) === 'redstone_lamp' ? 1600 : 600)
+  }
+  await checkBoard(page, 'redstone-block-static', 'designAt', statWant, STATIC_SHIFT)
+
+  // 2. 輪を hand-repeater-ring の入力どおりに組む (記録の block は、道具と向きを引くのにだけ使う)
+  for (const i of ring.inputs) {
+    const pos = move(i.pos, RING_SHIFT)
+    if (i.action === 'place') {
+      const name = nameOf(i.block)
+      await page.getByTestId(`tool-${TOOL[name]}`).click()
+      if (name === 'repeater') await chooseFacing(/facing=(\w+)/.exec(i.block)[1])
+      await clickCell(page, pos)
+      await check(page, `${LABEL[name]}を置く`, 'designAt', pos, s => s !== null && nameOf(s) === name)
+      await shot(name === 'redstone_block' ? 'レッドストーンブロックを置く' : LABEL[name], name === 'redstone_block' ? 1200 : 400)
+    } else if (i.action === 'use') {
+      const here = await read(page, 'designAt', pos)
+      if (here === null || nameOf(here) !== 'repeater') throw new Error(`use はリピーターだけ: (${pos.join(',')}) は ${here}`)
+      await page.getByTestId('tool-repeater').click()
+      await chooseFacing(/facing=(\w+)/.exec(here)[1])
+      await clickCell(page, pos)
+      await check(page, '同じ道具でもう一度押す', 'designAt', pos, s => s !== here && s?.includes('delay=2,') === true)
+      await shot('同じ道具で押す → 遅延 2', 700)
+    } else if (i.action === 'break') {
+      await clickCell(page, pos, 'right')
+      await check(page, '右クリックで消す', 'designAt', pos, s => s === null)
+      const status = await page.getByTestId('status-message').textContent()
+      if (!/予約 \d+ 件は、開始の後に動く/.test(status ?? '')) throw new Error(`状態の行に予約の数が出ない: ${status}`)
+      await shot('レッドストーンブロックを消す → リピーターは点かず、予約が残る', 2600)
+    } else {
+      throw new Error(`入れられない入力: ${i.action}`)
+    }
+  }
+  await checkBoard(page, 'hand-repeater-ring の tick 0', 'designAt', ringAt(0), RING_SHIFT)
+
+  // 3. 開始 → 3D → +1 tick ずつ、輪が 2 周するまで。毎 tick、輪の region を expect と比べる
+  await page.getByTestId('btn-start').click()
+  await page.locator('[data-mode="run"]').waitFor()
+  await page.getByTestId('tick-counter').filter({ hasText: /^tick 0$/ }).waitFor()
+  await checkBoard(page, '開始', 'runAt', statWant, STATIC_SHIFT)
+  await checkBoard(page, '開始', 'runAt', ringAt(0), RING_SHIFT)
+  // 3D は寄らない (2 つの回路が 2D の寄りを引き継いだ距離で収まり、寄るとレッドストーンブロックが画面の端で切れる)。収まっていることだけ見る
+  await zoomTo(page, [...statCells.map(c => c.pos), ...ringCells], { deltaY: -30, steps: 0 })
+  await shot('開始 (3D)', 1200)
+  const repeaters = ring.inputs.filter(i => i.action === 'place' && nameOf(i.block) === 'repeater').map(i => move(i.pos, RING_SHIFT))
+  for (let t = 1; t <= ticks; t++) {
+    await page.getByTestId('btn-step').click()
+    await page.getByTestId('tick-counter').filter({ hasText: new RegExp(`^tick ${t}$`) }).waitFor()
+    const want = ringAt(t)
+    await checkBoard(page, `+1 tick (${t})`, 'runAt', want, RING_SHIFT)
+    for (const pos of repeaters) {
+      const k = pos.map((n, j) => n - RING_SHIFT[j]).join(',')
+      await check(page, `+1 tick (${t}・描く側)`, 'drawnAt', pos, s => s === want.get(k))
+    }
+    const changed = ring.expect.some(e => e.tick === t)
+    const lap = t >= first && (t - first) % period === 0 ? ` (${(t - first) / period + 1} 周目の始め)` : ''
+    await shot(`+1 tick (${t})${lap}`, changed ? 900 : 300)
+  }
+  await checkBoard(page, `tick ${ticks}`, 'runAt', statWant, STATIC_SHIFT)
+}
+
+/**
  * 台本の一覧 (`--scenario` の名前 → 待つ tick の数を作る関数・撮る関数・撮り終わりの報告)。
  * 待つ tick の数は fixture から作り、選んだ台本が使う fixture だけを読む (delay はランプが消えるまで・stay はボタンが戻るまで・
  * on はリピーターの先が点くまで・off は消えるまで)。
@@ -602,6 +754,11 @@ const SCENARIOS = {
     timing: () => ({ on: repeaterDelay(2).on, off: repeaterDelay(1).off }),
     run: repeaterScenario,
     done: ({ on, off }) => `先のダストは、遅延 2 で ${on} tick 後に 15、遅延 1 で ${off} tick 後に 0 になった`,
+  },
+  'redstone-block': {
+    timing: ringTiming,
+    run: redstoneBlockScenario,
+    done: ({ first, period, ticks }) => `輪は ${first} tick 目に動き出し、${period} tick で 1 周して、${ticks} tick で 2 周した`,
   },
 }
 
